@@ -203,6 +203,12 @@
   "chatInput.navigationShortcut": {
     "defaultMessage": "{prefix}↑/{prefix}↓ to navigate messages"
   },
+  "chatInput.pastedImage": {
+    "defaultMessage": "Pasted image"
+  },
+  "chatInput.pastedText": {
+    "defaultMessage": "Pasted text"
+  },
   "chatInput.processingDroppedFiles": {
     "defaultMessage": "Processing dropped files..."
   },

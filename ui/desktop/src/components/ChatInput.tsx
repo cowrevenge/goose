@@ -4,7 +4,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from './ui/Tooltip';
 import { Button } from './ui/button';
 import type { View } from '../utils/navigationUtils';
 import Stop from './ui/Stop';
-import { Attach, Close, Microphone } from './icons';
+import { Attach, Microphone } from './icons';
 import { ChatState } from '../types/chatState';
 import debounce from 'lodash/debounce';
 import { LocalMessageStorage } from '../utils/localMessageStorage';
@@ -38,6 +38,23 @@ import { UserInput, ImageData } from '../types/message';
 import { compressImageDataUrl } from '../utils/conversionUtils';
 import { fetchCanonicalModelInfo } from '../utils/canonical';
 import { getTextDirection } from '../utils/textDirection';
+import ComposerChipLayer, { chipCloseAt } from './composer/ComposerChipLayer';
+import AttachmentRow, { type AttachmentRowItem } from './composer/AttachmentRow';
+import {
+  type ComposerAttachment,
+  findTokens,
+  hasTokens,
+  insertToken,
+  isLongPaste,
+  lineCount,
+  orphansToText,
+  removeLabel,
+  removeSpan,
+  serializeForModel,
+  toMarkerText,
+  type TokenSpan,
+  uniqueLabel,
+} from './composer/attachments';
 import { defineMessages, useIntl } from '../i18n';
 import TurndownService from 'turndown';
 import type { NextChatExtensionDraft } from '../utils/nextChatExtensions';
@@ -91,6 +108,8 @@ const removeQueuedMessage = (messages: QueuedMessage[], messageId: string): Queu
   messages.filter((msg) => msg.id !== messageId);
 
 const MAX_IMAGES_PER_MESSAGE = 10;
+// The textarea's padding and type: the chip layer behind it uses the same, so they line up exactly.
+const COMPOSER_TEXT_CLASSES = 'px-3 pt-3 pb-1.5 text-sm';
 
 const TOKEN_LIMIT_DEFAULT = 128000; // used before a session has a backend-resolved limit
 
@@ -109,6 +128,14 @@ const i18n = defineMessages({
   removeFile: {
     id: 'chatInput.removeFile',
     defaultMessage: 'Remove file',
+  },
+  pastedText: {
+    id: 'chatInput.pastedText',
+    defaultMessage: 'Pasted text',
+  },
+  pastedImage: {
+    id: 'chatInput.pastedImage',
+    defaultMessage: 'Pasted image',
   },
   unknownType: {
     id: 'chatInput.unknownType',
@@ -586,6 +613,7 @@ export default function ChatInput({
   const {
     droppedFiles: localDroppedFiles,
     setDroppedFiles: setLocalDroppedFiles,
+    addFiles: addLocalFiles,
     handleDrop: handleLocalDrop,
     handleDragOver: handleLocalDragOver,
   } = useFileDrop();
@@ -596,19 +624,232 @@ export default function ChatInput({
     [droppedFiles, localDroppedFiles]
   );
 
-  const handleRemoveDroppedFile = (idToRemove: string) => {
-    // Remove from local dropped files
-    setLocalDroppedFiles((prev) => prev.filter((file) => file.id !== idToRemove));
+  // ---- attachments: a chip in the sentence (a token in the text) and the row above the input ----
+  // Pastes become attachments of their own; images and files come from pastedImages / the dropped files.
+  const [pastedTexts, setPastedTexts] = useState<ComposerAttachment[]>([]);
+  const labelsRef = useRef(new Map<string, string>());
+  const tokenizedRef = useRef(new Set<string>());
+  const displayValueRef = useRef(displayValue);
+  displayValueRef.current = displayValue;
+  const lastCaretRef = useRef(0);
 
-    // If it's from parent, call the parent's callback
-    if (onFilesProcessed && droppedFiles.some((file) => file.id === idToRemove)) {
-      onFilesProcessed();
+  const labelFor = (id: string, name: string): string => {
+    let label = labelsRef.current.get(id);
+    if (!label) {
+      label = uniqueLabel(name, new Set(labelsRef.current.values()));
+      labelsRef.current.set(id, label);
     }
+    return label;
   };
 
-  const handleRemovePastedImage = (idToRemove: string) => {
-    setPastedImages((currentImages) => currentImages.filter((img) => img.id !== idToRemove));
+  // In the order the images are sent (convertImagesToImageData): pasted first, then dropped.
+  const composerAttachments: ComposerAttachment[] = (() => {
+    const out: ComposerAttachment[] = [];
+    let imageIndex = 0;
+    let pastedNumber = 0;
+    for (const img of pastedImages) {
+      if (img.error) continue;
+      pastedNumber += 1;
+      const sendable = !!img.dataUrl && !img.isLoading;
+      out.push({
+        id: img.id,
+        kind: 'image',
+        label: labelFor(img.id, `${intl.formatMessage(i18n.pastedImage)} ${pastedNumber}`),
+        imageIndex: sendable ? imageIndex++ : undefined,
+      });
+    }
+    const files = allDroppedFiles.filter((f) => !f.error);
+    for (const file of files.filter((f) => f.isImage)) {
+      const sendable = !!file.dataUrl && !file.isLoading;
+      out.push({
+        id: file.id,
+        kind: 'image',
+        label: labelFor(file.id, file.name),
+        path: file.path,
+        imageIndex: sendable ? imageIndex++ : undefined,
+      });
+    }
+    for (const file of files.filter((f) => !f.isImage)) {
+      const isText = file.textContent != null;
+      out.push({
+        id: file.id,
+        kind: isText ? 'text' : 'file',
+        label: labelFor(file.id, file.name),
+        path: file.path,
+        content: file.textContent,
+      });
+    }
+    for (const paste of pastedTexts) {
+      out.push({ ...paste, label: labelFor(paste.id, paste.label) });
+    }
+    return out;
+  })();
+  const attachmentIds = composerAttachments.map((a) => `${a.id}:${a.label}`).join('|');
+
+  // Removed from the row: its chip comes out of the text in the effect below, which still knows its label.
+  const dropAttachment = useCallback(
+    (id: string) => {
+      setPastedImages((prev) => prev.filter((img) => img.id !== id));
+      setPastedTexts((prev) => prev.filter((t) => t.id !== id));
+      setLocalDroppedFiles((prev) => prev.filter((f) => f.id !== id));
+      if (onFilesProcessed && droppedFiles.some((f) => f.id === id)) {
+        onFilesProcessed();
+      }
+    },
+    [droppedFiles, onFilesProcessed, setLocalDroppedFiles]
+  );
+
+  // Its chip already left the text (Backspace, an edit, its X in the text).
+  const removeAttachment = useCallback(
+    (id: string) => {
+      tokenizedRef.current.delete(id);
+      labelsRef.current.delete(id);
+      dropAttachment(id);
+    },
+    [dropAttachment]
+  );
+
+  const idForLabel = (label: string): string | undefined => {
+    for (const [id, l] of labelsRef.current) if (l === label) return id;
+    return undefined;
   };
+
+  // Files dropped on the chat (outside the input) arrive from the parent; once read they move here, so
+  // removing one removes only that one (the parent can only clear all of its files at once).
+  useEffect(() => {
+    if (droppedFiles.length === 0 || droppedFiles.some((f) => f.isLoading)) return;
+    setLocalDroppedFiles((prev) => [...prev, ...droppedFiles]);
+    onFilesProcessed?.();
+  }, [droppedFiles]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Every attachment has its chip in the text: a new one gets a chip at the caret, a removed one loses it.
+  useEffect(() => {
+    let text = displayValueRef.current;
+    const present = new Set(composerAttachments.map((a) => a.id));
+    for (const id of [...tokenizedRef.current]) {
+      if (present.has(id)) continue;
+      const label = labelsRef.current.get(id);
+      if (label) text = removeLabel(text, label);
+      tokenizedRef.current.delete(id);
+      labelsRef.current.delete(id);
+    }
+    let caret: number | null = null;
+    const textarea = textAreaRef.current;
+    for (const a of composerAttachments) {
+      if (tokenizedRef.current.has(a.id)) continue;
+      const at =
+        caret ??
+        (textarea && document.activeElement === textarea ? textarea.selectionStart : text.length);
+      const next = insertToken(text, at, a.kind, a.label);
+      text = next.text;
+      caret = next.caret;
+      tokenizedRef.current.add(a.id);
+    }
+    if (text !== displayValueRef.current) {
+      applyInputValue(text);
+      if (caret != null && textarea) {
+        const pos = caret;
+        requestAnimationFrame(() => textarea.setSelectionRange(pos, pos));
+      }
+    }
+  }, [attachmentIds]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A chip whose attachment is gone (a draft or a history entry) turns back into plain [name].
+  useEffect(() => {
+    if (!hasTokens(displayValue)) return;
+    const known = new Set<string>();
+    for (const id of tokenizedRef.current) {
+      const label = labelsRef.current.get(id);
+      if (label) known.add(label);
+    }
+    const fixed = orphansToText(displayValue, known);
+    if (fixed !== displayValue) applyInputValue(fixed);
+  }, [displayValue]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const removeTokenSpan = (span: TokenSpan) => {
+    const next = removeSpan(displayValueRef.current, span);
+    const id = idForLabel(span.label);
+    if (id) tokenizedRef.current.delete(id);
+    applyInputValue(next.text);
+    if (id) removeAttachment(id);
+    const textarea = textAreaRef.current;
+    if (textarea) requestAnimationFrame(() => textarea.setSelectionRange(next.caret, next.caret));
+  };
+
+  const removeByLabel = (label: string) => {
+    const span = findTokens(displayValueRef.current).find((t) => t.label === label);
+    if (span) removeTokenSpan(span);
+  };
+
+  // The caret never stops inside a chip: it jumps to the side it came from (selections take whole chips).
+  const handleSelect = (evt: React.SyntheticEvent<HTMLTextAreaElement>) => {
+    const textarea = evt.currentTarget;
+    const { selectionStart: start, selectionEnd: end } = textarea;
+    if (!hasTokens(textarea.value)) {
+      lastCaretRef.current = end;
+      return;
+    }
+    const spans = findTokens(textarea.value);
+    if (start === end) {
+      const t = spans.find((s) => start > s.start && start < s.end);
+      if (t) {
+        const pos = lastCaretRef.current >= t.end ? t.start : t.end;
+        textarea.setSelectionRange(pos, pos);
+        lastCaretRef.current = pos;
+        return;
+      }
+      lastCaretRef.current = start;
+      return;
+    }
+    let s = start;
+    let e = end;
+    for (const t of spans) {
+      if (s > t.start && s < t.end) s = t.start;
+      if (e > t.start && e < t.end) e = t.end;
+    }
+    if (s !== start || e !== end) textarea.setSelectionRange(s, e);
+  };
+
+  const handleChipMouseMove = (evt: React.MouseEvent<HTMLTextAreaElement>) => {
+    if (!hasTokens(displayValue)) return;
+    evt.currentTarget.style.cursor = chipCloseAt(evt.clientX, evt.clientY) ? 'pointer' : '';
+  };
+
+  const handleChipMouseDown = (evt: React.MouseEvent<HTMLTextAreaElement>) => {
+    if (!hasTokens(displayValue)) return;
+    const label = chipCloseAt(evt.clientX, evt.clientY);
+    if (label == null) return;
+    evt.preventDefault();
+    removeByLabel(label);
+  };
+
+  const attachmentRowItems: AttachmentRowItem[] = [
+    ...pastedImages
+      .filter((img) => img.error)
+      .map((img) => ({ id: img.id, kind: 'image' as const, label: '', error: img.error })),
+    ...allDroppedFiles
+      .filter((f) => f.error)
+      .map((f) => ({ id: f.id, kind: 'file' as const, label: f.name, error: f.error })),
+    ...composerAttachments.map((a) => {
+      const img = pastedImages.find((p) => p.id === a.id);
+      const dropped = allDroppedFiles.find((f) => f.id === a.id);
+      return {
+        id: a.id,
+        kind: a.kind,
+        label: a.label,
+        thumbnail: img?.dataUrl || dropped?.dataUrl,
+        isLoading: img?.isLoading || dropped?.isLoading,
+        content: a.content,
+        detail:
+          a.kind === 'text' && a.content != null
+            ? `${lineCount(a.content)} lines`
+            : a.kind === 'file'
+              ? a.label.split('.').pop()?.toUpperCase()
+              : undefined,
+        path: a.path,
+      };
+    }),
+  ];
 
   useEffect(() => {
     if (textAreaRef.current) {
@@ -740,8 +981,18 @@ export default function ChatInput({
   }, [displayValue, textAreaRef, minTextareaHeight]);
 
   const handleChange = (evt: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const val = evt.target.value;
+    let val = evt.target.value;
     const cursorPosition = evt.target.selectionStart;
+
+    if (hasTokens(displayValue) || hasTokens(val)) {
+      const kept = new Set(findTokens(val).map((t) => t.label));
+      for (const t of findTokens(displayValue)) {
+        if (kept.has(t.label)) continue;
+        const id = idForLabel(t.label);
+        if (id) removeAttachment(id);
+      }
+      val = orphansToText(val, kept);
+    }
 
     applyInputValue(val);
     setHasUserTyped(true);
@@ -820,25 +1071,23 @@ export default function ChatInput({
     return [...pastedImageData, ...droppedImageData];
   }, [pastedImages, allDroppedFiles]);
 
+  // The sentence with [name] markers, then each attachment under its name: text inline, files as paths.
   const appendDroppedFilePaths = useCallback(
-    (text: string): string => {
-      const droppedFilePaths = allDroppedFiles
-        .filter((file) => !file.isImage && !file.error && !file.isLoading)
-        .map((file) => file.path);
-
-      if (droppedFilePaths.length > 0) {
-        const pathsString = droppedFilePaths.join(' ');
-        return text ? `${text} ${pathsString}` : pathsString;
-      }
-      return text;
-    },
-    [allDroppedFiles]
+    (text: string): string =>
+      serializeForModel(
+        text,
+        composerAttachments.filter((a) => a.kind !== 'image' || a.imageIndex != null)
+      ),
+    [attachmentIds] // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const clearInputState = useCallback(() => {
     setDisplayValue('');
     setValue('');
     setPastedImages([]);
+    setPastedTexts([]);
+    tokenizedRef.current.clear();
+    labelsRef.current.clear();
     if (draftRef) {
       draftRef.current = '';
     }
@@ -862,7 +1111,31 @@ export default function ChatInput({
     const files = Array.from(evt.clipboardData.files || []);
     const imageFiles = files.filter((file) => file.type.startsWith('image/'));
 
+    const otherFiles = files.filter((file) => !file.type.startsWith('image/'));
+    if (otherFiles.length > 0) {
+      evt.preventDefault();
+      addLocalFiles(otherFiles);
+      if (imageFiles.length === 0) return;
+    }
+
     if (imageFiles.length === 0) {
+      const plain = evt.clipboardData.getData('text/plain');
+      if (plain && isLongPaste(plain)) {
+        evt.preventDefault();
+        const textarea = evt.currentTarget;
+        const start = textarea.selectionStart;
+        const rest = displayValue.slice(0, start) + displayValue.slice(textarea.selectionEnd);
+        const id = `paste-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const label = labelFor(id, intl.formatMessage(i18n.pastedText));
+        const next = insertToken(rest, start, 'text', label);
+        tokenizedRef.current.add(id);
+        setPastedTexts((prev) => [...prev, { id, kind: 'text', label, content: plain }]);
+        applyInputValue(next.text);
+        setHasUserTyped(true);
+        requestAnimationFrame(() => textarea.setSelectionRange(next.caret, next.caret));
+        return;
+      }
+
       const html = evt.clipboardData.getData('text/html');
       if (html) {
         const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -1112,7 +1385,7 @@ export default function ChatInput({
       if (textToSend || imageData.length > 0) {
         // Store original message in history
         if (displayValue.trim()) {
-          LocalMessageStorage.addMessage(displayValue);
+          LocalMessageStorage.addMessage(toMarkerText(displayValue));
         } else {
           const droppedFilePaths = allDroppedFiles
             .filter((file) => !file.isImage && !file.error && !file.isLoading)
@@ -1157,6 +1430,21 @@ export default function ChatInput({
   );
 
   const handleKeyDown = (evt: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((evt.key === 'Backspace' || evt.key === 'Delete') && hasTokens(displayValue)) {
+      const { selectionStart: start, selectionEnd: end } = evt.currentTarget;
+      if (start === end) {
+        const spans = findTokens(displayValue);
+        const hit =
+          evt.key === 'Backspace'
+            ? spans.find((t) => start > t.start && start <= t.end)
+            : spans.find((t) => start >= t.start && start < t.end);
+        if (hit) {
+          evt.preventDefault();
+          removeTokenSpan(hit);
+          return;
+        }
+      }
+    }
     if (mentionPopover.isOpen && mentionPopoverRef.current) {
       if (evt.key === 'ArrowDown') {
         evt.preventDefault();
@@ -1297,8 +1585,7 @@ export default function ChatInput({
       reader.readAsDataURL(file);
     } else {
       trackFileAttached('file');
-      const path = window.electron.getPathForFile(file);
-      applyInputValue(displayValue.trim() ? `${displayValue.trim()} ${path}` : path);
+      addLocalFiles([file]);
     }
 
     textAreaRef.current?.focus();
@@ -1473,6 +1760,8 @@ export default function ChatInput({
     }
   };
 
+  const chipsShown = hasTokens(displayValue);
+
   return (
     <div
       className={`flex flex-col relative h-auto p-4 transition-colors ${
@@ -1509,9 +1798,21 @@ export default function ChatInput({
           className="border-b border-border-primary"
         />
       )}
+      <AttachmentRow
+        items={attachmentRowItems}
+        onRemove={dropAttachment}
+        removeLabel={intl.formatMessage(i18n.removeFile)}
+      />
       {/* Input row with inline action buttons wrapped in form */}
       <form onSubmit={onFormSubmit} className="relative">
         <div className="relative">
+          {chipsShown && (
+            <ComposerChipLayer
+              text={displayValue}
+              textareaRef={textAreaRef}
+              className={COMPOSER_TEXT_CLASSES}
+            />
+          )}
           <textarea
             data-testid="chat-input"
             autoFocus
@@ -1524,6 +1825,9 @@ export default function ChatInput({
             onCompositionEnd={handleCompositionEnd}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
+            onSelect={handleSelect}
+            onMouseMove={handleChipMouseMove}
+            onMouseDown={handleChipMouseDown}
             onFocus={() => setIsFocused(true)}
             onBlur={() => setIsFocused(false)}
             ref={textAreaRef}
@@ -1534,7 +1838,11 @@ export default function ChatInput({
               maxHeight: `${maxHeight}px`,
               overflowY: 'auto',
             }}
-            className="w-full outline-none border-none focus:ring-0 bg-transparent px-3 pt-3 pb-1.5 text-sm resize-none text-text-primary placeholder:text-text-secondary"
+            className={cn(
+              'relative w-full outline-none border-none focus:ring-0 bg-transparent resize-none text-text-primary placeholder:text-text-secondary',
+              COMPOSER_TEXT_CLASSES,
+              chipsShown && 'text-transparent caret-text-primary [scrollbar-gutter:stable]'
+            )}
           />
 
           {/* Recording/transcribing status indicator (floats above the bottom bar) */}
@@ -1559,107 +1867,6 @@ export default function ChatInput({
           )}
         </div>
       </form>
-
-      {/* Combined files and images preview */}
-      {(pastedImages.length > 0 || allDroppedFiles.length > 0) && (
-        <div className="flex flex-wrap gap-2 p-4 mt-2 border-t border-border-primary">
-          {/* Render pasted images first */}
-          {pastedImages.map((img) => (
-            <div key={img.id} className="relative group w-20 h-20">
-              {img.dataUrl && (
-                <img
-                  src={img.dataUrl}
-                  alt={`Pasted image ${img.id}`}
-                  className={`w-full h-full object-cover rounded border ${img.error ? 'border-red-500' : 'border-border-primary'}`}
-                />
-              )}
-              {img.isLoading && (
-                <div className="absolute inset-0 flex items-center justify-center bg-black bg-opacity-50 rounded">
-                  <div className="animate-spin rounded-full h-6 w-6 border-t-2 border-b-2 border-white"></div>
-                </div>
-              )}
-              {img.error && !img.isLoading && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center bg-black bg-opacity-75 rounded p-1 text-center">
-                  <p className="text-red-400 text-[10px] leading-tight break-all">
-                    {img.error.substring(0, 50)}
-                  </p>
-                </div>
-              )}
-              {!img.isLoading && (
-                <Button
-                  type="button"
-                  shape="round"
-                  onClick={() => handleRemovePastedImage(img.id)}
-                  className="absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity z-10"
-                  aria-label={intl.formatMessage(i18n.removeImage)}
-                  variant="outline"
-                  size="xs"
-                >
-                  <Close />
-                </Button>
-              )}
-            </div>
-          ))}
-
-          {/* Render dropped files after pasted images */}
-          {allDroppedFiles.map((file) => (
-            <div key={file.id} className="relative group">
-              {file.isImage ? (
-                // Image preview
-                <div className="w-20 h-20">
-                  {file.dataUrl && (
-                    <img
-                      src={file.dataUrl}
-                      alt={file.name}
-                      className={`w-full h-full object-cover rounded border ${file.error ? 'border-red-500' : 'border-border-primary'}`}
-                    />
-                  )}
-                  {file.isLoading && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-black bg-opacity-50 rounded">
-                      <div className="animate-spin rounded-full h-6 w-6 border-t-2 border-b-2 border-white"></div>
-                    </div>
-                  )}
-                  {file.error && !file.isLoading && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-black bg-opacity-75 rounded p-1 text-center">
-                      <p className="text-red-400 text-[10px] leading-tight break-all">
-                        {file.error.substring(0, 30)}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                // File box preview
-                <div className="flex items-center gap-2 px-3 py-2 bg-bgSubtle border border-border-primary rounded-lg min-w-[120px] max-w-[200px]">
-                  <div className="flex-shrink-0 w-8 h-8 bg-background-primary border border-border-primary rounded flex items-center justify-center text-xs font-mono text-text-secondary">
-                    {file.name.split('.').pop()?.toUpperCase() || 'FILE'}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm text-text-primary truncate" title={file.name}>
-                      {file.name}
-                    </p>
-                    <p className="text-xs text-text-secondary">
-                      {file.type || intl.formatMessage(i18n.unknownType)}
-                    </p>
-                  </div>
-                </div>
-              )}
-              {!file.isLoading && (
-                <Button
-                  type="button"
-                  shape="round"
-                  onClick={() => handleRemoveDroppedFile(file.id)}
-                  className="absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity z-10"
-                  aria-label={intl.formatMessage(i18n.removeFile)}
-                  variant="outline"
-                  size="xs"
-                >
-                  <Close />
-                </Button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
 
       {/* Bottom action bar, two rows; no dividers.
           Row 1: model, thinking, image model, loop (in a chat).

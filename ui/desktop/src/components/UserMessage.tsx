@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ImagePreview from './ImagePreview';
 import MarkdownContent from './MarkdownContent';
 import {
@@ -14,6 +14,8 @@ import Close from './icons/Close';
 import Edit from './icons/Edit';
 import { Button } from './ui/button';
 import { defineMessages, useIntl } from '../i18n';
+import SentAttachments from './composer/SentAttachments';
+import { iconFor, parseSentMessage } from './composer/attachments';
 
 const i18n = defineMessages({
   editPlaceholder: {
@@ -105,7 +107,18 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
   const [editContent, setEditContent] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  const { textContent, imagePaths } = getTextAndImageContent(message);
+  const { textContent: fullText, imagePaths } = getTextAndImageContent(message);
+  // What was typed, and the attachments sent under it (their blocks are for the model, not for reading here).
+  const { body: textContent, attachments } = useMemo(() => parseSentMessage(fullText), [fullText]);
+  const attachmentBlocks = fullText.slice(textContent.length);
+  const displayText = useMemo(
+    () =>
+      attachments.reduce(
+        (text, a) => text.split(`[${a.label}]`).join(`\`${iconFor(a.kind)} ${a.label}\``),
+        textContent
+      ),
+    [attachments, textContent]
+  );
   const timestamp = formatMessageTimestamp(message.created);
   const messageDir = getTextDirection(textContent) ?? undefined;
   const editDir = getTextDirection(editContent) ?? undefined;
@@ -184,7 +197,7 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
       }
 
       if (onMessageUpdate && message.id) {
-        onMessageUpdate(message.id, editContent, editType, retainedImages);
+        onMessageUpdate(message.id, editContent + attachmentBlocks, editType, retainedImages);
       }
     },
     [
@@ -195,6 +208,7 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
       intl,
       messageImages,
       removedImageIndices,
+      attachmentBlocks,
     ]
   );
 
@@ -333,12 +347,14 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
                   >
                     <div ref={contentRef}>
                       <MarkdownContent
-                        content={textContent}
+                        content={displayText}
                         className="!text-inherit prose-a:!text-inherit prose-headings:!text-inherit prose-strong:!text-inherit prose-em:!text-inherit prose-li:!text-inherit prose-p:!text-inherit user-message"
                       />
                     </div>
                   </div>
                 )}
+
+                <SentAttachments attachments={attachments} />
 
                 {imagePaths.length > 0 && (
                   <div className="flex flex-wrap gap-2 mt-2">
