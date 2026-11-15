@@ -44,10 +44,6 @@ pub struct ImageGenerateParams {
     /// Seed for a repeatable image. Default: random (the result says which was used).
     #[serde(default)]
     pub seed: Option<u64>,
-    /// Image model to draw with, e.g. "qwen-image-2.1-turbo-F16" or "qwen-image-2.1-turbo-Q8_0".
-    /// Leave unset to use the one already in use. Switching restarts the model server.
-    #[serde(default)]
-    pub model: Option<String>,
     /// Denoising steps. Leave unset for the server's default.
     #[serde(default)]
     pub steps: Option<u32>,
@@ -82,18 +78,9 @@ impl GenerateTool {
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
-        let switch_url = image_switch_url();
-        let work = async {
-            if let Some(model) = params
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-            {
-                switch_image_model(&switch_url, model, false).await?;
-            }
-            generate(&endpoint, api_key.as_deref(), &params, working_dir).await
-        };
+        // Always the image model the user picked (chat bar picker / tray). The agent never picks one:
+        // a switch restarts the model server and unloads the text model.
+        let work = generate(&endpoint, api_key.as_deref(), &params, working_dir);
         tokio::select! {
             result = work => match result {
                 Ok(done) => done.into_result(&params.prompt),
@@ -103,49 +90,6 @@ impl GenerateTool {
                 CallToolResult::error(vec![visible_text("Error: image generation was cancelled")])
             }
         }
-    }
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ImageModelParams {
-    /// The image model to switch to. Leave unset to list the models and see which one is in use.
-    #[serde(default)]
-    pub model: Option<String>,
-}
-
-/// `image_model`: lists the local image models or switches to one (through the same switcher as
-/// the chat bar's image picker and the tray's Image menu).
-pub async fn image_model_tool(params: ImageModelParams) -> CallToolResult {
-    let url = image_switch_url();
-    let wanted = params
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty());
-    if let Some(model) = wanted {
-        if let Err(error) = switch_image_model(&url, model, true).await {
-            return CallToolResult::error(vec![visible_text(format!("Error: {error}"))]);
-        }
-    }
-    match list_image_models(&url).await {
-        Ok(list) => {
-            let current = list.current.unwrap_or_else(|| "none".to_string());
-            let lead = if wanted.is_some() {
-                format!("Switched. The image model in use is now {current}.")
-            } else {
-                format!("The image model in use is {current}.")
-            };
-            CallToolResult::success(vec![visible_text(format!(
-                "{lead} Available: {}.",
-                list.models.join(", ")
-            ))])
-        }
-        Err(error) => match wanted {
-            Some(model) => CallToolResult::success(vec![visible_text(format!(
-                "Switched to {model}. (Could not list the models afterwards: {error})"
-            ))]),
-            None => CallToolResult::error(vec![visible_text(format!("Error: {error}"))]),
-        },
     }
 }
 
@@ -406,7 +350,6 @@ mod tests {
             size: Some("512x512".to_string()),
             seed: Some(42),
             steps: Some(30),
-            model: None,
             save_as: save_as.map(str::to_string),
         }
     }

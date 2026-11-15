@@ -36,7 +36,7 @@ interface ImageModelPickerProps {
 
 /**
  * The image model picker in the chat bar, next to the thinking picker. It switches through the
- * same switcher as the tray's Image menu and the agent's image_model tool, so all three agree.
+ * same switcher as the tray's Image menu, so both agree. The agent never switches it.
  * A red X when the switcher did not answer (or offered no image model); opening it asks again.
  */
 export function ImageModelPicker({ isLoading }: ImageModelPickerProps) {
