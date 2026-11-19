@@ -114,6 +114,19 @@ export function orphansToText(text: string, known: Set<string>): string {
     .replace(/\uE000(\d+)\uE001/g, (_m, n: string) => kept[Number(n)]);
 }
 
+/** The text with every chip taken out: what is left when nothing but attachments was typed. */
+export function textWithoutTokens(text: string): string {
+  const spans = findTokens(text);
+  if (spans.length === 0) return text;
+  let out = '';
+  let cursor = 0;
+  for (const s of spans) {
+    out += text.slice(cursor, s.start);
+    cursor = s.end;
+  }
+  return out + text.slice(cursor);
+}
+
 /** The text with every token as [label]: what the model reads and what history keeps. */
 export function toMarkerText(text: string): string {
   return text.replace(TOKEN_RE, (_whole, inner: string) => `[${labelOf(inner)}]`);

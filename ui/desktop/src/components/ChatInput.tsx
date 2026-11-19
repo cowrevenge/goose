@@ -51,6 +51,7 @@ import {
   removeLabel,
   removeSpan,
   serializeForModel,
+  textWithoutTokens,
   toMarkerText,
   type TokenSpan,
   uniqueLabel,
@@ -685,6 +686,24 @@ export default function ChatInput({
     return out;
   })();
   const attachmentIds = composerAttachments.map((a) => `${a.id}:${a.label}`).join('|');
+
+  // A chip whose picture has not finished loading is not submittable yet. Submitting on Enter
+  // anyway sends the [label] and leaves the image behind - on a new chat that is what made an
+  // empty chat: a blank turn was written and the picture never arrived.
+  const imageAttachmentPending = composerAttachments.some(
+    (a) => a.kind === 'image' && a.imageIndex == null
+  );
+  const hasSendableImage =
+    pastedImages.some((img) => img.dataUrl && !img.error && !img.isLoading) ||
+    allDroppedFiles.some((f) => f.isImage && f.dataUrl && !f.error && !f.isLoading);
+  // True when something was typed beyond the chips themselves.
+  const hasTextBeyondChips = textWithoutTokens(displayValue).trim().length > 0;
+  // A pasted block of text, a text file or a dropped file is content in its own right, but only
+  // once it has actually been read.
+  const hasReadyNonImageAttachment = composerAttachments.some((a) =>
+    a.kind === 'text' ? a.content != null : a.kind === 'file' && !!a.path
+  );
+
 
   // Removed from the row: its chip comes out of the text in the effect below, which still knows its label.
   const dropAttachment = useCallback(
@@ -1373,9 +1392,10 @@ export default function ChatInput({
   const canSubmit =
     !isSubmissionBusy &&
     !queueProcessingBlocked &&
-    (displayValue.trim() ||
-      pastedImages.some((img) => img.dataUrl && !img.error && !img.isLoading) ||
-      allDroppedFiles.some((file) => !file.error && !file.isLoading));
+    !imageAttachmentPending &&
+    (hasTextBeyondChips ||
+      hasSendableImage ||
+      hasReadyNonImageAttachment);
 
   const performSubmit = useCallback(
     (text?: string) => {
@@ -1515,9 +1535,10 @@ export default function ChatInput({
     const canSubmit =
       !isSubmissionBusy &&
       !queueProcessingBlocked &&
-      (displayValue.trim() ||
-        pastedImages.some((img) => img.dataUrl && !img.error && !img.isLoading) ||
-        allDroppedFiles.some((file) => !file.error && !file.isLoading));
+      !imageAttachmentPending &&
+      (hasTextBeyondChips ||
+        hasSendableImage ||
+        hasReadyNonImageAttachment);
     if (canSubmit) {
       performSubmit();
     }
