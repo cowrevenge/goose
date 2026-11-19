@@ -687,11 +687,11 @@ fn finalize_usage(
     extra_log_fields: Option<(&str, &str)>,
 ) -> ProviderUsage {
     let input_tokens = prompt_token_count as i64;
-    let total_tokens = input_tokens + i64::from(output_token_count);
+    let output_tokens = i64::from(output_token_count);
     let usage = Usage::new(
         Some(input_tokens),
-        Some(i64::from(output_token_count)),
-        Some(total_tokens),
+        Some(output_tokens),
+        Some(input_tokens + output_tokens),
     );
     let mut log_json = serde_json::json!({
         "path": path_label,

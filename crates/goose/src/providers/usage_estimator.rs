@@ -41,7 +41,7 @@ pub async fn ensure_usage_tokens(
         provider_usage.usage.input_tokens,
         provider_usage.usage.output_tokens,
     ) {
-        provider_usage.usage.total_tokens = Some(input + output);
+        provider_usage.usage.total_tokens = Some(input.saturating_add(output));
     }
 
     Ok(())

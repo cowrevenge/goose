@@ -12,7 +12,7 @@ use crate::agents::extension::{Envs, PLATFORM_EXTENSIONS};
 use crate::agents::extension_manager::ClientContext;
 use crate::agents::mcp_client::GooseMcpHostInfo;
 use crate::agents::state_machine::{
-    has_unapplied_tool_confirmation_response, pending_tool_confirmations, turn_failure,
+    has_unapplied_tool_confirmation_response, pending_tool_confirmations,
 };
 use crate::agents::{
     Attachment, ExtensionConfig, ExtensionLoadResult, GoosePlatform, SessionConfig,
@@ -515,40 +515,44 @@ fn mcp_server_to_extension_config(mcp_server: McpServer) -> Result<ExtensionConf
     match mcp_server {
         McpServer::Stdio(stdio) => {
             let timeout = extract_timeout_from_meta(&stdio.meta);
-            Ok(ExtensionConfig::Stdio {
-                name: stdio.name,
-                description: String::new(),
-                cmd: stdio.command.to_string_lossy().to_string(),
-                args: stdio.args,
-                envs: Envs::new(stdio.env.into_iter().map(|e| (e.name, e.value)).collect()),
-                env_keys: vec![],
-                timeout,
-                cwd: None,
-                bundled: Some(false),
-                available_tools: vec![],
-            })
+            Ok(ExtensionConfig::External(
+                goose_agent::extension::ExtensionConfig::Stdio {
+                    name: stdio.name,
+                    description: String::new(),
+                    cmd: stdio.command.to_string_lossy().to_string(),
+                    args: stdio.args,
+                    envs: Envs::new(stdio.env.into_iter().map(|e| (e.name, e.value)).collect()),
+                    env_keys: vec![],
+                    timeout,
+                    cwd: None,
+                    bundled: Some(false),
+                    available_tools: vec![],
+                },
+            ))
         }
         McpServer::Http(http) => {
             let timeout = extract_timeout_from_meta(&http.meta);
-            Ok(ExtensionConfig::StreamableHttp {
-                name: http.name,
-                description: String::new(),
-                uri: http.url,
-                envs: Envs::default(),
-                env_keys: vec![],
-                headers: http
-                    .headers
-                    .into_iter()
-                    .map(|h| (h.name, h.value))
-                    .collect(),
-                timeout,
-                socket: None,
-                client_id: None,
-                client_secret_key: None,
-                scopes: vec![],
-                bundled: Some(false),
-                available_tools: vec![],
-            })
+            Ok(ExtensionConfig::External(
+                goose_agent::extension::ExtensionConfig::StreamableHttp {
+                    name: http.name,
+                    description: String::new(),
+                    uri: http.url,
+                    envs: Envs::default(),
+                    env_keys: vec![],
+                    headers: http
+                        .headers
+                        .into_iter()
+                        .map(|h| (h.name, h.value))
+                        .collect(),
+                    timeout,
+                    socket: None,
+                    client_id: None,
+                    client_secret_key: None,
+                    scopes: vec![],
+                    bundled: Some(false),
+                    available_tools: vec![],
+                },
+            ))
         }
         McpServer::Sse(_) => Err("SSE is unsupported, migrate to streamable_http".to_string()),
         _ => Err("Unknown MCP server type".to_string()),
@@ -739,12 +743,6 @@ fn builtin_to_extension_config(name: &str) -> ExtensionConfig {
             available_tools: vec![],
         }
     }
-}
-
-/// One message's token count, for the client's 32-bit field. A single request never comes near
-/// i32::MAX; only session lifetime totals do, and those stay 64-bit.
-fn per_message_tokens(value: Option<i64>) -> Option<i32> {
-    value.map(|v| i32::try_from(v).unwrap_or(i32::MAX))
 }
 
 fn to_nonnegative_u64(value: Option<i64>) -> Option<u64> {
@@ -1109,8 +1107,7 @@ impl AcpConnection {
         // what lets the session response report extensions that fail.
         let extension_results = self
             .services
-            .extension_manager
-            .current_lease(&session.id)
+            .current_tools(&session.id)
             .await
             .internal_err()?
             .start()
@@ -1738,11 +1735,11 @@ fn message_usage_update(
     MessageUsageUpdate {
         message_id,
         usage: MessageUsageData {
-            input_tokens: per_message_tokens(usage.input_tokens),
-            output_tokens: per_message_tokens(usage.output_tokens),
-            total_tokens: per_message_tokens(usage.total_tokens),
-            cache_read_tokens: per_message_tokens(usage.cache_read_tokens),
-            cache_write_tokens: per_message_tokens(usage.cache_write_tokens),
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            total_tokens: usage.total_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
             cost: usage.cost,
             cost_source: usage.cost_source.map(|source| match source {
                 CostSource::ProviderReported => CostSourceData::ProviderReported,
@@ -2208,7 +2205,8 @@ impl AcpConnection {
                 if let Some(error) = session
                     .conversation
                     .as_ref()
-                    .and_then(turn_failure)
+                    .and_then(Conversation::last)
+                    .filter(|message| message.error_kind().is_some())
                     .and_then(|message| {
                         message
                             .content
@@ -2353,7 +2351,10 @@ impl AcpConnection {
 
         let message_id = format!("steer_{}", Uuid::new_v4());
         let message = message.with_id(message_id.clone());
-        self.services.steer(&req.session_id, message).await;
+        self.services
+            .steer(&req.session_id, message)
+            .await
+            .internal_err()?;
 
         if let Some(cx) = self.client_cx.get() {
             let _ = Self::send_queued_steer_update(
@@ -3053,7 +3054,9 @@ extensions:
 
         assert_eq!(extensions.len(), 1);
         match &extensions[0] {
-            ExtensionConfig::StreamableHttp { name, uri, .. } => {
+            ExtensionConfig::External(
+                goose_agent::extension::ExtensionConfig::StreamableHttp { name, uri, .. },
+            ) => {
                 assert_eq!(name, "zed-mcp");
                 assert_eq!(uri, "http://localhost/new");
             }
@@ -3135,7 +3138,7 @@ extensions:
                 .args(vec!["stdio".into()])
                 .env(vec![EnvVariable::new("GITHUB_PERSONAL_ACCESS_TOKEN", "ghp_xxxxxxxxxxxx")])
         ),
-        Ok(ExtensionConfig::Stdio {
+        Ok(ExtensionConfig::External(goose_agent::extension::ExtensionConfig::Stdio {
             name: "github".into(),
             description: String::new(),
             cmd: "/path/to/github-mcp-server".into(),
@@ -3152,14 +3155,14 @@ extensions:
             cwd: None,
             bundled: Some(false),
             available_tools: vec![],
-        })
+        }))
     )]
     #[test_case(
         McpServer::Http(
             McpServerHttp::new("github", "https://api.githubcopilot.com/mcp/")
                 .headers(vec![HttpHeader::new("Authorization", "Bearer ghp_xxxxxxxxxxxx")])
         ),
-        Ok(ExtensionConfig::StreamableHttp {
+        Ok(ExtensionConfig::External(goose_agent::extension::ExtensionConfig::StreamableHttp {
             name: "github".into(),
             description: String::new(),
             uri: "https://api.githubcopilot.com/mcp/".into(),
@@ -3176,7 +3179,7 @@ extensions:
             scopes: vec![],
             bundled: Some(false),
             available_tools: vec![],
-        })
+        }))
     )]
     #[test_case(
         McpServer::Sse(McpServerSse::new("test-sse", "https://agent-fin.biodnd.com/sse")),

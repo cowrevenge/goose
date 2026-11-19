@@ -10,13 +10,13 @@ use crate::config::permission::PermissionLevel;
 use crate::config::GooseMode;
 use crate::conversation::message::{Message, MessageContent, SystemNotificationType};
 
-struct HookTestEnv {
+pub(in crate::agents::state_machine) struct HookTestEnv {
     _temp_dir: tempfile::TempDir,
     plugin_dir: std::path::PathBuf,
 }
 
 impl HookTestEnv {
-    fn new(event: &str, script: &str) -> Self {
+    pub(in crate::agents::state_machine) fn new(event: &str, script: &str) -> Self {
         let temp_dir = tempfile::tempdir().unwrap();
         let plugin_dir = temp_dir.path().join("test-plugin");
         std::fs::create_dir_all(plugin_dir.join("hooks")).unwrap();
@@ -34,7 +34,7 @@ impl HookTestEnv {
         }
     }
 
-    fn hook_manager(&self) -> crate::hooks::HookManager {
+    pub(in crate::agents::state_machine) fn hook_manager(&self) -> crate::hooks::HookManager {
         use crate::plugins::discovery::{DiscoveredPlugin, PluginScope};
         crate::hooks::HookManager::from_plugins_for_test(vec![DiscoveredPlugin {
             name: "test-plugin".into(),
@@ -57,7 +57,7 @@ impl HookTestEnv {
         .expect("hook context is valid JSON")
     }
 
-    fn payloads(&self) -> Vec<Value> {
+    pub(in crate::agents::state_machine) fn payloads(&self) -> Vec<Value> {
         std::fs::read_to_string(self.plugin_dir.join("hook.log"))
             .unwrap_or_default()
             .lines()
@@ -67,10 +67,10 @@ impl HookTestEnv {
 }
 
 const LOG_AND_ALLOW_SCRIPT: &str = "#!/bin/sh\necho ran >> \"$PLUGIN_ROOT/hook.log\"\nexit 0\n";
-const LOG_AND_BLOCK_SCRIPT: &str =
+pub(in crate::agents::state_machine) const LOG_AND_BLOCK_SCRIPT: &str =
     "#!/bin/sh\necho blocked >> \"$PLUGIN_ROOT/hook.log\"\necho \"not done yet\" >&2\nexit 2\n";
 const LOG_CONTEXT_AND_BLOCK_SCRIPT: &str = "#!/bin/sh\ncat > \"$PLUGIN_ROOT/context.json\"\necho blocked >> \"$PLUGIN_ROOT/hook.log\"\necho \"not done yet\" >&2\nexit 2\n";
-const RECORD_AND_ALLOW_SCRIPT: &str =
+pub(in crate::agents::state_machine) const RECORD_AND_ALLOW_SCRIPT: &str =
     "#!/bin/sh\npayload=$(cat)\nprintf '%s\\n' \"$payload\" >> \"$PLUGIN_ROOT/hook.log\"\nexit 0\n";
 const RECORD_AND_BLOCK_MARKER_SCRIPT: &str = "#!/bin/sh
 payload=$(cat)
@@ -281,6 +281,26 @@ async fn stop_hook_distinct_id_denials_retry_once_then_respect_block_cap() -> Re
 }
 
 #[tokio::test]
+async fn stop_hook_block_cap_resets_for_each_user_message() -> Result<()> {
+    let blocked = HookTestEnv::new("Stop", LOG_AND_BLOCK_SCRIPT);
+    let (pipeline, api) = test_pipeline().await?;
+    let pipeline = pipeline
+        .with_hook_manager(blocked.hook_manager())
+        .with_stop_hook_block_cap(1);
+    api.on("first").reply("done");
+
+    pipeline.run(["first"]).await?;
+    assert_eq!(api.call_count(), 2);
+    assert_eq!(blocked.invocations(), 2);
+
+    pipeline.run(["second"]).await?;
+    assert_eq!(api.call_count(), 4);
+    assert_eq!(blocked.invocations(), 4);
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn session_prompt_and_tool_hooks_fire_at_their_boundaries() -> Result<()> {
     let session_start = HookTestEnv::new("SessionStart", LOG_AND_ALLOW_SCRIPT);
     let (pipeline, api) = test_pipeline().await?;
@@ -298,7 +318,7 @@ async fn session_prompt_and_tool_hooks_fire_at_their_boundaries() -> Result<()> 
     let (pipeline, api) = test_pipeline().await?;
     let pipeline = pipeline.with_hook_manager(opened_by_client.hook_manager());
     pipeline
-        .seed([crate::agents::state_machine::session_start_message(&[])])
+        .seed([crate::agents::session_hooks::session_start_message(&[])])
         .await?;
     api.on("first").reply("ok");
     pipeline.run(["first"]).await?;
@@ -869,51 +889,6 @@ async fn load_skill_denied_by_hook_does_not_execute() -> Result<()> {
 }
 
 #[tokio::test]
-async fn unadvertised_unknown_tool_skips_pre_tool_hooks() -> Result<()> {
-    let env = RecordingHookEnv::new(&[
-        ("PreToolUse", "", "pre.sh", RECORD_PRE_SCRIPT),
-        ("PreToolUseResult", "", "result.sh", RECORD_RESULT_SCRIPT),
-    ]);
-    let (pipeline, api) = test_pipeline().await?;
-    let pipeline = pipeline.with_hook_manager(env.hook_manager());
-    api.on("try the missing tool")
-        .unadvertised_call("missing__tool", serde_json::json!({}));
-    api.on("not available").reply("recovered");
-
-    pipeline.run(["try the missing tool"]).await?;
-
-    assert!(env.payloads("pre.log").is_empty());
-    assert!(env.payloads("result.log").is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn unadvertised_unknown_tool_skips_post_tool_hooks() -> Result<()> {
-    let env = RecordingHookEnv::new(&[
-        ("PreToolUse", "", "pre.sh", RECORD_PRE_SCRIPT),
-        ("PostToolUse", "", "post.sh", RECORD_POST_SCRIPT),
-        (
-            "PostToolUseFailure",
-            "",
-            "postfail.sh",
-            RECORD_POST_FAILURE_SCRIPT,
-        ),
-    ]);
-    let (pipeline, api) = test_pipeline().await?;
-    let pipeline = pipeline.with_hook_manager(env.hook_manager());
-    api.on("try the missing tool")
-        .unadvertised_call("missing__tool", serde_json::json!({}));
-    api.on("not available").reply("recovered");
-
-    pipeline.run(["try the missing tool"]).await?;
-
-    assert!(env.payloads("pre.log").is_empty());
-    assert!(env.payloads("post.log").is_empty());
-    assert!(env.payloads("postfail.log").is_empty());
-    Ok(())
-}
-
-#[tokio::test]
 async fn unadvertised_inactive_final_output_skips_hooks() -> Result<()> {
     let env = RecordingHookEnv::new(&[(
         "PostToolUseFailure",
@@ -1017,56 +992,6 @@ async fn unadvertised_unknown_tool_is_not_intercepted_by_hooks() -> Result<()> {
     assert!(env.payloads("post.log").is_empty());
     assert!(env.payloads("postfail.log").is_empty());
     result.assert_message(-2, ToolResponse, "Tool 'missing__tool' is not available.");
-    Ok(())
-}
-
-#[tokio::test]
-async fn chat_mode_accepts_recipe_final_output() -> Result<()> {
-    let (pipeline, api) = test_pipeline().await?;
-    let pipeline = pipeline.with_goose_mode(GooseMode::Chat).await;
-    pipeline.set_recipe(final_output_recipe()).await?;
-    api.on("produce the answer").call(
-        FINAL_OUTPUT_TOOL_NAME,
-        serde_json::json!({ "answer": "done" }),
-    );
-
-    let result = pipeline.run(["produce the answer"]).await?;
-
-    assert_eq!(api.call_count(), 1);
-    result.assert_message(-1, Agent, r#"{"answer":"done"}"#);
-    Ok(())
-}
-
-#[tokio::test]
-async fn chat_mode_rejects_unadvertised_unknown_tool_without_hooks() -> Result<()> {
-    let env = RecordingHookEnv::new(&[
-        ("PreToolUse", "", "pre.sh", RECORD_PRE_SCRIPT),
-        ("PreToolUseResult", "", "result.sh", RECORD_RESULT_SCRIPT),
-        ("PostToolUse", "", "post.sh", RECORD_POST_SCRIPT),
-        (
-            "PostToolUseFailure",
-            "",
-            "postfail.sh",
-            RECORD_POST_FAILURE_SCRIPT,
-        ),
-    ]);
-    let (pipeline, api) = test_pipeline().await?;
-    let pipeline = pipeline
-        .with_hook_manager(env.hook_manager())
-        .with_goose_mode(GooseMode::Chat)
-        .await;
-    api.on("try the missing tool")
-        .unadvertised_call("missing__tool", serde_json::json!({}));
-    api.on("not available").reply("hidden tool rejected");
-
-    let result = pipeline.run(["try the missing tool"]).await?;
-
-    result.assert_message(-2, ToolResponse, "Tool 'missing__tool' is not available.");
-    result.assert_message(-1, Agent, "hidden tool rejected");
-    assert!(env.payloads("pre.log").is_empty());
-    assert!(env.payloads("result.log").is_empty());
-    assert!(env.payloads("post.log").is_empty());
-    assert!(env.payloads("postfail.log").is_empty());
     Ok(())
 }
 
@@ -1342,5 +1267,119 @@ async fn pre_tool_use_hook_failure_blocks_when_configured() -> Result<()> {
         tool_error.ends_with(HOOK_FAILURE_REFUSAL),
         "expected the shared refusal, got {tool_error}"
     );
+    Ok(())
+}
+
+const BANG_COMMAND_NO_TOOL_RUNS: &str = "!echo hi";
+
+#[tokio::test]
+async fn unclaimed_offered_call_gets_pre_and_failed_post_hooks() -> Result<()> {
+    let env = RecordingHookEnv::new(&[
+        ("PreToolUseResult", "", "result.sh", RECORD_RESULT_SCRIPT),
+        (
+            "PostToolUseFailure",
+            "",
+            "postfail.sh",
+            RECORD_POST_FAILURE_SCRIPT,
+        ),
+    ]);
+    let (pipeline, _) = test_pipeline().await?;
+    let pipeline = pipeline
+        .with_hook_manager(env.hook_manager())
+        .with_goose_mode(GooseMode::Auto)
+        .await;
+
+    pipeline.run([BANG_COMMAND_NO_TOOL_RUNS]).await?;
+
+    assert_eq!(env.payloads("result.log").len(), 1);
+    assert_eq!(env.payloads("postfail.log").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pre_tool_denial_answers_an_unclaimed_call_with_the_hook_reason() -> Result<()> {
+    let env = RecordingHookEnv::new(&[("PreToolUse", "", "pre.sh", DENY_AND_RECORD_SCRIPT)]);
+    let (pipeline, _) = test_pipeline().await?;
+    let pipeline = pipeline.with_hook_manager(env.hook_manager());
+
+    let result = pipeline.run([BANG_COMMAND_NO_TOOL_RUNS]).await?;
+
+    result.assert_message(-1, ToolResponse, "blocked by test policy");
+    let response = result
+        .session
+        .conversation
+        .as_ref()
+        .unwrap()
+        .messages()
+        .iter()
+        .flat_map(|message| &message.content)
+        .find_map(|content| match content {
+            MessageContent::ToolResponse(response) => Some(response.clone()),
+            _ => None,
+        })
+        .expect("the call was answered");
+    assert!(response
+        .metadata
+        .as_ref()
+        .is_none_or(|metadata| !metadata.contains_key(UNCLAIMED_TOOL_ERROR)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn post_tool_use_reports_the_current_call_when_a_provider_reuses_its_id() -> Result<()> {
+    let env = RecordingHookEnv::new(&[("PostToolUse", "", "post.sh", RECORD_POST_SCRIPT)]);
+    let (pipeline, api) = test_pipeline().await?;
+    let pipeline = pipeline.with_hook_manager(env.hook_manager());
+    api.on("add one").calls([("reused", ADD, value(1))]);
+    api.on("result: 1").reply("done");
+    api.on("add two").calls([("reused", ADD, value(2))]);
+    api.on("result: 3").reply("done");
+
+    pipeline.run(["add one", "add two"]).await?;
+
+    let posts = env.payloads("post.log");
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[1]["tool_input"], value(2));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_call_that_finished_before_stop_still_gets_its_post_hook() -> Result<()> {
+    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
+
+    use super::calculator_extension::REQUEST_VALUE;
+
+    let env = RecordingHookEnv::new(&[("PostToolUse", "", "post.sh", RECORD_POST_SCRIPT)]);
+    let (pipeline, api) = test_pipeline().await?;
+    let pipeline = pipeline
+        .with_hook_manager(env.hook_manager())
+        .with_goose_mode(GooseMode::Auto)
+        .await;
+    api.on("add while waiting for input").calls([
+        ("call_add", ADD, value(1)),
+        ("call_input", REQUEST_VALUE, serde_json::json!({})),
+    ]);
+    let cancel = CancellationToken::new();
+    let stop_once_added = async {
+        pipeline.wait_for_calculator_result().await;
+        cancel.cancel();
+    };
+
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            pipeline.run_with_cancel("add while waiting for input", cancel.clone()),
+            stop_once_added
+        )
+    })
+    .await?;
+    let result = result?;
+    result.assert_message(-2, ToolResponse, "result: 1");
+    assert_eq!(pipeline.calculator_total(), 1);
+
+    let posts = env.payloads("post.log");
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["tool_call_id"], "call_add");
     Ok(())
 }
