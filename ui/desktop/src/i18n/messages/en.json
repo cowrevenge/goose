@@ -2045,6 +2045,9 @@
   "localModelPicker.useModel": {
     "defaultMessage": "Use {modelId}"
   },
+  "loopToggle.clearHint": {
+    "defaultMessage": "Saves empty - clears the goal for this chat."
+  },
   "loopToggle.failed": {
     "defaultMessage": "Could not change the loop"
   },

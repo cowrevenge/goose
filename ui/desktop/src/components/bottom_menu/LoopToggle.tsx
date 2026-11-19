@@ -17,6 +17,10 @@ const i18n = defineMessages({
   start: { id: 'loopToggle.start', defaultMessage: 'Start loop' },
   save: { id: 'loopToggle.save', defaultMessage: 'Save' },
   saved: { id: 'loopToggle.saved', defaultMessage: 'Saved' },
+  clearHint: {
+    id: 'loopToggle.clearHint',
+    defaultMessage: 'Saves empty - clears the goal for this chat.',
+  },
   saveHint: {
     id: 'loopToggle.saveHint',
     defaultMessage: 'Keeps the goal for this chat without starting the loop.',
@@ -46,7 +50,9 @@ function readLastGoal(sessionId: string): string {
 function saveLastGoal(sessionId: string, goal: string) {
   try {
     localStorage.setItem(`${LAST_GOAL_KEY}.${sessionId}`, goal);
-    localStorage.setItem(LAST_GOAL_KEY, goal);
+    // An empty goal clears this chat only. The unkeyed copy is the fallback a new chat starts
+    // from, so overwriting it with '' would silently wipe that convenience for every chat.
+    if (goal) localStorage.setItem(LAST_GOAL_KEY, goal);
   } catch {
     // Only a convenience; the goal itself lives in the session.
   }
@@ -98,10 +104,11 @@ export function LoopToggle({ sessionId, isLoading, onStartIdle }: LoopToggleProp
     }
   };
 
-  /** Store the goal for this chat without arming the loop - Start is still what runs it. */
+  /** Store the goal for this chat without arming the loop - Start is still what runs it.
+   *  An empty draft is a valid save: it clears the goal that was stored for this chat. */
   const save = () => {
     const goal = draft.trim();
-    if (!goal) return;
+    if (goal === storedGoal) return;
     saveLastGoal(sessionId, goal);
     setStoredGoal(goal);
     setError(null);
@@ -191,16 +198,18 @@ export function LoopToggle({ sessionId, isLoading, onStartIdle }: LoopToggleProp
           ) : (
             <>
               <span className="text-xs text-text-secondary">
-                {draft.trim() && draft.trim() === storedGoal
+                {draft.trim() === storedGoal && draft.trim()
                   ? intl.formatMessage(i18n.saved)
-                  : intl.formatMessage(i18n.saveHint)}
+                  : draft.trim()
+                    ? intl.formatMessage(i18n.saveHint)
+                    : intl.formatMessage(i18n.clearHint)}
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   data-testid="loop-save"
                   className="rounded border border-border-primary px-3 py-1 text-xs text-text-primary hover:bg-background-secondary disabled:opacity-50"
-                  disabled={!draft.trim() || draft.trim() === storedGoal}
+                  disabled={draft.trim() === storedGoal}
                   onClick={save}
                 >
                   {intl.formatMessage(i18n.save)}

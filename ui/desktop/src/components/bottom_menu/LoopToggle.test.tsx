@@ -117,4 +117,29 @@ describe('LoopToggle', () => {
     fireEvent.change(screen.getByTestId('loop-goal'), { target: { value: 'already stored!' } });
     expect(save).toBeEnabled();
   });
+  it('clears a stored goal by saving an empty one', async () => {
+    localStorage.setItem('goose.loop.lastGoal.s1', 'stale goal');
+    localStorage.setItem('goose.loop.lastGoal', 'shared fallback');
+    mockGetItem.mockResolvedValue({});
+    renderToggle(false);
+
+    fireEvent.click(screen.getByText('Open loop menu'));
+    const save = screen.getByTestId('loop-save');
+    const start = screen.getByTestId('loop-start');
+    expect(save).toBeDisabled();  // nothing changed yet
+    expect(start).toBeEnabled();  // it still holds the stored goal
+
+    fireEvent.change(screen.getByTestId('loop-goal'), { target: { value: '   ' } });
+    expect(save).toBeEnabled();   // now differs from what is stored
+    expect(start).toBeDisabled(); // Start still needs a goal
+    fireEvent.click(save);
+
+    await waitFor(() => expect(localStorage.getItem('goose.loop.lastGoal.s1')).toBe(''));
+    // The fallback every new chat seeds from is left alone.
+    expect(localStorage.getItem('goose.loop.lastGoal')).toBe('shared fallback');
+    expect(mockSetGrind).not.toHaveBeenCalled();
+    expect(await screen.findByText('Loop Off')).toBeInTheDocument();
+    // Nothing left to save.
+    expect(save).toBeDisabled();
+  });
 });
