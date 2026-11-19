@@ -2063,6 +2063,15 @@
   "loopToggle.on": {
     "defaultMessage": "On"
   },
+  "loopToggle.save": {
+    "defaultMessage": "Save"
+  },
+  "loopToggle.saveHint": {
+    "defaultMessage": "Keeps the goal for this chat without starting the loop."
+  },
+  "loopToggle.saved": {
+    "defaultMessage": "Saved"
+  },
   "loopToggle.start": {
     "defaultMessage": "Start loop"
   },

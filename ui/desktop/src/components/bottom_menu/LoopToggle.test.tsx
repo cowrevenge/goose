@@ -86,4 +86,35 @@ describe('LoopToggle', () => {
     await waitFor(() => expect(mockSetGrind).toHaveBeenCalledWith('s1', null));
     expect(await screen.findByText('Loop Off')).toBeInTheDocument();
   });
+  it('saves the goal without starting the loop', async () => {
+    mockGetItem.mockResolvedValue({});
+    const onStartIdle = vi.fn();
+    renderToggle(false, onStartIdle);
+
+    fireEvent.click(screen.getByText('Open loop menu'));
+    fireEvent.change(screen.getByTestId('loop-goal'), { target: { value: '  write the docs  ' } });
+    fireEvent.click(screen.getByTestId('loop-save'));
+
+    await waitFor(() =>
+      expect(localStorage.getItem('goose.loop.lastGoal.s1')).toBe('write the docs')
+    );
+    // Neither path that arms the loop was touched.
+    expect(mockSetGrind).not.toHaveBeenCalled();
+    expect(onStartIdle).not.toHaveBeenCalled();
+    expect(await screen.findByText('Loop Off')).toBeInTheDocument();
+    expect(screen.getByText('Saved')).toBeInTheDocument();
+  });
+
+  it('offers Save only when the draft differs from the stored goal', async () => {
+    localStorage.setItem('goose.loop.lastGoal.s1', 'already stored');
+    mockGetItem.mockResolvedValue({});
+    renderToggle(false);
+
+    fireEvent.click(screen.getByText('Open loop menu'));
+    const save = screen.getByTestId('loop-save');
+    expect(save).toBeDisabled();
+
+    fireEvent.change(screen.getByTestId('loop-goal'), { target: { value: 'already stored!' } });
+    expect(save).toBeEnabled();
+  });
 });

@@ -15,6 +15,12 @@ const i18n = defineMessages({
     defaultMessage: 'What the agent keeps working on until you turn the loop off',
   },
   start: { id: 'loopToggle.start', defaultMessage: 'Start loop' },
+  save: { id: 'loopToggle.save', defaultMessage: 'Save' },
+  saved: { id: 'loopToggle.saved', defaultMessage: 'Saved' },
+  saveHint: {
+    id: 'loopToggle.saveHint',
+    defaultMessage: 'Keeps the goal for this chat without starting the loop.',
+  },
   stop: { id: 'loopToggle.stop', defaultMessage: 'Stop loop' },
   stopHint: {
     id: 'loopToggle.stopHint',
@@ -60,6 +66,8 @@ export function LoopToggle({ sessionId, isLoading, onStartIdle }: LoopToggleProp
   const [draft, setDraft] = useState('');
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The goal already stored for this chat; Save is offered only when the draft differs from it.
+  const [storedGoal, setStoredGoal] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -83,7 +91,20 @@ export function LoopToggle({ sessionId, isLoading, onStartIdle }: LoopToggleProp
   const onOpenChange = (next: boolean) => {
     setOpen(next);
     setError(null);
-    if (next) setDraft(grind ?? readLastGoal(sessionId));
+    if (next) {
+      const seeded = grind ?? readLastGoal(sessionId);
+      setDraft(seeded);
+      setStoredGoal(seeded);
+    }
+  };
+
+  /** Store the goal for this chat without arming the loop - Start is still what runs it. */
+  const save = () => {
+    const goal = draft.trim();
+    if (!goal) return;
+    saveLastGoal(sessionId, goal);
+    setStoredGoal(goal);
+    setError(null);
   };
 
   const start = async () => {
@@ -99,6 +120,7 @@ export function LoopToggle({ sessionId, isLoading, onStartIdle }: LoopToggleProp
         onStartIdle(goal);
       }
       setGrind(goal);
+      setStoredGoal(goal);
       setOpen(false);
     } catch {
       setError(intl.formatMessage(i18n.failed));
@@ -167,15 +189,33 @@ export function LoopToggle({ sessionId, isLoading, onStartIdle }: LoopToggleProp
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              data-testid="loop-start"
-              className="ml-auto rounded bg-green-600 px-3 py-1 text-xs text-white hover:bg-green-700 disabled:opacity-50"
-              disabled={!draft.trim()}
-              onClick={() => void start()}
-            >
-              {intl.formatMessage(i18n.start)}
-            </button>
+            <>
+              <span className="text-xs text-text-secondary">
+                {draft.trim() && draft.trim() === storedGoal
+                  ? intl.formatMessage(i18n.saved)
+                  : intl.formatMessage(i18n.saveHint)}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="loop-save"
+                  className="rounded border border-border-primary px-3 py-1 text-xs text-text-primary hover:bg-background-secondary disabled:opacity-50"
+                  disabled={!draft.trim() || draft.trim() === storedGoal}
+                  onClick={save}
+                >
+                  {intl.formatMessage(i18n.save)}
+                </button>
+                <button
+                  type="button"
+                  data-testid="loop-start"
+                  className="rounded bg-green-600 px-3 py-1 text-xs text-white hover:bg-green-700 disabled:opacity-50"
+                  disabled={!draft.trim()}
+                  onClick={() => void start()}
+                >
+                  {intl.formatMessage(i18n.start)}
+                </button>
+              </div>
+            </>
           )}
         </div>
       </DropdownMenuContent>
