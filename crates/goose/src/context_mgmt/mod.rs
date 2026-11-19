@@ -243,7 +243,7 @@ pub async fn compact_messages(
         Ok(tokens) => tokens,
         Err(error) => {
             warn!("Failed to count retained context tokens, using billable output tokens: {error}");
-            i32::try_from(summarization_usage.usage.output_tokens.unwrap_or(0)).unwrap_or(i32::MAX)
+            summarization_usage.usage.output_tokens.unwrap_or(0)
         }
     };
 
