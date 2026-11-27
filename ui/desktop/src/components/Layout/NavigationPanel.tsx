@@ -141,7 +141,7 @@ const NavRow: React.FC<NavRowProps> = ({ item, active, onClick }) => {
   );
 };
 
-interface SessionRowProps {
+export interface SessionRowProps {
   session: SessionListItem;
   active: boolean;
   isLiveVoiceActive: boolean;
@@ -197,7 +197,7 @@ const SessionTooltipContent: React.FC<SessionTooltipContentProps> = ({ session, 
   );
 };
 
-const SessionRow: React.FC<SessionRowProps> = ({
+export const SessionRow: React.FC<SessionRowProps> = ({
   session,
   active,
   isLiveVoiceActive,
@@ -210,8 +210,20 @@ const SessionRow: React.FC<SessionRowProps> = ({
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   // A double-click on the title renames it, but its first click would otherwise reach the row and open
-  // the session mid-rename. Pressing the title holds the row back for a moment.
+  // the session mid-rename. A press on the title holds the row open for a moment so the second click can
+  // call it off; a click anywhere else in the row still opens straight away.
+  const RENAME_HOLD_MS = 350;
   const lastTitlePress = useRef(0);
+  const pendingOpen = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const callOffOpen = useCallback(() => {
+    if (pendingOpen.current !== null) {
+      clearTimeout(pendingOpen.current);
+      pendingOpen.current = null;
+    }
+  }, []);
+
+  useEffect(() => callOffOpen, [callOffOpen]);
   const isStreaming = status?.streamState === 'streaming';
   const hasError = status?.streamState === 'error';
   const hasUnread = status?.hasUnreadActivity ?? false;
@@ -247,11 +259,21 @@ const SessionRow: React.FC<SessionRowProps> = ({
         <TooltipTrigger asChild>
           <div
             onClick={() => {
-              // a press on the title is a rename, not a request to open the session
-              if (isEditing || Date.now() - lastTitlePress.current < 350) {
+              if (isEditing) {
                 return;
               }
-              onClick();
+              // the second click of a double-click lands while the first open is still held back
+              if (pendingOpen.current !== null) {
+                return;
+              }
+              if (Date.now() - lastTitlePress.current > RENAME_HOLD_MS) {
+                onClick();
+                return;
+              }
+              pendingOpen.current = setTimeout(() => {
+                pendingOpen.current = null;
+                onClick();
+              }, RENAME_HOLD_MS);
             }}
             className={cn(
               'group flex items-center gap-2 px-3 py-1.5 rounded-full cursor-pointer text-sm',
@@ -276,6 +298,7 @@ const SessionRow: React.FC<SessionRowProps> = ({
               onTitleMouseDown={() => {
                 lastTitlePress.current = Date.now();
               }}
+              onTitleDoubleClick={callOffOpen}
               className="truncate text-text-primary flex-1 !px-0 !py-0 hover:bg-transparent"
               editClassName="!text-sm"
               onEditStart={() => setIsEditing(true)}

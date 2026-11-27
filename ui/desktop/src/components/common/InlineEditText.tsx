@@ -36,6 +36,8 @@ interface InlineEditTextProps {
   singleClickEdit?: boolean;
   /** Called when the title is pressed, before the click bubbles to the row (a row click opens the session). */
   onTitleMouseDown?: () => void;
+  /** Called when a double-click on the title really starts a rename, so the row can call off a pending open. */
+  onTitleDoubleClick?: () => void;
 }
 
 export const InlineEditText: React.FC<InlineEditTextProps> = ({
@@ -51,6 +53,7 @@ export const InlineEditText: React.FC<InlineEditTextProps> = ({
   allowEmpty = false,
   singleClickEdit = true,
   onTitleMouseDown,
+  onTitleDoubleClick,
 }) => {
   const intl = useIntl();
   const resolvedPlaceholder = placeholder ?? intl.formatMessage(i18n.enterText);
@@ -158,10 +161,14 @@ export const InlineEditText: React.FC<InlineEditTextProps> = ({
     (e: React.MouseEvent) => {
       if (!singleClickEdit) {
         e.stopPropagation();
+        // only report a rename that is really starting, or the row would lose an open it was allowed to make
+        if (!disabled && !isSaving) {
+          onTitleDoubleClick?.();
+        }
         handleStartEdit();
       }
     },
-    [singleClickEdit, handleStartEdit]
+    [singleClickEdit, disabled, isSaving, handleStartEdit, onTitleDoubleClick]
   );
 
   if (isEditing) {
