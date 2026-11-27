@@ -209,6 +209,9 @@ const SessionRow: React.FC<SessionRowProps> = ({
   const [isEditing, setIsEditing] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  // A double-click on the title renames it, but its first click would otherwise reach the row and open
+  // the session mid-rename. Pressing the title holds the row back for a moment.
+  const lastTitlePress = useRef(0);
   const isStreaming = status?.streamState === 'streaming';
   const hasError = status?.streamState === 'error';
   const hasUnread = status?.hasUnreadActivity ?? false;
@@ -243,7 +246,13 @@ const SessionRow: React.FC<SessionRowProps> = ({
       <Tooltip open={tooltipOpen && !isEditing} onOpenChange={setTooltipOpen} delayDuration={400}>
         <TooltipTrigger asChild>
           <div
-            onClick={() => !isEditing && onClick()}
+            onClick={() => {
+              // a press on the title is a rename, not a request to open the session
+              if (isEditing || Date.now() - lastTitlePress.current < 350) {
+                return;
+              }
+              onClick();
+            }}
             className={cn(
               'group flex items-center gap-2 px-3 py-1.5 rounded-full cursor-pointer text-sm',
               'hover:bg-background-tertiary/60 transition-colors',
@@ -264,6 +273,9 @@ const SessionRow: React.FC<SessionRowProps> = ({
               placeholder={intl.formatMessage(i18n.untitledSession)}
               disabled={isStreaming}
               singleClickEdit={false}
+              onTitleMouseDown={() => {
+                lastTitlePress.current = Date.now();
+              }}
               className="truncate text-text-primary flex-1 !px-0 !py-0 hover:bg-transparent"
               editClassName="!text-sm"
               onEditStart={() => setIsEditing(true)}
