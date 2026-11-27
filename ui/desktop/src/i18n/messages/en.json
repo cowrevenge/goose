@@ -5068,5 +5068,8 @@
   },
   "userMessage.removeImageFromEdit": {
     "defaultMessage": "Remove image from message"
+  },
+  "userMessage.saveFailed": {
+    "defaultMessage": "Could not update the message - it is still here for you to retry"
   }
 }

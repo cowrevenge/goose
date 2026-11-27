@@ -389,7 +389,7 @@ describe('acpChatSessionController.updateMessage', () => {
     expect(acpPromptSession).not.toHaveBeenCalled();
   });
 
-  it('ignores edits before truncating while a prompt is active', async () => {
+  it('refuses edits before truncating while a prompt is active', async () => {
     vi.mocked(acpChatSessionStore.getSnapshot).mockReturnValue(
       snapshotWithActivePrompt('attempt-1')
     );
@@ -411,7 +411,7 @@ describe('acpChatSessionController.updateMessage', () => {
           onFinish: vi.fn(),
         }
       )
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow(/still active/);
 
     expect(acpChatSessionActions.setChatState).not.toHaveBeenCalledWith(
       SESSION_ID,

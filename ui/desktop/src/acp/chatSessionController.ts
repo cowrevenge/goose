@@ -272,18 +272,24 @@ async function updateMessage(
     return;
   }
 
-  const editSnapshot = currentSnapshot ?? storedSnapshot;
+  // The chat state decides whether an edit may go through, so read it from the store rather than
+  // from the snapshot the view draws, which can lag a streamed chunk behind.
+  const stateSnapshot = storedSnapshot ?? currentSnapshot;
   const isPendingToolPermission =
-    editSnapshot?.chatState === ChatState.WaitingForUserInput &&
-    getPendingToolConfirmationIds(editSnapshot?.messages ?? []).size > 0;
-  const isIdle = editSnapshot?.chatState === ChatState.Idle;
+    stateSnapshot?.chatState === ChatState.WaitingForUserInput &&
+    getPendingToolConfirmationIds(stateSnapshot?.messages ?? currentMessages).size > 0;
+  const isIdle = stateSnapshot?.chatState === ChatState.Idle;
   const pendingToolPermissionPromptAttemptId = isPendingToolPermission
     ? activePromptAttemptId
     : undefined;
   const canEditInPlace = isIdle || pendingToolPermissionPromptAttemptId != null;
 
   if (!canEditInPlace) {
-    return;
+    // Nothing has been touched yet, so say so: an edit dropped here without a word loses
+    // the text, because the editor has already closed by the time this runs.
+    throw new Error(
+      'Cannot edit the message while this chat is still active - stop the reply and try again.'
+    );
   }
 
   if (pendingToolPermissionPromptAttemptId != null) {

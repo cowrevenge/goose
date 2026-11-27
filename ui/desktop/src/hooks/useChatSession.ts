@@ -327,6 +327,8 @@ export function useChatSession({
           title: 'Failed to edit message',
           msg: errorMsg,
         });
+        // rethrow so the editor can stay open with what was typed
+        throw error;
       }
     },
     [getCurrentSnapshot, onFinish, sessionId]
