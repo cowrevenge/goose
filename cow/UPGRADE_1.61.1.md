@@ -79,8 +79,7 @@ the store, which is why the happy path was never exercised).
 
 **Renaming a chat in the sidebar opened it instead.** The title needs a double-click to edit, but the
 row's *first* click bubbled up and navigated to the session, so the rename started mid-navigation.
-`InlineEditText` now reports the press (`onTitleMouseDown`) and `NavigationPanel` holds the row back
-for 350 ms.
+The affordance that makes this discoverable is a pencil on the row - see the regressions section below.
 
 ## Build
 
@@ -111,3 +110,30 @@ automatically when the Node on PATH is another major.
 - Upstream behaviour to re-check by hand in the running app: the model picker is now disabled while a
   chat is busy (`#13631`), non-image attachments are refused against an external backend (`#13607`),
   and the model button shows the provider before the model (`#13491`) - all three touch our chat bar.
+
+## Regressions found after installing (fixed)
+
+**1. Sidebar chats could not be clicked open - and rename had no affordance.**
+
+Two problems, one cause: my first rename fix stamped a timestamp on every title mousedown and
+dropped any row click within 350 ms of one. The title is `flex-1`, so it covers almost the whole
+row: clicking a chat did nothing. A follow-up held the open for 350 ms instead of discarding it,
+which still left clicks swallowed while a hold was pending - you could get stuck on a chat.
+
+The timing machinery is gone (commit `0a078f5dd`). A click anywhere on the row opens the chat
+immediately; the rename input stops propagation itself while it is open, so no stale "am I
+editing" flag can block navigation. Rename is now a **pencil that appears on the row on hover**,
+next to the delete button - the thing that was missing. `InlineEditText` takes a `startEditSignal`
+instead of reporting presses and double-clicks, and double-click on the title still renames.
+
+`SessionRow` is exported and covered by `src/components/Layout/__tests__/NavigationPanel.sessionRow.test.tsx`:
+click title opens at once, click elsewhere opens at once, pencil renames without navigating,
+double-click renames, and a saved rename calls `acpRenameSession` and closes the editor.
+
+**2. Edit in Place swallowed the edit** - see the earlier section; unchanged.
+
+## Verified after the fix
+
+- `pnpm run typecheck`: clean
+- `pnpm run test`: **1147 passed, 19 skipped, 132 files** (no failures, no unhandled errors)
+- desktop repackaged and the 1.61.1 `goose.exe` re-staged into the build output
