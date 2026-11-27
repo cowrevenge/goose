@@ -2,7 +2,7 @@
 #   .\cow\cow-goose.ps1 build     -> builds ui\desktop\out\Goose-win32-x64 (C:\Goose untouched)
 #   .\cow\cow-goose.ps1 build -Backend  -> also compiles the backend (goose.exe) from this checkout
 #   .\cow\cow-goose.ps1 install   -> backs up C:\Goose to C:\Goose.bak-<timestamp>, then installs the build
-# Without -Backend the build reuses the backend binaries (resources\bin) of the installed Goose.
+# By default the backend (goose.exe) is compiled from this checkout, which is what you want: the desktop
 # The build needs Node 24. When the Node on PATH is another major, a portable Node 24 unpacked under
 # -NodeDir (C:\tools by default) is put first on PATH for this build only; nothing installed changes.
 # -Backend builds the x86_64-pc-windows-msvc target like upstream; needs rustup, the Visual Studio C++ build
@@ -13,11 +13,13 @@ param(
   [string]$Src = (Split-Path $PSScriptRoot -Parent),
   [string]$Goose = 'C:\Goose',
   [string]$NodeDir = 'C:\tools',
-  [switch]$Backend
+  [switch]$Backend,
+  [switch]$ReuseBackend
 )
 $ErrorActionPreference = 'Stop'
 $desktop = Join-Path $Src 'ui\desktop'
 $out = Join-Path $desktop 'out\Goose-win32-x64'
+$buildBackend = -not $ReuseBackend
 
 if ($Step -eq 'build') {
   # The desktop build pins Node 24 (ui/desktop/package.json engines). Newer majors can hang
@@ -36,14 +38,14 @@ if ($Step -eq 'build') {
   if ((Get-NodeMajor) -ne 24) {
     throw ("Node 24 is needed for this build (found '$(Get-NodeVersion)'), and no node-v24*-win-x64 folder is in $NodeDir. " +
            "Unpack one there, then run this again:`n" +
-           "  curl.exe -L -o `"`$env:TEMP\node24.zip`" https://nodejs.org/dist/v24.22.2/node-v24.22.2-win-x64.zip`n" +
+           "  curl.exe -L -o `"`$env:TEMP\node24.zip`" https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip`n" +
            "  Expand-Archive `"`$env:TEMP\node24.zip`" $NodeDir -Force")
   }
   if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) { npm install -g pnpm@10 }
   if (-not (Test-Path "$Goose\resources\bin")) { throw "$Goose\resources\bin not found: the build reuses your installed backend" }
 
   $target = 'x86_64-pc-windows-msvc'
-  if ($Backend) {
+  if ($buildBackend) {
     # Same toolchain as upstream's Windows bundle (.github/workflows/bundle-windows.yml). Checked before the
     # UI build so a missing piece fails in seconds. llama-cpp-sys-2 needs libclang (bindgen) and CMake.
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw 'cargo not found. Install: winget install -e --id Rustlang.Rustup' }
@@ -70,14 +72,15 @@ if ($Step -eq 'build') {
   try { pnpm run package; if ($LASTEXITCODE) { throw 'pnpm run package failed' } } finally { Pop-Location }
   if (-not (Test-Path "$out\Goose.exe")) { throw "build finished but $out\Goose.exe is missing" }
 
-  # Same backend as the installed Goose, laid over the build output (the source tree stays clean).
-  Copy-Item "$Goose\resources\bin\*" "$out\resources\bin\" -Recurse -Force
-
-  if ($Backend) {
+  # Backend: with -ReuseBackend, take the binaries already installed under -Goose.
+  if (-not $buildBackend) {
+    Copy-Item "$Goose\resources\bin\*" "$out\resources\bin\" -Recurse -Force
+  }
+  if ($buildBackend) {
     Push-Location $Src
     try { cargo build --release --target $target -p goose-cli --bin goose; if ($LASTEXITCODE) { throw 'cargo build failed' } } finally { Pop-Location }
     Copy-Item (Join-Path $Src "target\$target\release\goose.exe") "$out\resources\bin\goose.exe" -Force
-    "Backend: goose.exe built from this checkout"
+    "Backend: goose.exe built from this checkout (matches this UI)"
   }
 
   "BUILD OK: $out"
