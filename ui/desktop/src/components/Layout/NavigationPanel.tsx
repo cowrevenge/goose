@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router';
-import { AudioLines, ChevronDown, ChevronRight, Trash2 } from 'lucide-react';
+import { AudioLines, ChevronDown, ChevronRight, Pencil, Trash2 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useNavigationContext } from './NavigationContext';
 import { useConfig } from '../ConfigContext';
@@ -48,6 +48,10 @@ const i18n = defineMessages({
   untitledSession: {
     id: 'navigationPanel.untitledSession',
     defaultMessage: 'Untitled session',
+  },
+  renameChat: {
+    id: 'navigationPanel.renameChat',
+    defaultMessage: 'Rename chat',
   },
   deleteChat: {
     id: 'navigationPanel.deleteChat',
@@ -209,21 +213,9 @@ export const SessionRow: React.FC<SessionRowProps> = ({
   const [isEditing, setIsEditing] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  // A double-click on the title renames it, but its first click would otherwise reach the row and open
-  // the session mid-rename. A press on the title holds the row open for a moment so the second click can
-  // call it off; a click anywhere else in the row still opens straight away.
-  const RENAME_HOLD_MS = 350;
-  const lastTitlePress = useRef(0);
-  const pendingOpen = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The pencil in the row starts a rename, so no click has to be held back to guess at one.
+  const [renameSignal, setRenameSignal] = useState(0);
 
-  const callOffOpen = useCallback(() => {
-    if (pendingOpen.current !== null) {
-      clearTimeout(pendingOpen.current);
-      pendingOpen.current = null;
-    }
-  }, []);
-
-  useEffect(() => callOffOpen, [callOffOpen]);
   const isStreaming = status?.streamState === 'streaming';
   const hasError = status?.streamState === 'error';
   const hasUnread = status?.hasUnreadActivity ?? false;
@@ -258,23 +250,7 @@ export const SessionRow: React.FC<SessionRowProps> = ({
       <Tooltip open={tooltipOpen && !isEditing} onOpenChange={setTooltipOpen} delayDuration={400}>
         <TooltipTrigger asChild>
           <div
-            onClick={() => {
-              if (isEditing) {
-                return;
-              }
-              // the second click of a double-click lands while the first open is still held back
-              if (pendingOpen.current !== null) {
-                return;
-              }
-              if (Date.now() - lastTitlePress.current > RENAME_HOLD_MS) {
-                onClick();
-                return;
-              }
-              pendingOpen.current = setTimeout(() => {
-                pendingOpen.current = null;
-                onClick();
-              }, RENAME_HOLD_MS);
-            }}
+            onClick={() => onClick()}
             className={cn(
               'group flex items-center gap-2 px-3 py-1.5 rounded-full cursor-pointer text-sm',
               'hover:bg-background-tertiary/60 transition-colors',
@@ -295,10 +271,7 @@ export const SessionRow: React.FC<SessionRowProps> = ({
               placeholder={intl.formatMessage(i18n.untitledSession)}
               disabled={isStreaming}
               singleClickEdit={false}
-              onTitleMouseDown={() => {
-                lastTitlePress.current = Date.now();
-              }}
-              onTitleDoubleClick={callOffOpen}
+              startEditSignal={renameSignal}
               className="truncate text-text-primary flex-1 !px-0 !py-0 hover:bg-transparent"
               editClassName="!text-sm"
               onEditStart={() => setIsEditing(true)}
@@ -315,6 +288,20 @@ export const SessionRow: React.FC<SessionRowProps> = ({
               hasUnread={hasUnread}
               hasError={hasError}
             />
+            {!isEditing && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRenameSignal((n) => n + 1);
+                }}
+                disabled={isStreaming}
+                className="flex-shrink-0 p-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-background-tertiary transition-opacity cursor-pointer"
+                title={intl.formatMessage(i18n.renameChat)}
+                aria-label={intl.formatMessage(i18n.renameChat)}
+              >
+                <Pencil className="w-3 h-3 text-text-secondary hover:text-text-primary" />
+              </button>
+            )}
             <button
               onClick={(e) => {
                 e.stopPropagation();

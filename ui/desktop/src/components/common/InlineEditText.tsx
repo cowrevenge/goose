@@ -34,10 +34,8 @@ interface InlineEditTextProps {
   onEditEnd: () => void;
   allowEmpty?: boolean;
   singleClickEdit?: boolean;
-  /** Called when the title is pressed, before the click bubbles to the row (a row click opens the session). */
-  onTitleMouseDown?: () => void;
-  /** Called when a double-click on the title really starts a rename, so the row can call off a pending open. */
-  onTitleDoubleClick?: () => void;
+  /** Increment this to start a rename from outside the component (the row pencil). */
+  startEditSignal?: number;
 }
 
 export const InlineEditText: React.FC<InlineEditTextProps> = ({
@@ -52,8 +50,7 @@ export const InlineEditText: React.FC<InlineEditTextProps> = ({
   onEditEnd,
   allowEmpty = false,
   singleClickEdit = true,
-  onTitleMouseDown,
-  onTitleDoubleClick,
+  startEditSignal,
 }) => {
   const intl = useIntl();
   const resolvedPlaceholder = placeholder ?? intl.formatMessage(i18n.enterText);
@@ -83,6 +80,16 @@ export const InlineEditText: React.FC<InlineEditTextProps> = ({
     setEditValue(value);
     onEditStart();
   }, [disabled, isSaving, value, onEditStart]);
+
+  // A press of the row pencil starts the rename from outside; 0 means never pressed.
+  const lastSignal = useRef(startEditSignal);
+  useEffect(() => {
+    if (startEditSignal === undefined || startEditSignal === lastSignal.current) {
+      return;
+    }
+    lastSignal.current = startEditSignal;
+    handleStartEdit();
+  }, [startEditSignal, handleStartEdit]);
 
   const handleCancel = useCallback(() => {
     setIsEditing(false);
@@ -161,14 +168,10 @@ export const InlineEditText: React.FC<InlineEditTextProps> = ({
     (e: React.MouseEvent) => {
       if (!singleClickEdit) {
         e.stopPropagation();
-        // only report a rename that is really starting, or the row would lose an open it was allowed to make
-        if (!disabled && !isSaving) {
-          onTitleDoubleClick?.();
-        }
         handleStartEdit();
       }
     },
-    [singleClickEdit, disabled, isSaving, handleStartEdit, onTitleDoubleClick]
+    [singleClickEdit, handleStartEdit]
   );
 
   if (isEditing) {
@@ -205,7 +208,6 @@ export const InlineEditText: React.FC<InlineEditTextProps> = ({
         ${disabled ? 'opacity-50 cursor-not-allowed' : ''}
         ${className}
       `}
-      onMouseDown={() => onTitleMouseDown?.()}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       title={

@@ -2597,6 +2597,9 @@
   "navigationPanel.delete.title": {
     "defaultMessage": "Delete chat"
   },
+  "navigationPanel.renameChat": {
+    "defaultMessage": "Rename chat"
+  },
   "navigationPanel.deleteChat": {
     "defaultMessage": "Delete chat"
   },
