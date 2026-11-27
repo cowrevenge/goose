@@ -389,7 +389,6 @@ impl AcpConnection {
         session = self
             .prepare_session_for_activation(session, cwd, args.mcp_servers, true)
             .await?;
-        self.render_stored_recipe_template(&mut session).await?;
 
         let replayed_from = replay_conversation_to_client(
             cx,
@@ -460,7 +459,7 @@ impl AcpConnection {
 mod tests {
     use super::*;
     use crate::conversation::message::InferenceMetadata;
-    use goose_providers::thinking::{
+    use oi_kit_providers::thinking::{
         ThinkingEffortCapability, ThinkingEffortOption, ThinkingEffortSupport,
     };
     use rmcp::model::CallToolRequestParams;
@@ -501,7 +500,7 @@ mod tests {
 
         async fn stream(
             &self,
-            _model_config: &goose_providers::model::ModelConfig,
+            _model_config: &oi_kit_providers::model::ModelConfig,
             _system: &str,
             _messages: &[Message],
             _tools: &[rmcp::model::Tool],

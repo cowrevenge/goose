@@ -617,6 +617,7 @@ export default function ChatInput({
     addFiles: addLocalFiles,
     handleDrop: handleLocalDrop,
     handleDragOver: handleLocalDragOver,
+    rejectUnsupportedFiles,
   } = useFileDrop();
 
   // Merge local dropped files with parent dropped files
@@ -1604,7 +1605,7 @@ export default function ChatInput({
         );
       };
       reader.readAsDataURL(file);
-    } else {
+    } else if (rejectUnsupportedFiles([file]).length > 0) {
       trackFileAttached('file');
       addLocalFiles([file]);
     }
@@ -1908,6 +1909,7 @@ export default function ChatInput({
                 latestInference={latestInference}
                 onModelChanged={setModelOverride}
                 sessionLoaded={sessionLoaded}
+                disabled={isSubmissionBusy || queueProcessingBlocked}
               />
             </div>
           </Tooltip>
