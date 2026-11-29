@@ -339,6 +339,15 @@ export function registerUpdateIpcHandlers() {
   });
 }
 
+// A custom build must not be overwritten by the official one. This app updates from aaif-goose/goose
+// and installs on quit, so a patched build that checks for updates can be replaced by upstream's next
+// release. GOOSE_DISABLE_AUTO_UPDATE stops the automatic startup check (and the GitHub fallback that
+// would download it); the manual check in settings still works.
+function startupUpdateCheckDisabled(): boolean {
+  const flag = process.env.GOOSE_DISABLE_AUTO_UPDATE;
+  return flag === '1' || flag === 'true';
+}
+
 // Configure auto-updater
 export function setupAutoUpdater() {
   log.info('Setting up auto-updater...');
@@ -409,6 +418,13 @@ export function setupAutoUpdater() {
   autoUpdater.logger = log;
 
   log.info('Auto-updater setup completed');
+
+  if (startupUpdateCheckDisabled()) {
+    log.info(
+      'GOOSE_DISABLE_AUTO_UPDATE is set: skipping the startup update check (custom build - upstream releases would replace this one)'
+    );
+    return;
+  }
 
   // Check for updates on startup
   setTimeout(() => {
