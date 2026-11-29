@@ -88,12 +88,47 @@ if ($Step -eq 'build') {
 }
 
 if ($Step -eq 'install') {
-  if (-not (Test-Path "$out\Goose.exe")) { throw "No build at $out. Run .\cow\cow-goose.ps1 build first." }
+  # Check the build is whole BEFORE touching a working install: an app with no backend starts and
+  # dies, which is indistinguishable from a crashing build.
+  foreach ($need in 'Goose.exe', 'resources\app.asar', 'resources\bin\goose.exe') {
+    if (-not (Test-Path (Join-Path $out $need))) {
+      throw "the build at $out has no $need - run .\cow\cow-goose.ps1 build again (goose.exe needs -Backend)"
+    }
+  }
+
+  # An instance running from somewhere else (a C:\Goose.bak-* you relaunched) holds Electron's
+  # single-instance lock: the build you just installed hands off to it and exits, so it looks dead.
+  $elsewhere = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -in 'Goose.exe', 'goose.exe' -and $_.ExecutablePath -and $_.ExecutablePath -notlike "$Goose\*" }
+  if ($elsewhere) {
+    "Stopping Goose that is running from elsewhere (its single-instance lock would hide the new build):"
+    $elsewhere | Select-Object -ExpandProperty ExecutablePath -Unique | ForEach-Object { "  $_" }
+  }
   Get-Process goose*, Goose* -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep 2
+
   $bak = "$Goose.bak-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
   if (Test-Path $Goose) { Move-Item $Goose $bak; "Backup: $bak" }
-  Copy-Item $out $Goose -Recurse
-  "INSTALLED: $Goose  (version $((Get-Item "$Goose\Goose.exe").VersionInfo.ProductVersion))"
+
+  # robocopy, not Copy-Item -Recurse: that silently skipped files once and left an install with no
+  # backend while still printing INSTALLED.
+  robocopy $out $Goose /MIR /NFL /NDL /NJH /NP /R:3 /W:2 | Out-Null
+  $rc = $LASTEXITCODE
+  if ($rc -ge 8) { throw "robocopy failed (code $rc) - restore with: Move-Item $bak $Goose -Force" }
+
+  # verify what actually landed, then say what is there
+  foreach ($need in 'Goose.exe', 'resources\app.asar', 'resources\bin\goose.exe') {
+    if (-not (Test-Path (Join-Path $Goose $need))) {
+      throw "$need did not land in $Goose - restore with: Move-Item $bak $Goose -Force"
+    }
+  }
+  $gv = (Get-Item (Join-Path $Goose 'Goose.exe')).VersionInfo.ProductVersion
+  $gb = [math]::Round((Get-Item (Join-Path $Goose 'Goose.exe')).Length / 1MB, 1)
+  $bb = [math]::Round((Get-Item (Join-Path $Goose 'resources\bin\goose.exe')).Length / 1MB, 1)
+  $be = ((& (Join-Path $Goose 'resources\bin\goose.exe') --version 2>$null) | Select-Object -First 1)
+  "INSTALLED: $Goose"
+  "  Goose.exe  v$gv  ($gb MB)"
+  "  goose.exe  $be  ($bb MB)"
+  "  verified: Goose.exe, resources\app.asar, resources\bin\goose.exe"
   "Undo: Remove-Item $Goose -Recurse -Force; Move-Item $bak $Goose"
 }
