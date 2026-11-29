@@ -108,6 +108,15 @@ export function useAutoSubmit({
     // Scenario 3: Resume with shouldStartAgent (continue existing conversation)
     if (shouldStartAgent) {
       markAutoSubmitted();
+      // An empty turn only makes sense to continue a conversation that already has one.
+      // On a chat that is still empty this is what created an "empty chat": the session was
+      // written with a blank user message and nothing ever replied. A pasted image that is
+      // still loading, or failed to read, never reaches this handoff, so msg and images can
+      // both be empty on a brand new chat. Leave that chat unstarted instead of writing a
+      // blank turn into it.
+      if (messages.length === 0 && session.message_count === 0) {
+        return;
+      }
       handleSubmit({ msg: '', images: [] });
       return;
     }

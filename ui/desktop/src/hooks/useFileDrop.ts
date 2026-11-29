@@ -1,5 +1,6 @@
 import { useCallback, useState, useRef, useEffect } from 'react';
 import { compressImageDataUrl, errorMessage } from '../utils/conversionUtils';
+import { isTextFile, MAX_INLINE_TEXT_BYTES } from '../components/composer/attachments';
 
 export interface DroppedFile {
   id: string;
@@ -8,6 +9,8 @@ export interface DroppedFile {
   type: string;
   isImage: boolean;
   dataUrl?: string;
+  /** A text file's content, sent inline with the message (small text files only). */
+  textContent?: string;
   isLoading?: boolean;
   error?: string;
 }
@@ -33,9 +36,7 @@ export const useFileDrop = () => {
     };
   }, []);
 
-  const handleDrop = useCallback(async (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const files = e.dataTransfer.files;
+  const addFiles = useCallback((files: FileList | File[]) => {
     if (files.length > 0) {
       const droppedFileObjects: DroppedFile[] = [];
 
@@ -48,13 +49,16 @@ export const useFileDrop = () => {
           const path = window.electron.getPathForFile(file);
           const isImage = file.type.startsWith('image/');
 
+          const readsText =
+            !isImage && isTextFile(file.name, file.type) && file.size <= MAX_INLINE_TEXT_BYTES;
+
           droppedFile = {
-            id: `dropped-${Date.now()}-${i}`,
+            id: `dropped-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
             path,
             name: file.name,
             type: file.type,
             isImage,
-            isLoading: isImage, // Only images need loading state for preview generation
+            isLoading: isImage || readsText,
           };
         } catch (error) {
           console.error('Error processing file:', file.name, error);
@@ -71,6 +75,26 @@ export const useFileDrop = () => {
         }
 
         droppedFileObjects.push(droppedFile);
+
+        if (!droppedFile.isImage && droppedFile.isLoading) {
+          const id = droppedFile.id;
+          const reader = new FileReader();
+          activeReadersRef.current.add(reader);
+          const done = (textContent?: string) => {
+            setDroppedFiles((prev) =>
+              prev.map((f) => (f.id === id ? { ...f, textContent, isLoading: false } : f))
+            );
+            activeReadersRef.current.delete(reader);
+          };
+          // a binary file with a text-like name is sent as its path, like any other file
+          reader.onload = () => {
+            const text = String(reader.result ?? '');
+            done(text.includes('\u0000') ? undefined : text);
+          };
+          reader.onerror = () => done(undefined);
+          reader.onabort = () => activeReadersRef.current.delete(reader);
+          reader.readAsText(file);
+        }
 
         if (droppedFile.isImage && !droppedFile.error) {
           const reader = new FileReader();
@@ -125,6 +149,14 @@ export const useFileDrop = () => {
     }
   }, []);
 
+  const handleDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      addFiles(e.dataTransfer.files);
+    },
+    [addFiles]
+  );
+
   const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
   }, []);
@@ -132,6 +164,7 @@ export const useFileDrop = () => {
   return {
     droppedFiles,
     setDroppedFiles,
+    addFiles,
     handleDrop,
     handleDragOver,
   };

@@ -34,6 +34,8 @@ interface InlineEditTextProps {
   onEditEnd: () => void;
   allowEmpty?: boolean;
   singleClickEdit?: boolean;
+  /** Called when the title is pressed, before the click bubbles to the row (a row click opens the session). */
+  onTitleMouseDown?: () => void;
 }
 
 export const InlineEditText: React.FC<InlineEditTextProps> = ({
@@ -48,6 +50,7 @@ export const InlineEditText: React.FC<InlineEditTextProps> = ({
   onEditEnd,
   allowEmpty = false,
   singleClickEdit = true,
+  onTitleMouseDown,
 }) => {
   const intl = useIntl();
   const resolvedPlaceholder = placeholder ?? intl.formatMessage(i18n.enterText);
@@ -195,6 +198,7 @@ export const InlineEditText: React.FC<InlineEditTextProps> = ({
         ${disabled ? 'opacity-50 cursor-not-allowed' : ''}
         ${className}
       `}
+      onMouseDown={() => onTitleMouseDown?.()}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       title={

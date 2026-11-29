@@ -59,30 +59,74 @@ pub fn detect_image_path(text: &str) -> Option<Cow<'_, str>> {
                 floor += 1;
             }
             if let Some(window) = text.get(floor..end) {
-                for (rel, _) in window.match_indices('/') {
-                    let start = floor + rel;
+                // Try one candidate start: it is accepted when it is preceded by a boundary and
+                // resolves to a real image file. Returns whether it was accepted.
+                let mut try_start = |start: usize| {
                     let preceded_by_boundary = text
                         .get(..start)
                         .and_then(|prefix| prefix.chars().next_back())
                         .is_none_or(is_path_leading_boundary);
                     if !preceded_by_boundary {
-                        continue;
+                        return false;
                     }
                     let Some(candidate) = text.get(start..end) else {
-                        continue;
+                        return false;
                     };
-                    if let Some(candidate_path) = image_path_candidate(candidate) {
-                        // Keep the first referenced path, but allow a longer
-                        // match anchored at the same start to extend it (a
-                        // whitespace-terminated extension may be a prefix of a
-                        // spaced filename ending in a later extension).
-                        match best {
-                            Some((best_start, _)) if start == best_start => {
-                                best = Some((start, candidate_path));
-                            }
-                            None => best = Some((start, candidate_path)),
-                            Some(_) => {}
+                    let Some(candidate_path) = image_path_candidate(candidate) else {
+                        return false;
+                    };
+                    // Keep the first referenced path, but allow a longer match anchored at the
+                    // same start to extend it (a whitespace-terminated extension may be a prefix
+                    // of a spaced filename ending in a later extension).
+                    match best {
+                        Some((best_start, _)) if start == best_start => {
+                            best = Some((start, candidate_path));
                         }
+                        None => best = Some((start, candidate_path)),
+                        Some(_) => {}
+                    }
+                    true
+                };
+
+                // Candidate starts, leftmost first so the longest path that resolves wins.
+                // '/' covers POSIX. A Windows path has no '/' at all, which is why the positions
+                // after every unescaped space and quote are tried too - without them every
+                // C:\... path, and every spaced filename, came back None.
+                let mut starts: Vec<usize> =
+                    window.match_indices('/').map(|(rel, _)| floor + rel).collect();
+                for (rel, c) in window.char_indices() {
+                    let at = floor + rel;
+                    if c.is_whitespace() || (is_path_quote(c) && !escaped_by_backslash(text, at)) {
+                        starts.push(at + c.len_utf8());
+                    }
+                }
+                // The start of the unbroken run ending at the extension: a path that stands alone
+                // (C:\dir\photo.png followed by an emoji, say) has no space or quote to split on,
+                // so the list above would be empty and nothing would be tried.
+                let mut run_start = end;
+                while run_start > floor {
+                    let c = match text[..run_start].chars().next_back() {
+                        Some(c) => c,
+                        None => break,
+                    };
+                    let width = c.len_utf8();
+                    if c.is_whitespace()
+                        || (is_path_quote(c) && !escaped_by_backslash(text, run_start - width))
+                    {
+                        break;
+                    }
+                    run_start -= width;
+                }
+                if run_start < end {
+                    starts.push(run_start);
+                }
+                starts.sort_unstable();
+                starts.dedup();
+                for start in starts {
+                    if start >= end {
+                        continue;
+                    }
+                    if try_start(start) {
                         break;
                     }
                 }
@@ -91,6 +135,40 @@ pub fn detect_image_path(text: &str) -> Option<Cow<'_, str>> {
         from = end;
     }
     best.map(|(_, candidate)| candidate)
+}
+
+/// Whether the char at `pos` is escaped by an odd number of backslashes.
+fn escaped_by_backslash(text: &str, pos: usize) -> bool {
+    let mut backslashes = 0;
+    let mut i = pos;
+    while i > 0 && text.as_bytes()[i - 1] == b'\\' {
+        backslashes += 1;
+        i -= 1;
+    }
+    backslashes % 2 == 1
+}
+
+/// Chars that wrap a path in prose. An unescaped one ends a candidate; a backslash-escaped one is
+/// part of the filename.
+fn is_path_quote(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\'' | '\u{00AB}' | '\u{00BB}' | '\u{2018}'..='\u{201F}' | '\u{2039}' | '\u{203A}'
+    )
+}
+
+
+/// Characters a shell has to be escaped in front of. A backslash before anything else - notably
+/// `.`, as in a dotfile or a `.tmpXXXX` temp directory - is a Windows path separator, not an
+/// escape, and has to survive: stripping it turned `Temp\.tmpAB12` into `Temp.tmpAB12` and the
+/// path stopped resolving, so every escaped image path under a temp directory went undetected.
+fn is_shell_escaped(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '(' | ')' | '[' | ']' | '{' | '}' | '&' | '$' | '\'' | '"' | '*' | '?' | '<' | '>'
+                | '|' | ';' | '#' | '!' | '~' | ',' | '`' | '\\'
+        )
 }
 
 fn clean_path(path: &str) -> Cow<'_, str> {
@@ -105,7 +183,7 @@ fn clean_path(path: &str) -> Cow<'_, str> {
     while let Some(c) = chars.next() {
         if c == '\\' {
             if let Some(&next) = chars.peek() {
-                if !next.is_alphanumeric() {
+                if is_shell_escaped(next) {
                     cleaned.push(next);
                     chars.next();
                     changed = true;
@@ -388,6 +466,12 @@ mod tests {
         assert_eq!(detect_image_path(&text).as_deref(), Some(png_path_str));
     }
 
+    // A filename containing a literal backslash is a POSIX-only idea: on Windows the separator is
+    // part of the path, so `literal\&name.png` is a directory and a file, and the fixture cannot be
+    // written at all. The behaviour it guards (preferring the existing literal path over a
+    // de-escaped one) is exercised on Windows by test_detect_image_path_with_shell_escaped_
+    // metacharacters, which asserts the cleaned path is the one returned.
+    #[cfg(unix)]
     #[test]
     fn test_detect_image_path_prefers_existing_literal_backslash_path() {
         let temp_dir = tempfile::tempdir().unwrap();

@@ -14,11 +14,13 @@ pub(crate) mod declarative_providers {
 
     expose_declarative_providers!(
         aigateway,
+        aihubmix,
         aimlapi,
         alibaba,
         atomic_chat,
         celeris,
         cerebras,
+        cortecs,
         deepseek,
         empiriolabs,
         eurouter,
@@ -30,6 +32,7 @@ pub(crate) mod declarative_providers {
         iflytek_astron,
         inception,
         ionet,
+        lemonade,
         llama_swap,
         lmstudio,
         lynkr,
@@ -42,6 +45,7 @@ pub(crate) mod declarative_providers {
         nvidia,
         ollama_cloud,
         omlx,
+        onysoft,
         opencode_go,
         opencode_zen,
         opper,
@@ -49,6 +53,7 @@ pub(crate) mod declarative_providers {
         ovhcloud,
         perplexity,
         pleumrouter,
+        routerplex,
         routstr,
         sakana,
         saladcloud,
@@ -199,6 +204,12 @@ pub struct DeclarativeProviderConfig {
     pub emit_clear_thinking: bool,
     #[serde(default)]
     pub setup: Option<goose_provider_types::canonical::catalog::ProviderSetupMetadata>,
+    /// A local switcher that puts a model on the server before a request goes out, for a backend
+    /// that serves one model per process (a local runner restarted on a different config). Goose
+    /// POSTs `{"model": "<name>"}` here and waits for a success before sending the request, so a
+    /// restart cannot eat the completion's own timeout. Unset means Goose never asks.
+    #[serde(default)]
+    pub model_switch_url: Option<String>,
 }
 
 fn default_requires_auth() -> bool {
@@ -430,6 +441,15 @@ mod tests {
             deserialize_provider_config(crate::groq::JSON).expect("groq.json should parse");
 
         assert!(!config.preserves_thinking);
+    }
+
+    #[test]
+    fn vercel_ai_gateway_json_refreshes_models_against_vercel_catalog() {
+        let config = deserialize_provider_config(crate::vercel_ai_gateway::JSON)
+            .expect("vercel_ai_gateway.json should parse");
+
+        assert_eq!(config.dynamic_models, Some(true));
+        assert_eq!(config.catalog_provider_id.as_deref(), Some("vercel"));
     }
 
     #[test]

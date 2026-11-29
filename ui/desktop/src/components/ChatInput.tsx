@@ -1,11 +1,10 @@
-import { AppEvents } from '../constants/events';
 import React, { useRef, useState, useEffect, useMemo, useCallback } from 'react';
-import { ArrowUp, Bug, ScrollText } from 'lucide-react';
+import { ArrowUp } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/Tooltip';
 import { Button } from './ui/button';
 import type { View } from '../utils/navigationUtils';
 import Stop from './ui/Stop';
-import { Attach, Close, Microphone } from './icons';
+import { Attach, Microphone } from './icons';
 import { ChatState } from '../types/chatState';
 import debounce from 'lodash/debounce';
 import { LocalMessageStorage } from '../utils/localMessageStorage';
@@ -13,8 +12,9 @@ import { DirSwitcher } from './bottom_menu/DirSwitcher';
 import { GitBranchIndicator } from './GitBranchIndicator';
 import ModelsBottomBar from './settings/models/bottom_bar/ModelsBottomBar';
 import { BottomMenuExtensionSelection } from './bottom_menu/BottomMenuExtensionSelection';
+import { LoopToggle } from './bottom_menu/LoopToggle';
+import { ImageModelPicker } from './bottom_menu/ImageModelPicker';
 import { cn } from '../utils';
-import { AlertType, useAlerts } from './alerts';
 import { useModelAndProvider } from './ModelAndProviderContext';
 import { acpGetProviderDetails } from '../acp/providers';
 import { useAudioRecorder } from '../hooks/useAudioRecorder';
@@ -24,20 +24,38 @@ import MentionPopover, { DisplayItemWithMatch } from './MentionPopover';
 import { COST_TRACKING_ENABLED } from '../updates';
 import { CostTracker } from './bottom_menu/CostTracker';
 import { ContextWindowIndicator } from './bottom_menu/ContextWindowIndicator';
+import { ContextXrayDialog } from './context_xray/ContextXrayDialog';
 import { DroppedFile, useFileDrop } from '../hooks/useFileDrop';
 import { Recipe } from '../recipe';
 import { MessageQueue, QueuedMessage } from './MessageQueue';
 import { detectInterruption } from '../utils/interruptionDetector';
-import { DiagnosticsModal } from './ui/Diagnostics';
 import type { Message } from '../types/message';
 import { getInitialWorkingDir } from '../utils/workingDir';
 import { getPredefinedModelsFromEnv } from './settings/models/predefinedModelsUtils';
-import { trackFileAttached, trackVoiceDictation, trackDiagnosticsOpened } from '../utils/analytics';
+import { trackFileAttached, trackVoiceDictation } from '../utils/analytics';
 import { getNavigationShortcutText } from '../utils/keyboardShortcuts';
 import { UserInput, ImageData } from '../types/message';
 import { compressImageDataUrl } from '../utils/conversionUtils';
 import { fetchCanonicalModelInfo } from '../utils/canonical';
 import { getTextDirection } from '../utils/textDirection';
+import ComposerChipLayer, { chipCloseAt } from './composer/ComposerChipLayer';
+import AttachmentRow, { type AttachmentRowItem } from './composer/AttachmentRow';
+import {
+  type ComposerAttachment,
+  findTokens,
+  hasTokens,
+  insertToken,
+  isLongPaste,
+  lineCount,
+  orphansToText,
+  removeLabel,
+  removeSpan,
+  serializeForModel,
+  textWithoutTokens,
+  toMarkerText,
+  type TokenSpan,
+  uniqueLabel,
+} from './composer/attachments';
 import { defineMessages, useIntl } from '../i18n';
 import TurndownService from 'turndown';
 import type { NextChatExtensionDraft } from '../utils/nextChatExtensions';
@@ -72,10 +90,7 @@ interface PastedImage {
   error?: string;
 }
 
-type ChatInputLiveVoice = Pick<
-  LiveVoiceController,
-  'phase' | 'muted' | 'stop' | 'toggleMute'
-> & {
+type ChatInputLiveVoice = Pick<LiveVoiceController, 'phase' | 'muted' | 'stop' | 'toggleMute'> & {
   availability: LiveVoiceAvailabilityResponse_unstable | null;
   activeInAnotherSession: boolean;
   start: () => Promise<void>;
@@ -94,16 +109,10 @@ const removeQueuedMessage = (messages: QueuedMessage[], messageId: string): Queu
   messages.filter((msg) => msg.id !== messageId);
 
 const MAX_IMAGES_PER_MESSAGE = 10;
+// The textarea's padding and type: the chip layer behind it uses the same, so they line up exactly.
+const COMPOSER_TEXT_CLASSES = 'px-3 pt-3 pb-1.5 text-sm';
 
 const TOKEN_LIMIT_DEFAULT = 128000; // used before a session has a backend-resolved limit
-
-const getContextAlertType = (totalTokens: number, tokenLimit: number): AlertType => {
-  const percentage = tokenLimit ? (totalTokens / tokenLimit) * 100 : 0;
-
-  if (percentage > 90) return AlertType.Error;
-  if (percentage > 75) return AlertType.Warning;
-  return AlertType.Info;
-};
 
 // Manual compact trigger message - must match backend constant
 const MANUAL_COMPACT_TRIGGER = '/compact';
@@ -121,13 +130,17 @@ const i18n = defineMessages({
     id: 'chatInput.removeFile',
     defaultMessage: 'Remove file',
   },
+  pastedText: {
+    id: 'chatInput.pastedText',
+    defaultMessage: 'Pasted text',
+  },
+  pastedImage: {
+    id: 'chatInput.pastedImage',
+    defaultMessage: 'Pasted image',
+  },
   unknownType: {
     id: 'chatInput.unknownType',
     defaultMessage: 'Unknown type',
-  },
-  contextWindow: {
-    id: 'chatInput.contextWindow',
-    defaultMessage: 'Context window',
   },
   waitingForImages: {
     id: 'chatInput.waitingForImages',
@@ -324,7 +337,6 @@ export default function ChatInput({
     setLastInterruption(null);
   }, []);
 
-  const { alerts, addAlert, clearAlerts } = useAlerts();
   const dropdownRef: React.RefObject<HTMLDivElement> = useRef<HTMLDivElement>(
     null
   ) as React.RefObject<HTMLDivElement>;
@@ -358,8 +370,7 @@ export default function ChatInput({
     }
   }, [sessionModel, sessionProvider, configModel, configProvider, sessionId, modelOverride]);
   const [tokenLimit, setTokenLimit] = useState<number>(TOKEN_LIMIT_DEFAULT);
-  const [isTokenLimitLoaded, setIsTokenLimitLoaded] = useState(false);
-  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [contextXrayOpen, setContextXrayOpen] = useState(false);
   const [workingDirOverride, setWorkingDirOverride] = useState<string | null>(null);
   const currentWorkingDir = workingDirOverride ?? workingDir ?? getInitialWorkingDir();
 
@@ -603,6 +614,7 @@ export default function ChatInput({
   const {
     droppedFiles: localDroppedFiles,
     setDroppedFiles: setLocalDroppedFiles,
+    addFiles: addLocalFiles,
     handleDrop: handleLocalDrop,
     handleDragOver: handleLocalDragOver,
   } = useFileDrop();
@@ -613,19 +625,250 @@ export default function ChatInput({
     [droppedFiles, localDroppedFiles]
   );
 
-  const handleRemoveDroppedFile = (idToRemove: string) => {
-    // Remove from local dropped files
-    setLocalDroppedFiles((prev) => prev.filter((file) => file.id !== idToRemove));
+  // ---- attachments: a chip in the sentence (a token in the text) and the row above the input ----
+  // Pastes become attachments of their own; images and files come from pastedImages / the dropped files.
+  const [pastedTexts, setPastedTexts] = useState<ComposerAttachment[]>([]);
+  const labelsRef = useRef(new Map<string, string>());
+  const tokenizedRef = useRef(new Set<string>());
+  const displayValueRef = useRef(displayValue);
+  displayValueRef.current = displayValue;
+  const lastCaretRef = useRef(0);
 
-    // If it's from parent, call the parent's callback
-    if (onFilesProcessed && droppedFiles.some((file) => file.id === idToRemove)) {
-      onFilesProcessed();
+  const labelFor = (id: string, name: string): string => {
+    let label = labelsRef.current.get(id);
+    if (!label) {
+      label = uniqueLabel(name, new Set(labelsRef.current.values()));
+      labelsRef.current.set(id, label);
     }
+    return label;
   };
 
-  const handleRemovePastedImage = (idToRemove: string) => {
-    setPastedImages((currentImages) => currentImages.filter((img) => img.id !== idToRemove));
+  // In the order the images are sent (convertImagesToImageData): pasted first, then dropped.
+  const composerAttachments: ComposerAttachment[] = (() => {
+    const out: ComposerAttachment[] = [];
+    let imageIndex = 0;
+    let pastedNumber = 0;
+    for (const img of pastedImages) {
+      if (img.error) continue;
+      pastedNumber += 1;
+      const sendable = !!img.dataUrl && !img.isLoading;
+      out.push({
+        id: img.id,
+        kind: 'image',
+        label: labelFor(img.id, `${intl.formatMessage(i18n.pastedImage)} ${pastedNumber}`),
+        imageIndex: sendable ? imageIndex++ : undefined,
+      });
+    }
+    const files = allDroppedFiles.filter((f) => !f.error);
+    for (const file of files.filter((f) => f.isImage)) {
+      const sendable = !!file.dataUrl && !file.isLoading;
+      out.push({
+        id: file.id,
+        kind: 'image',
+        label: labelFor(file.id, file.name),
+        path: file.path,
+        imageIndex: sendable ? imageIndex++ : undefined,
+      });
+    }
+    for (const file of files.filter((f) => !f.isImage)) {
+      const isText = file.textContent != null;
+      out.push({
+        id: file.id,
+        kind: isText ? 'text' : 'file',
+        label: labelFor(file.id, file.name),
+        path: file.path,
+        content: file.textContent,
+      });
+    }
+    for (const paste of pastedTexts) {
+      out.push({ ...paste, label: labelFor(paste.id, paste.label) });
+    }
+    return out;
+  })();
+  const attachmentIds = composerAttachments.map((a) => `${a.id}:${a.label}`).join('|');
+
+  // A chip whose picture has not finished loading is not submittable yet. Submitting on Enter
+  // anyway sends the [label] and leaves the image behind - on a new chat that is what made an
+  // empty chat: a blank turn was written and the picture never arrived.
+  const imageAttachmentPending = composerAttachments.some(
+    (a) => a.kind === 'image' && a.imageIndex == null
+  );
+  const hasSendableImage =
+    pastedImages.some((img) => img.dataUrl && !img.error && !img.isLoading) ||
+    allDroppedFiles.some((f) => f.isImage && f.dataUrl && !f.error && !f.isLoading);
+  // True when something was typed beyond the chips themselves.
+  const hasTextBeyondChips = textWithoutTokens(displayValue).trim().length > 0;
+  // A pasted block of text, a text file or a dropped file is content in its own right, but only
+  // once it has actually been read.
+  const hasReadyNonImageAttachment = composerAttachments.some((a) =>
+    a.kind === 'text' ? a.content != null : a.kind === 'file' && !!a.path
+  );
+
+
+  // Removed from the row: its chip comes out of the text in the effect below, which still knows its label.
+  const dropAttachment = useCallback(
+    (id: string) => {
+      setPastedImages((prev) => prev.filter((img) => img.id !== id));
+      setPastedTexts((prev) => prev.filter((t) => t.id !== id));
+      setLocalDroppedFiles((prev) => prev.filter((f) => f.id !== id));
+      if (onFilesProcessed && droppedFiles.some((f) => f.id === id)) {
+        onFilesProcessed();
+      }
+    },
+    [droppedFiles, onFilesProcessed, setLocalDroppedFiles]
+  );
+
+  // Its chip already left the text (Backspace, an edit, its X in the text).
+  const removeAttachment = useCallback(
+    (id: string) => {
+      tokenizedRef.current.delete(id);
+      labelsRef.current.delete(id);
+      dropAttachment(id);
+    },
+    [dropAttachment]
+  );
+
+  const idForLabel = (label: string): string | undefined => {
+    for (const [id, l] of labelsRef.current) if (l === label) return id;
+    return undefined;
   };
+
+  // Files dropped on the chat (outside the input) arrive from the parent; once read they move here, so
+  // removing one removes only that one (the parent can only clear all of its files at once).
+  useEffect(() => {
+    if (droppedFiles.length === 0 || droppedFiles.some((f) => f.isLoading)) return;
+    setLocalDroppedFiles((prev) => [...prev, ...droppedFiles]);
+    onFilesProcessed?.();
+  }, [droppedFiles]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Every attachment has its chip in the text: a new one gets a chip at the caret, a removed one loses it.
+  useEffect(() => {
+    let text = displayValueRef.current;
+    const present = new Set(composerAttachments.map((a) => a.id));
+    for (const id of [...tokenizedRef.current]) {
+      if (present.has(id)) continue;
+      const label = labelsRef.current.get(id);
+      if (label) text = removeLabel(text, label);
+      tokenizedRef.current.delete(id);
+      labelsRef.current.delete(id);
+    }
+    let caret: number | null = null;
+    const textarea = textAreaRef.current;
+    for (const a of composerAttachments) {
+      if (tokenizedRef.current.has(a.id)) continue;
+      const at =
+        caret ??
+        (textarea && document.activeElement === textarea ? textarea.selectionStart : text.length);
+      const next = insertToken(text, at, a.kind, a.label);
+      text = next.text;
+      caret = next.caret;
+      tokenizedRef.current.add(a.id);
+    }
+    if (text !== displayValueRef.current) {
+      applyInputValue(text);
+      if (caret != null && textarea) {
+        const pos = caret;
+        requestAnimationFrame(() => textarea.setSelectionRange(pos, pos));
+      }
+    }
+  }, [attachmentIds]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A chip whose attachment is gone (a draft or a history entry) turns back into plain [name].
+  useEffect(() => {
+    if (!hasTokens(displayValue)) return;
+    const known = new Set<string>();
+    for (const id of tokenizedRef.current) {
+      const label = labelsRef.current.get(id);
+      if (label) known.add(label);
+    }
+    const fixed = orphansToText(displayValue, known);
+    if (fixed !== displayValue) applyInputValue(fixed);
+  }, [displayValue]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const removeTokenSpan = (span: TokenSpan) => {
+    const next = removeSpan(displayValueRef.current, span);
+    const id = idForLabel(span.label);
+    if (id) tokenizedRef.current.delete(id);
+    applyInputValue(next.text);
+    if (id) removeAttachment(id);
+    const textarea = textAreaRef.current;
+    if (textarea) requestAnimationFrame(() => textarea.setSelectionRange(next.caret, next.caret));
+  };
+
+  const removeByLabel = (label: string) => {
+    const span = findTokens(displayValueRef.current).find((t) => t.label === label);
+    if (span) removeTokenSpan(span);
+  };
+
+  // The caret never stops inside a chip: it jumps to the side it came from (selections take whole chips).
+  const handleSelect = (evt: React.SyntheticEvent<HTMLTextAreaElement>) => {
+    const textarea = evt.currentTarget;
+    const { selectionStart: start, selectionEnd: end } = textarea;
+    if (!hasTokens(textarea.value)) {
+      lastCaretRef.current = end;
+      return;
+    }
+    const spans = findTokens(textarea.value);
+    if (start === end) {
+      const t = spans.find((s) => start > s.start && start < s.end);
+      if (t) {
+        const pos = lastCaretRef.current >= t.end ? t.start : t.end;
+        textarea.setSelectionRange(pos, pos);
+        lastCaretRef.current = pos;
+        return;
+      }
+      lastCaretRef.current = start;
+      return;
+    }
+    let s = start;
+    let e = end;
+    for (const t of spans) {
+      if (s > t.start && s < t.end) s = t.start;
+      if (e > t.start && e < t.end) e = t.end;
+    }
+    if (s !== start || e !== end) textarea.setSelectionRange(s, e);
+  };
+
+  const handleChipMouseMove = (evt: React.MouseEvent<HTMLTextAreaElement>) => {
+    if (!hasTokens(displayValue)) return;
+    evt.currentTarget.style.cursor = chipCloseAt(evt.clientX, evt.clientY) ? 'pointer' : '';
+  };
+
+  const handleChipMouseDown = (evt: React.MouseEvent<HTMLTextAreaElement>) => {
+    if (!hasTokens(displayValue)) return;
+    const label = chipCloseAt(evt.clientX, evt.clientY);
+    if (label == null) return;
+    evt.preventDefault();
+    removeByLabel(label);
+  };
+
+  const attachmentRowItems: AttachmentRowItem[] = [
+    ...pastedImages
+      .filter((img) => img.error)
+      .map((img) => ({ id: img.id, kind: 'image' as const, label: '', error: img.error })),
+    ...allDroppedFiles
+      .filter((f) => f.error)
+      .map((f) => ({ id: f.id, kind: 'file' as const, label: f.name, error: f.error })),
+    ...composerAttachments.map((a) => {
+      const img = pastedImages.find((p) => p.id === a.id);
+      const dropped = allDroppedFiles.find((f) => f.id === a.id);
+      return {
+        id: a.id,
+        kind: a.kind,
+        label: a.label,
+        thumbnail: img?.dataUrl || dropped?.dataUrl,
+        isLoading: img?.isLoading || dropped?.isLoading,
+        content: a.content,
+        detail:
+          a.kind === 'text' && a.content != null
+            ? `${lineCount(a.content)} lines`
+            : a.kind === 'file'
+              ? a.label.split('.').pop()?.toUpperCase()
+              : undefined,
+        path: a.path,
+      };
+    }),
+  ];
 
   useEffect(() => {
     if (textAreaRef.current) {
@@ -640,10 +883,8 @@ export default function ChatInput({
     try {
       if (sessionId) {
         setTokenLimit(0);
-        setIsTokenLimitLoaded(false);
         return;
       }
-      setIsTokenLimitLoaded(false);
 
       // Use effective model/provider (includes overrides from in-session model changes),
       // fall back to config defaults
@@ -655,7 +896,6 @@ export default function ChatInput({
         provider = configModelAndProvider.provider;
       }
       if (!model || !provider) {
-        setIsTokenLimitLoaded(true);
         return;
       }
 
@@ -664,7 +904,6 @@ export default function ChatInput({
       const predefinedModel = predefinedModels.find((m) => m.name === model);
       if (predefinedModel?.context_limit) {
         setTokenLimit(predefinedModel.context_limit);
-        setIsTokenLimitLoaded(true);
         return;
       }
 
@@ -672,7 +911,6 @@ export default function ChatInput({
       const canonicalInfo = await fetchCanonicalModelInfo(provider, model);
       if (canonicalInfo?.contextLimit) {
         setTokenLimit(canonicalInfo.contextLimit);
-        setIsTokenLimitLoaded(true);
         return;
       }
 
@@ -682,19 +920,16 @@ export default function ChatInput({
         const modelConfig = currentProvider.metadata.known_models.find((m) => m.name === model);
         if (modelConfig?.context_limit) {
           setTokenLimit(modelConfig.context_limit);
-          setIsTokenLimitLoaded(true);
           return;
         }
       }
 
       // Priority 4: Use default if nothing else found
       setTokenLimit(TOKEN_LIMIT_DEFAULT);
-      setIsTokenLimitLoaded(true);
     } catch (err) {
       console.error('Error loading providers or token limit:', err);
       // Set default limit on error
       setTokenLimit(TOKEN_LIMIT_DEFAULT);
-      setIsTokenLimitLoaded(true);
     }
   };
 
@@ -709,40 +944,12 @@ export default function ChatInput({
     if (contextLimit === undefined) {
       if (sessionId) {
         setTokenLimit(0);
-        setIsTokenLimitLoaded(false);
       }
       return;
     }
 
     setTokenLimit(contextLimit);
-    setIsTokenLimitLoaded(true);
   }, [contextLimit, sessionId]);
-
-  // Handle token usage alerts
-  useEffect(() => {
-    clearAlerts();
-
-    // Show alert when either there is registered token usage, or we know the limit
-    if ((totalTokens && totalTokens > 0) || (isTokenLimitLoaded && tokenLimit)) {
-      addAlert({
-        type: getContextAlertType(totalTokens || 0, tokenLimit),
-        message: intl.formatMessage(i18n.contextWindow),
-        progress: {
-          current: totalTokens || 0,
-          total: tokenLimit,
-        },
-        showCompactButton: true,
-        compactButtonDisabled: !totalTokens || isLoading,
-        onCompact: () => {
-          window.dispatchEvent(new CustomEvent(AppEvents.HIDE_ALERT_POPOVER));
-          handleSubmit({ msg: MANUAL_COMPACT_TRIGGER, images: [] });
-        },
-        compactIcon: <ScrollText size={12} />,
-      });
-    }
-
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [totalTokens, tokenLimit, isTokenLimitLoaded, isLoading, addAlert, clearAlerts]);
 
   // Cleanup effect for component unmount - prevent memory leaks
   useEffect(() => {
@@ -754,11 +961,8 @@ export default function ChatInput({
         window.clearTimeout(timeoutId);
       });
       timeouts.clear();
-
-      // Clear alerts to prevent memory leaks
-      clearAlerts();
     };
-  }, [clearAlerts]);
+  }, []);
 
   const maxHeight = 10 * 24;
 
@@ -796,8 +1000,18 @@ export default function ChatInput({
   }, [displayValue, textAreaRef, minTextareaHeight]);
 
   const handleChange = (evt: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const val = evt.target.value;
+    let val = evt.target.value;
     const cursorPosition = evt.target.selectionStart;
+
+    if (hasTokens(displayValue) || hasTokens(val)) {
+      const kept = new Set(findTokens(val).map((t) => t.label));
+      for (const t of findTokens(displayValue)) {
+        if (kept.has(t.label)) continue;
+        const id = idForLabel(t.label);
+        if (id) removeAttachment(id);
+      }
+      val = orphansToText(val, kept);
+    }
 
     applyInputValue(val);
     setHasUserTyped(true);
@@ -876,25 +1090,23 @@ export default function ChatInput({
     return [...pastedImageData, ...droppedImageData];
   }, [pastedImages, allDroppedFiles]);
 
+  // The sentence with [name] markers, then each attachment under its name: text inline, files as paths.
   const appendDroppedFilePaths = useCallback(
-    (text: string): string => {
-      const droppedFilePaths = allDroppedFiles
-        .filter((file) => !file.isImage && !file.error && !file.isLoading)
-        .map((file) => file.path);
-
-      if (droppedFilePaths.length > 0) {
-        const pathsString = droppedFilePaths.join(' ');
-        return text ? `${text} ${pathsString}` : pathsString;
-      }
-      return text;
-    },
-    [allDroppedFiles]
+    (text: string): string =>
+      serializeForModel(
+        text,
+        composerAttachments.filter((a) => a.kind !== 'image' || a.imageIndex != null)
+      ),
+    [attachmentIds] // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const clearInputState = useCallback(() => {
     setDisplayValue('');
     setValue('');
     setPastedImages([]);
+    setPastedTexts([]);
+    tokenizedRef.current.clear();
+    labelsRef.current.clear();
     if (draftRef) {
       draftRef.current = '';
     }
@@ -918,7 +1130,31 @@ export default function ChatInput({
     const files = Array.from(evt.clipboardData.files || []);
     const imageFiles = files.filter((file) => file.type.startsWith('image/'));
 
+    const otherFiles = files.filter((file) => !file.type.startsWith('image/'));
+    if (otherFiles.length > 0) {
+      evt.preventDefault();
+      addLocalFiles(otherFiles);
+      if (imageFiles.length === 0) return;
+    }
+
     if (imageFiles.length === 0) {
+      const plain = evt.clipboardData.getData('text/plain');
+      if (plain && isLongPaste(plain)) {
+        evt.preventDefault();
+        const textarea = evt.currentTarget;
+        const start = textarea.selectionStart;
+        const rest = displayValue.slice(0, start) + displayValue.slice(textarea.selectionEnd);
+        const id = `paste-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const label = labelFor(id, intl.formatMessage(i18n.pastedText));
+        const next = insertToken(rest, start, 'text', label);
+        tokenizedRef.current.add(id);
+        setPastedTexts((prev) => [...prev, { id, kind: 'text', label, content: plain }]);
+        applyInputValue(next.text);
+        setHasUserTyped(true);
+        requestAnimationFrame(() => textarea.setSelectionRange(next.caret, next.caret));
+        return;
+      }
+
       const html = evt.clipboardData.getData('text/html');
       if (html) {
         const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -1156,9 +1392,10 @@ export default function ChatInput({
   const canSubmit =
     !isSubmissionBusy &&
     !queueProcessingBlocked &&
-    (displayValue.trim() ||
-      pastedImages.some((img) => img.dataUrl && !img.error && !img.isLoading) ||
-      allDroppedFiles.some((file) => !file.error && !file.isLoading));
+    !imageAttachmentPending &&
+    (hasTextBeyondChips ||
+      hasSendableImage ||
+      hasReadyNonImageAttachment);
 
   const performSubmit = useCallback(
     (text?: string) => {
@@ -1168,7 +1405,7 @@ export default function ChatInput({
       if (textToSend || imageData.length > 0) {
         // Store original message in history
         if (displayValue.trim()) {
-          LocalMessageStorage.addMessage(displayValue);
+          LocalMessageStorage.addMessage(toMarkerText(displayValue));
         } else {
           const droppedFilePaths = allDroppedFiles
             .filter((file) => !file.isImage && !file.error && !file.isLoading)
@@ -1213,6 +1450,21 @@ export default function ChatInput({
   );
 
   const handleKeyDown = (evt: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((evt.key === 'Backspace' || evt.key === 'Delete') && hasTokens(displayValue)) {
+      const { selectionStart: start, selectionEnd: end } = evt.currentTarget;
+      if (start === end) {
+        const spans = findTokens(displayValue);
+        const hit =
+          evt.key === 'Backspace'
+            ? spans.find((t) => start > t.start && start <= t.end)
+            : spans.find((t) => start >= t.start && start < t.end);
+        if (hit) {
+          evt.preventDefault();
+          removeTokenSpan(hit);
+          return;
+        }
+      }
+    }
     if (mentionPopover.isOpen && mentionPopoverRef.current) {
       if (evt.key === 'ArrowDown') {
         evt.preventDefault();
@@ -1283,9 +1535,10 @@ export default function ChatInput({
     const canSubmit =
       !isSubmissionBusy &&
       !queueProcessingBlocked &&
-      (displayValue.trim() ||
-        pastedImages.some((img) => img.dataUrl && !img.error && !img.isLoading) ||
-        allDroppedFiles.some((file) => !file.error && !file.isLoading));
+      !imageAttachmentPending &&
+      (hasTextBeyondChips ||
+        hasSendableImage ||
+        hasReadyNonImageAttachment);
     if (canSubmit) {
       performSubmit();
     }
@@ -1353,8 +1606,7 @@ export default function ChatInput({
       reader.readAsDataURL(file);
     } else {
       trackFileAttached('file');
-      const path = window.electron.getPathForFile(file);
-      applyInputValue(displayValue.trim() ? `${displayValue.trim()} ${path}` : path);
+      addLocalFiles([file]);
     }
 
     textAreaRef.current?.focus();
@@ -1529,6 +1781,8 @@ export default function ChatInput({
     }
   };
 
+  const chipsShown = hasTokens(displayValue);
+
   return (
     <div
       className={`flex flex-col relative h-auto p-4 transition-colors ${
@@ -1565,9 +1819,21 @@ export default function ChatInput({
           className="border-b border-border-primary"
         />
       )}
+      <AttachmentRow
+        items={attachmentRowItems}
+        onRemove={dropAttachment}
+        removeLabel={intl.formatMessage(i18n.removeFile)}
+      />
       {/* Input row with inline action buttons wrapped in form */}
       <form onSubmit={onFormSubmit} className="relative">
         <div className="relative">
+          {chipsShown && (
+            <ComposerChipLayer
+              text={displayValue}
+              textareaRef={textAreaRef}
+              className={COMPOSER_TEXT_CLASSES}
+            />
+          )}
           <textarea
             data-testid="chat-input"
             autoFocus
@@ -1580,6 +1846,9 @@ export default function ChatInput({
             onCompositionEnd={handleCompositionEnd}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
+            onSelect={handleSelect}
+            onMouseMove={handleChipMouseMove}
+            onMouseDown={handleChipMouseDown}
             onFocus={() => setIsFocused(true)}
             onBlur={() => setIsFocused(false)}
             ref={textAreaRef}
@@ -1590,7 +1859,11 @@ export default function ChatInput({
               maxHeight: `${maxHeight}px`,
               overflowY: 'auto',
             }}
-            className="w-full outline-none border-none focus:ring-0 bg-transparent px-3 pt-3 pb-1.5 text-sm resize-none text-text-primary placeholder:text-text-secondary"
+            className={cn(
+              'relative w-full outline-none border-none focus:ring-0 bg-transparent resize-none text-text-primary placeholder:text-text-secondary',
+              COMPOSER_TEXT_CLASSES,
+              chipsShown && 'text-transparent caret-text-primary [scrollbar-gutter:stable]'
+            )}
           />
 
           {/* Recording/transcribing status indicator (floats above the bottom bar) */}
@@ -1616,133 +1889,69 @@ export default function ChatInput({
         </div>
       </form>
 
-      {/* Combined files and images preview */}
-      {(pastedImages.length > 0 || allDroppedFiles.length > 0) && (
-        <div className="flex flex-wrap gap-2 p-4 mt-2 border-t border-border-primary">
-          {/* Render pasted images first */}
-          {pastedImages.map((img) => (
-            <div key={img.id} className="relative group w-20 h-20">
-              {img.dataUrl && (
-                <img
-                  src={img.dataUrl}
-                  alt={`Pasted image ${img.id}`}
-                  className={`w-full h-full object-cover rounded border ${img.error ? 'border-red-500' : 'border-border-primary'}`}
-                />
-              )}
-              {img.isLoading && (
-                <div className="absolute inset-0 flex items-center justify-center bg-black bg-opacity-50 rounded">
-                  <div className="animate-spin rounded-full h-6 w-6 border-t-2 border-b-2 border-white"></div>
-                </div>
-              )}
-              {img.error && !img.isLoading && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center bg-black bg-opacity-75 rounded p-1 text-center">
-                  <p className="text-red-400 text-[10px] leading-tight break-all">
-                    {img.error.substring(0, 50)}
-                  </p>
-                </div>
-              )}
-              {!img.isLoading && (
-                <Button
-                  type="button"
-                  shape="round"
-                  onClick={() => handleRemovePastedImage(img.id)}
-                  className="absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity z-10"
-                  aria-label={intl.formatMessage(i18n.removeImage)}
-                  variant="outline"
-                  size="xs"
-                >
-                  <Close />
-                </Button>
-              )}
+      {/* Bottom action bar, two rows; no dividers.
+          Row 1: model, thinking, image model, loop (in a chat).
+          Row 2: attach, working dir, git branch, then (after a spacer) cost,
+          context, extensions, voice, mic, send. Nothing hides on a narrow
+          window; the working dir name is shortened instead. */}
+      <div ref={bottomBarRef} className="flex flex-col gap-1 px-3 py-2 relative">
+        <div className="flex flex-row flex-wrap items-center gap-2">
+          {/* Row 1: model selector (with the thinking picker) */}
+          <Tooltip>
+            <div>
+              <ModelsBottomBar
+                sessionId={sessionId}
+                dropdownRef={dropdownRef}
+                setView={setView}
+                sessionModel={effectiveModel}
+                sessionProvider={effectiveProvider}
+                latestInference={latestInference}
+                onModelChanged={setModelOverride}
+                sessionLoaded={sessionLoaded}
+              />
             </div>
-          ))}
+          </Tooltip>
 
-          {/* Render dropped files after pasted images */}
-          {allDroppedFiles.map((file) => (
-            <div key={file.id} className="relative group">
-              {file.isImage ? (
-                // Image preview
-                <div className="w-20 h-20">
-                  {file.dataUrl && (
-                    <img
-                      src={file.dataUrl}
-                      alt={file.name}
-                      className={`w-full h-full object-cover rounded border ${file.error ? 'border-red-500' : 'border-border-primary'}`}
-                    />
-                  )}
-                  {file.isLoading && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-black bg-opacity-50 rounded">
-                      <div className="animate-spin rounded-full h-6 w-6 border-t-2 border-b-2 border-white"></div>
-                    </div>
-                  )}
-                  {file.error && !file.isLoading && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-black bg-opacity-75 rounded p-1 text-center">
-                      <p className="text-red-400 text-[10px] leading-tight break-all">
-                        {file.error.substring(0, 30)}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                // File box preview
-                <div className="flex items-center gap-2 px-3 py-2 bg-bgSubtle border border-border-primary rounded-lg min-w-[120px] max-w-[200px]">
-                  <div className="flex-shrink-0 w-8 h-8 bg-background-primary border border-border-primary rounded flex items-center justify-center text-xs font-mono text-text-secondary">
-                    {file.name.split('.').pop()?.toUpperCase() || 'FILE'}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm text-text-primary truncate" title={file.name}>
-                      {file.name}
-                    </p>
-                    <p className="text-xs text-text-secondary">
-                      {file.type || intl.formatMessage(i18n.unknownType)}
-                    </p>
-                  </div>
-                </div>
-              )}
-              {!file.isLoading && (
-                <Button
-                  type="button"
-                  shape="round"
-                  onClick={() => handleRemoveDroppedFile(file.id)}
-                  className="absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity z-10"
-                  aria-label={intl.formatMessage(i18n.removeFile)}
-                  variant="outline"
-                  size="xs"
-                >
-                  <Close />
-                </Button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+          {/* Row 1: image model (the local image server's, switched through StrataTray) */}
+          <ImageModelPicker isLoading={isLoading} />
 
-      {/* Bottom action bar. Single flat row; no dividers. Left side: model
-          + working dir. Right side (after spacer): context indicator,
-          extensions, diagnostics, attach, mic, send. When the bar is narrow
-          (e.g. on a small window), the secondary controls drop out so the
-          model selector + send button always stay visible. */}
-      <div ref={bottomBarRef} className="flex flex-row items-center gap-2 px-3 py-2 relative">
-        {/* Left: model selector */}
-        <Tooltip>
-          <div>
-            <ModelsBottomBar
+          {/* Row 1: loop on/off (the session's /grind goal) */}
+          {sessionId && (
+            <LoopToggle
               sessionId={sessionId}
-              dropdownRef={dropdownRef}
-              setView={setView}
-              sessionModel={effectiveModel}
-              sessionProvider={effectiveProvider}
-              latestInference={latestInference}
-              onModelChanged={setModelOverride}
-              sessionLoaded={sessionLoaded}
+              isLoading={isLoading}
+              onStartIdle={(goal) => handleSubmit({ msg: `/grind ${goal}`, images: [] })}
             />
-          </div>
-        </Tooltip>
+          )}
+        </div>
 
-        {/* Left: working directory (leaf folder name only) */}
-        {!isBottomBarNarrow && (
+        <div className="flex flex-row items-center gap-2">
+          {/* Row 2: attach */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                onClick={handleFileSelect}
+                disabled={isFilePickerOpen}
+                variant="ghost"
+                size="sm"
+                shape="round"
+                className={cn(
+                  // -ml-2: the round button pads its icon by 8px; this lines the icon up
+                  // with the model icon on row 1.
+                  '-ml-2 text-text-primary/70 hover:text-text-primary transition-colors',
+                  isFilePickerOpen ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                )}
+              >
+                <Attach className="w-4 h-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Attach file</TooltipContent>
+          </Tooltip>
+
+          {/* Row 2: working directory */}
           <DirSwitcher
-            className=""
+            className={cn('min-w-0', isBottomBarNarrow ? 'max-w-[120px]' : 'max-w-[320px]')}
             sessionId={sessionId ?? undefined}
             workingDir={currentWorkingDir}
             onWorkingDirChange={async (newDir) => {
@@ -1750,196 +1959,150 @@ export default function ChatInput({
               setWorkingDirOverride(newDir);
             }}
           />
-        )}
 
-        {!isBottomBarNarrow && currentWorkingDir && (
-          <GitBranchIndicator dir={currentWorkingDir} className="ml-1" />
-        )}
+          {currentWorkingDir && <GitBranchIndicator dir={currentWorkingDir} className="ml-1" />}
 
-        {/* Spacer */}
-        <div className="flex-1" />
+          {/* Spacer */}
+          <div className="flex-1" />
 
-        {!isBottomBarNarrow && (
-          <>
-            {/* Right: cost tracker (when enabled) */}
-            {COST_TRACKING_ENABLED && (
-              <CostTracker
-                inputTokens={accumulatedInputTokens}
-                outputTokens={accumulatedOutputTokens}
-                accumulatedCost={accumulatedCost}
-                model={effectiveModel}
-                provider={effectiveProvider}
-              />
-            )}
-
-            {/* Right: context window indicator */}
-            <ContextWindowIndicator
-              totalTokens={totalTokens || 0}
-              tokenLimit={tokenLimit}
-              alerts={alerts}
+          {/* Row 2 right: cost tracker (when enabled) */}
+          {COST_TRACKING_ENABLED && (
+            <CostTracker
+              inputTokens={accumulatedInputTokens}
+              outputTokens={accumulatedOutputTokens}
+              accumulatedCost={accumulatedCost}
+              model={effectiveModel}
+              provider={effectiveProvider}
             />
+          )}
 
-            {/* Right: extension selector */}
-            <BottomMenuExtensionSelection
-              sessionId={sessionId}
-              nextChatExtensionDraft={nextChatExtensionDraft}
-              onNextChatExtensionDraftChange={onNextChatExtensionDraftChange}
+          {/* Row 2 right: context window indicator (opens the context viewer in a chat) */}
+          <ContextWindowIndicator
+            totalTokens={totalTokens || 0}
+            tokenLimit={tokenLimit}
+            onOpen={sessionId ? () => setContextXrayOpen(true) : undefined}
+          />
+
+          {/* Row 2 right: extension selector */}
+          <BottomMenuExtensionSelection
+            sessionId={sessionId}
+            nextChatExtensionDraft={nextChatExtensionDraft}
+            onNextChatExtensionDraftChange={onNextChatExtensionDraftChange}
+          />
+
+          {liveVoice && (
+            <LiveVoiceButton
+              availability={liveVoice.availability}
+              phase={liveVoice.phase}
+              muted={liveVoice.muted}
+              activeInAnotherSession={liveVoice.activeInAnotherSession}
+              onStart={() => void liveVoice.start()}
+              onStop={() => void liveVoice.stop()}
+              onToggleMute={liveVoice.toggleMute}
+              composerEmpty={
+                displayValue.trim().length === 0 &&
+                pastedImages.length === 0 &&
+                allDroppedFiles.length === 0
+              }
             />
+          )}
 
-            {/* Right: diagnostics */}
-            {sessionId && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    onClick={() => {
-                      trackDiagnosticsOpened();
-                      setDiagnosticsOpen(true);
-                    }}
-                    variant="ghost"
-                    size="sm"
-                    shape="round"
-                    className="text-text-primary/70 hover:text-text-primary cursor-pointer transition-colors"
-                  >
-                    <Bug className="w-4 h-4" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Generate diagnostics bundle</TooltipContent>
-              </Tooltip>
-            )}
-
-            {/* Right: attach */}
+          {/* Right: mic — ghost icon, no background when idle */}
+          {dictationProvider && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
                   type="button"
-                  onClick={handleFileSelect}
-                  disabled={isFilePickerOpen}
                   variant="ghost"
                   size="sm"
                   shape="round"
+                  onClick={() => {
+                    if (!isEnabled) return;
+                    if (isRecording) {
+                      trackVoiceDictation('stop');
+                      stopRecording();
+                    } else {
+                      trackVoiceDictation('start');
+                      startRecording();
+                    }
+                  }}
+                  // Keep the button hoverable when only !isEnabled so the
+                  // "Dictation not configured" tooltip stays reachable.
+                  // We still natively disable while transcribing.
+                  disabled={isTranscribing}
+                  aria-disabled={!isEnabled}
                   className={cn(
-                    'text-text-primary/70 hover:text-text-primary transition-colors',
-                    isFilePickerOpen ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                    'transition-colors',
+                    isRecording
+                      ? 'text-red-500 hover:text-red-600'
+                      : 'text-text-primary/70 hover:text-text-primary',
+                    isTranscribing && 'animate-pulse',
+                    !isEnabled && 'opacity-50 cursor-not-allowed'
                   )}
                 >
-                  <Attach className="w-4 h-4" />
+                  <Microphone size={16} />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Attach file</TooltipContent>
-            </Tooltip>
-          </>
-        )}
-
-        {liveVoice && (
-          <LiveVoiceButton
-            availability={liveVoice.availability}
-            phase={liveVoice.phase}
-            muted={liveVoice.muted}
-            activeInAnotherSession={liveVoice.activeInAnotherSession}
-            onStart={() => void liveVoice.start()}
-            onStop={() => void liveVoice.stop()}
-            onToggleMute={liveVoice.toggleMute}
-            composerEmpty={
-              displayValue.trim().length === 0 &&
-              pastedImages.length === 0 &&
-              allDroppedFiles.length === 0
-            }
-          />
-        )}
-
-        {/* Right: mic — ghost icon, no background when idle */}
-        {dictationProvider && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                shape="round"
-                onClick={() => {
-                  if (!isEnabled) return;
-                  if (isRecording) {
-                    trackVoiceDictation('stop');
-                    stopRecording();
-                  } else {
-                    trackVoiceDictation('start');
-                    startRecording();
-                  }
-                }}
-                // Keep the button hoverable when only !isEnabled so the
-                // "Dictation not configured" tooltip stays reachable.
-                // We still natively disable while transcribing.
-                disabled={isTranscribing}
-                aria-disabled={!isEnabled}
-                className={cn(
-                  'transition-colors',
-                  isRecording
-                    ? 'text-red-500 hover:text-red-600'
-                    : 'text-text-primary/70 hover:text-text-primary',
-                  isTranscribing && 'animate-pulse',
-                  !isEnabled && 'opacity-50 cursor-not-allowed'
+              <TooltipContent>
+                {!isEnabled ? (
+                  <p>Dictation not configured (Settings)</p>
+                ) : (
+                  <p>Voice dictation{isRecording ? '' : ' • Say "submit" to send'}</p>
                 )}
-              >
-                <Microphone size={16} />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              {!isEnabled ? (
-                <p>Dictation not configured (Settings)</p>
-              ) : (
-                <p>Voice dictation{isRecording ? '' : ' • Say "submit" to send'}</p>
-              )}
-            </TooltipContent>
-          </Tooltip>
-        )}
+              </TooltipContent>
+            </Tooltip>
+          )}
 
-        {/* Right: send / stop — soft gray circle with up-arrow */}
-        {isLoading && !hasSubmittableContent ? (
-          <Button
-            type="button"
-            onClick={handleStop}
-            size="sm"
-            shape="round"
-            variant="ghost"
-            aria-label="Stop"
-            className="bg-background-tertiary text-text-primary hover:bg-background-tertiary/70"
-          >
-            <Stop />
-          </Button>
-        ) : (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span>
-                <Button
-                  type="button"
-                  size="sm"
-                  shape="round"
-                  variant="ghost"
-                  disabled={isSubmitButtonDisabled}
-                  aria-label={intl.formatMessage(i18n.send)}
-                  onClick={onFormSubmit}
-                  className={cn(
-                    'bg-background-tertiary',
-                    isSubmitButtonDisabled
-                      ? 'text-text-secondary cursor-not-allowed opacity-60'
-                      : 'text-text-primary hover:bg-background-tertiary/70 hover:cursor-pointer'
-                  )}
-                >
-                  <ArrowUp className="w-4 h-4" strokeWidth={2.25} />
-                </Button>
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>
-              <p>{getSubmitButtonTooltip()}</p>
-            </TooltipContent>
-          </Tooltip>
-        )}
-        {sessionId && diagnosticsOpen && (
-          <DiagnosticsModal
-            isOpen={diagnosticsOpen}
-            onClose={() => setDiagnosticsOpen(false)}
+          {/* Right: send / stop — soft gray circle with up-arrow */}
+          {isLoading && !hasSubmittableContent ? (
+            <Button
+              type="button"
+              onClick={handleStop}
+              size="sm"
+              shape="round"
+              variant="ghost"
+              aria-label="Stop"
+              className="bg-background-tertiary text-text-primary hover:bg-background-tertiary/70"
+            >
+              <Stop />
+            </Button>
+          ) : (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    shape="round"
+                    variant="ghost"
+                    disabled={isSubmitButtonDisabled}
+                    aria-label={intl.formatMessage(i18n.send)}
+                    onClick={onFormSubmit}
+                    className={cn(
+                      'bg-background-tertiary',
+                      isSubmitButtonDisabled
+                        ? 'text-text-secondary cursor-not-allowed opacity-60'
+                        : 'text-text-primary hover:bg-background-tertiary/70 hover:cursor-pointer'
+                    )}
+                  >
+                    <ArrowUp className="w-4 h-4" strokeWidth={2.25} />
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>
+                <p>{getSubmitButtonTooltip()}</p>
+              </TooltipContent>
+            </Tooltip>
+          )}
+        </div>
+        {sessionId && (
+          <ContextXrayDialog
+            open={contextXrayOpen}
+            onOpenChange={setContextXrayOpen}
             sessionId={sessionId}
+            totalTokens={totalTokens || 0}
+            onCompact={() => handleSubmit({ msg: MANUAL_COMPACT_TRIGGER, images: [] })}
+            compactDisabled={!totalTokens || isLoading}
           />
         )}
         <MentionPopover

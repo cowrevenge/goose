@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 
 use cliclack::{confirm, multiselect, select};
+#[cfg(not(target_os = "windows"))]
 use etcetera::home_dir;
 use goose::session::{
     export_session_to_html, export_session_to_markdown, generate_diagnostics, DiagnosticsLevel,
@@ -327,7 +328,7 @@ pub async fn handle_session_export(
         })?;
         println!("Session exported to {}", output_path.display());
     } else {
-        println!("{}", output);
+        write_line_or_broken_pipe_ok(&mut io::stdout().lock(), &output)?;
     }
 
     Ok(())

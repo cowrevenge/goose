@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ImagePreview from './ImagePreview';
 import MarkdownContent from './MarkdownContent';
 import {
@@ -14,6 +14,8 @@ import Close from './icons/Close';
 import Edit from './icons/Edit';
 import { Button } from './ui/button';
 import { defineMessages, useIntl } from '../i18n';
+import SentAttachments from './composer/SentAttachments';
+import { iconFor, parseSentMessage } from './composer/attachments';
 
 const i18n = defineMessages({
   editPlaceholder: {
@@ -65,6 +67,10 @@ const i18n = defineMessages({
     id: 'userMessage.forkSessionTitle',
     defaultMessage: 'Create a new session with the edited message',
   },
+  saveFailed: {
+    id: 'userMessage.saveFailed',
+    defaultMessage: 'Could not update the message - it is still here for you to retry',
+  },
   editButton: {
     id: 'userMessage.editButton',
     defaultMessage: 'Edit',
@@ -94,7 +100,7 @@ interface UserMessageProps {
     newContent: string,
     editType: 'fork' | 'edit',
     retainedImages: ImageData[]
-  ) => void;
+  ) => void | Promise<void>;
 }
 
 function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
@@ -105,7 +111,18 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
   const [editContent, setEditContent] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  const { textContent, imagePaths } = getTextAndImageContent(message);
+  const { textContent: fullText, imagePaths } = getTextAndImageContent(message);
+  // What was typed, and the attachments sent under it (their blocks are for the model, not for reading here).
+  const { body: textContent, attachments } = useMemo(() => parseSentMessage(fullText), [fullText]);
+  const attachmentBlocks = fullText.slice(textContent.length);
+  const displayText = useMemo(
+    () =>
+      attachments.reduce(
+        (text, a) => text.split(`[${a.label}]`).join(`\`${iconFor(a.kind)} ${a.label}\``),
+        textContent
+      ),
+    [attachments, textContent]
+  );
   const timestamp = formatMessageTimestamp(message.created);
   const messageDir = getTextDirection(textContent) ?? undefined;
   const editDir = getTextDirection(editContent) ?? undefined;
@@ -165,7 +182,7 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
   }, []);
 
   const handleSave = useCallback(
-    (editType: 'fork' | 'edit') => {
+    async (editType: 'fork' | 'edit') => {
       const retainedImages = messageImages.filter((_, index) => !removedImageIndices.has(index));
 
       if (editContent.trim().length === 0 && retainedImages.length === 0) {
@@ -173,18 +190,30 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
         return;
       }
 
-      setIsEditing(false);
-
       if (
         editType === 'edit' &&
         editContent.trim() === textContent.trim() &&
         retainedImages.length === messageImages.length
       ) {
+        setIsEditing(false);
         return;
       }
 
       if (onMessageUpdate && message.id) {
-        onMessageUpdate(message.id, editContent, editType, retainedImages);
+        try {
+          await onMessageUpdate(
+            message.id,
+            editContent + attachmentBlocks,
+            editType,
+            retainedImages
+          );
+          setIsEditing(false);
+        } catch {
+          // refused: keep the editor open so what was typed is not lost
+          setError(intl.formatMessage(i18n.saveFailed));
+        }
+      } else {
+        setIsEditing(false);
       }
     },
     [
@@ -195,6 +224,7 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
       intl,
       messageImages,
       removedImageIndices,
+      attachmentBlocks,
     ]
   );
 
@@ -217,7 +247,7 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
       } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         window.electron.logInfo('Cmd+Enter detected, calling handleSave');
-        handleSave('fork');
+        void handleSave('fork');
       }
     },
     [handleCancel, handleSave]
@@ -305,7 +335,7 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
                   {intl.formatMessage(i18n.cancel)}
                 </Button>
                 <Button
-                  onClick={() => handleSave('edit')}
+                  onClick={() => void handleSave('edit')}
                   variant="secondary"
                   aria-label={intl.formatMessage(i18n.editInPlaceAriaLabel)}
                   title={intl.formatMessage(i18n.editInPlaceTitle)}
@@ -313,7 +343,7 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
                   {intl.formatMessage(i18n.editInPlace)}
                 </Button>
                 <Button
-                  onClick={() => handleSave('fork')}
+                  onClick={() => void handleSave('fork')}
                   aria-label={intl.formatMessage(i18n.forkSessionAriaLabel)}
                   title={intl.formatMessage(i18n.forkSessionTitle)}
                 >
@@ -333,12 +363,14 @@ function UserMessage({ message, onMessageUpdate }: UserMessageProps) {
                   >
                     <div ref={contentRef}>
                       <MarkdownContent
-                        content={textContent}
+                        content={displayText}
                         className="!text-inherit prose-a:!text-inherit prose-headings:!text-inherit prose-strong:!text-inherit prose-em:!text-inherit prose-li:!text-inherit prose-p:!text-inherit user-message"
                       />
                     </div>
                   </div>
                 )}
+
+                <SentAttachments attachments={attachments} />
 
                 {imagePaths.length > 0 && (
                   <div className="flex flex-wrap gap-2 mt-2">
