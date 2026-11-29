@@ -104,6 +104,39 @@ automatically when the Node on PATH is another major.
 - `cargo check -p goose-cli --bin goose --target x86_64-pc-windows-msvc`: clean
 - `cargo check --tests` for `goose`, `oi-kit-agent`, `oi-kit-provider-types`, `oi-kit-providers`: clean
 
+## Console-window spam on chat load (the goose-side bug)
+
+The black windows were not only the Cow pipeline. `crates/goose/src/hooks/mod.rs` ran every session
+hook with `Command::new("sh")` on **all** platforms, and never suppressed a console. `goose serve`
+is launched by Electron without a console, so each hook attempt allocated a visible one - and
+opening a chat fires hooks, which is why the windows appeared on load. On this box `sh` is not on
+PATH at all, so those hooks never ran either (they are part of the thousands of failed calls).
+
+`881257eac`:
+
+- hooks use a real POSIX shell when one is installed - Git for Windows `bash`/`sh`; the WSL
+  `system32\bash.exe` / `WindowsApps` shim is **rejected**, because it writes to a Linux filesystem
+  and would silently put hook output somewhere else - and otherwise the shell the shell tool uses
+  (`GOOSE_SHELL`, default `cmd`)
+- every hook goes through `configure_subprocess`, like every other goose spawn: no window, own
+  process group
+- `cursor-agent`'s `get_authentication_status` was also spawning unguarded
+
+Verified on this box (`--target x86_64-pc-windows-msvc`): `hooks::` tests **26 passed / 2 failed**,
+up from **20 / 8** at baseline; `developer::shell::` unchanged at 14/15 (the one failure,
+`cmd_rejects_newline_in_command`, is pre-existing). The two remaining hook failures are the marker-file
+tests, where a POSIX shell and backslash Windows paths disagree.
+
+Note for future attempts: `CREATE_NO_WINDOW` is the right stable-Rust choice here. A hidden *real*
+console (`CREATE_NEW_CONSOLE` + `STARTF_USESHOWWINDOW`/`SW_HIDE`) would also stop grandchildren from
+allocating windows, but `StartupInfo` is not constructible on stable (`windows_cext` is nightly), so
+`Command::startupinfo` cannot be called - that patch does not compile.
+
+Also fixed in the Cow pipeline, where the same class of leak was worse: `build/cycle_relay.py` started
+the pass with `DETACHED_PROCESS`, so nothing under it had a console to inherit and every prover opened
+a window. It now starts on one hidden console, and `tools/cow/{cycle,par_prove,conveyor}.py` pass
+`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` on their fan-out spawns.
+
 ## Not done here
 
 - `cow/turn-ui` is not yet merged back to `main` of the fork, and the branch is not pushed.
