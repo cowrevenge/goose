@@ -24,6 +24,7 @@
 //! context on stdin and SHOULD exit 0 on success.
 
 use std::collections::HashMap;
+use crate::subprocess::configure_subprocess;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -1085,6 +1086,43 @@ async fn run_command_hook_inner(
     })
 }
 
+#[cfg(windows)]
+fn windows_posix_shell() -> Option<String> {
+    use std::path::Path;
+
+    // C:\WINDOWS\system32\bash.exe and the WindowsApps copy are the WSL shim: it runs in a Linux
+    // filesystem, so a hook told to write a Windows path silently writes somewhere else. That is
+    // worse than not running the hook, so it is not accepted here.
+    let usable = |path: &Path| -> bool {
+        let lowered = path.to_string_lossy().to_lowercase();
+        path.is_file()
+            && !lowered.contains("\\system32\\bash.exe")
+            && !lowered.contains("\\windowsapps\\")
+    };
+
+    for candidate in ["bash", "sh"] {
+        if let Ok(paths) = which::which_all(candidate) {
+            for path in paths.filter(|p| usable(p.as_path())) {
+                return Some(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+
+    // Git for Windows ships the shells hooks are written for, and the desktop launcher's PATH often
+    // leaves its bin dir out.
+    for installed in [
+        r"C:\Program Files\Git\usr\bin\bash.exe",
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files\Git\usr\bin\sh.exe",
+    ] {
+        if Path::new(installed).is_file() {
+            return Some(installed.to_string());
+        }
+    }
+
+    None
+}
+
 async fn hook_command(command: &str, plugin_root: &Path) -> Command {
     #[cfg(not(windows))]
     {
@@ -1093,11 +1131,41 @@ async fn hook_command(command: &str, plugin_root: &Path) -> Command {
         }
     }
 
-    let mut process = Command::new("sh");
-    process
-        .arg("-c")
-        .arg(command)
-        .env("PLUGIN_ROOT", plugin_root);
+    #[cfg(windows)]
+    let mut process = {
+        // Hooks used to be run with `Command::new("sh")` here whatever the box had. Where sh is not
+        // installed the hook never ran at all, and because nothing suppressed a console - goose
+        // serve has none of its own - every attempt opened a black window on the desktop. A session
+        // being opened fires hooks, so the windows piled up on chat load.
+        //
+        // Prefer a real POSIX shell when the machine has one (Git for Windows ships bash): hook
+        // scripts are written for sh and must keep working. Otherwise run them in the shell the
+        // shell tool itself uses (GOOSE_SHELL, default cmd).
+        let mut process = match windows_posix_shell() {
+            Some(sh) => {
+                let mut process = Command::new(sh);
+                process.arg("-c").arg(command);
+                process
+            }
+            None => crate::agents::platform_extensions::developer::shell::windows_shell_command(command),
+        };
+        process.env("PLUGIN_ROOT", plugin_root);
+        process
+    };
+
+    #[cfg(not(windows))]
+    let mut process = {
+        let mut process = Command::new("sh");
+        process
+            .arg("-c")
+            .arg(command)
+            .env("PLUGIN_ROOT", plugin_root);
+        process
+    };
+
+    // Same as every other goose spawn: no window, and its own process group so a Ctrl+C in goose
+    // does not land on the hook's descendants.
+    configure_subprocess(&mut process);
     process
 }
 

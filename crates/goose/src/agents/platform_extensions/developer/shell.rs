@@ -102,8 +102,31 @@ fn unix_shell_command_args(command_line: &str) -> [&str; 2] {
 /// so callers only ever provide a bare executable path or name — see that
 /// function for the flag mapping.
 #[cfg(windows)]
-fn windows_shell() -> String {
+pub(crate) fn windows_shell() -> String {
     std::env::var("GOOSE_SHELL").unwrap_or_else(|_| "cmd".to_string())
+}
+
+/// A command that runs `command_line` in the Windows shell the `shell` tool uses (`GOOSE_SHELL`,
+/// default `cmd`), with the flags that shell needs. Session hooks use this: they used to run under
+/// `sh`, which most Windows machines do not have, so the hook failed and each attempt opened a
+/// console window.
+#[cfg(windows)]
+pub(crate) fn windows_shell_command(command_line: &str) -> tokio::process::Command {
+    let shell = windows_shell();
+    let mut command = tokio::process::Command::new(&shell);
+    match shell_basename(&shell).as_str() {
+        "pwsh" | "powershell" => {
+            command.args(["-NoProfile", "-NonInteractive", "-Command", command_line]);
+        }
+        "cmd" => {
+            command.arg("/C").raw_arg(command_line);
+        }
+        // POSIX-like shells (bash, zsh, etc.) on Windows (e.g. Cygwin/MSYS2)
+        _ => {
+            command.args(["-c", command_line]);
+        }
+    }
+    command
 }
 
 /// Short, human-readable name of a shell path (the file stem), used both to
