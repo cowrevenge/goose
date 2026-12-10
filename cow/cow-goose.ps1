@@ -2,6 +2,7 @@
 #   .\cow\cow-goose.ps1 build     -> builds ui\desktop\out\Goose-win32-x64 (C:\Goose untouched)
 #   .\cow\cow-goose.ps1 build -Backend  -> also compiles the backend (goose.exe) from this checkout
 #   .\cow\cow-goose.ps1 install   -> backs up C:\Goose to C:\Goose.bak-<timestamp>, then installs the build
+#   .\cow\cow-goose.ps1 test     -> runs the Rust suites with CI's feature set (goose's default features are empty)
 # By default the backend (goose.exe) is compiled from this checkout, which is what you want: the desktop
 # The build needs Node 24. When the Node on PATH is another major, a portable Node 24 unpacked under
 # -NodeDir (C:\tools by default) is put first on PATH for this build only; nothing installed changes.
@@ -9,7 +10,7 @@
 # tools, LLVM (libclang) and CMake. The script checks all of them before building anything.
 # Settings, providers and sessions live in %APPDATA%\Block\goose and are not touched.
 param(
-  [Parameter(Position = 0)][ValidateSet('build', 'install')][string]$Step = 'build',
+  [Parameter(Position = 0)][ValidateSet('build', 'install', 'test')][string]$Step = 'build',
   [string]$Src = (Split-Path $PSScriptRoot -Parent),
   [string]$Goose = 'C:\Goose',
   [string]$NodeDir = 'C:\tools',
@@ -20,6 +21,38 @@ $ErrorActionPreference = 'Stop'
 $desktop = Join-Path $Src 'ui\desktop'
 $out = Join-Path $desktop 'out\Goose-win32-x64'
 $buildBackend = -not $ReuseBackend
+
+if ($Step -eq 'test') {
+  # Run the Rust suites the way CI does. goose's default features are EMPTY, and several
+  # extensions and code paths are feature-gated - most visibly `analyze`, which is behind
+  # `#[cfg(feature = "tree-sitter")]`. A bare `cargo test -p goose` therefore compiles parts
+  # of the product out and reports failures that CI never sees. native-tls needs OpenSSL on
+  # Windows, so the rustls arm of CI's matrix is the one that runs here.
+  if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw 'cargo not found. Install: winget install -e --id Rustup.Rustup' }
+  if (-not $env:LIBCLANG_PATH) {
+    $llvm = Join-Path $env:ProgramFiles 'LLVMin'
+    if (Test-Path (Join-Path $llvm 'libclang.dll')) { $env:LIBCLANG_PATH = $llvm } else { throw 'libclang not found. Install: winget install -e --id LLVM.LLVM' }
+  }
+  # aws-lc-rs is a dev-dependency of goose (crates/goose/Cargo.toml) and its build needs NASM
+  # on Windows. Nothing in the repo installs it; a portable copy under $NodeDir works.
+  if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+    $nasm = Get-ChildItem $NodeDir -Directory -Filter 'nasm*' -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+    if ($nasm) { $env:Path = "$($nasm.FullName);$env:Path"; $env:AWS_LC_SYS_PREBUILT_NASM = '1' }
+    else { throw ("NASM is needed to build goose's test dependencies. Unpack one under ${NodeDir}:`n" +
+      "  curl.exe -L -o `"`$env:TEMP\nasm.zip`" https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip`n" +
+      "  Expand-Archive `"`$env:TEMP\nasm.zip`" $NodeDir -Force") }
+  }
+  # Never trust a suite run without the control: compare the failure NAMES against the
+  # revision you started from, so a grader change cannot quietly move the line.
+  $features = 'rustls-tls,code-mode,tree-sitter,live-voice,scheduler,platform-apps,chat-recall,acp-http'
+  foreach ($pkg in @('goose', 'goose-cli')) {
+    "=== cargo test -p $pkg (CI feature set) ==="
+    & cargo test -p $pkg --no-default-features --features $features --target 'x86_64-pc-windows-msvc' --all-targets
+    if ($LASTEXITCODE -ne 0) { throw "cargo test -p $pkg failed (exit $LASTEXITCODE)" }
+  }
+  'TESTS OK'
+  exit 0
+}
 
 if ($Step -eq 'build') {
   # The desktop build pins Node 24 (ui/desktop/package.json engines). Newer majors can hang
