@@ -359,9 +359,9 @@ impl ShellTool {
         let mut rendered = render_result.text;
 
         let is_error = if execution.timed_out {
+            let cap = resolve_shell_timeout(params.timeout_secs);
             rendered.push_str(&format!(
-                "\n\nCommand timed out after {} seconds",
-                resolve_shell_timeout(params.timeout_secs)
+                "\n\nCommand timed out after {cap} seconds. Pass timeout_secs={cap} or more to                  wait longer, or start it in the background and poll for it - the process was                  killed here, so anything it was writing may be partial."
             ));
             true
         } else {

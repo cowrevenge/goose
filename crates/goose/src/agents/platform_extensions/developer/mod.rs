@@ -205,7 +205,7 @@ impl DeveloperClient {
             )),
             Tool::new(
                 "edit".to_string(),
-                "Edit a file by finding and replacing text. The before text must match exactly and uniquely. Use empty after text to delete.".to_string(),
+                "Edit a file by finding and replacing text. The before text must match exactly and uniquely. Omit after (or pass empty) to delete. Omit before to append after at the end of the file.".to_string(),
                 Self::schema::<FileEditParams>(),
             )
             .annotate(ToolAnnotations::from_raw(

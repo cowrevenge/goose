@@ -16,7 +16,11 @@ pub struct FileWriteParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FileEditParams {
     pub path: String,
+    /// Text to find. Omit it to append `after` at the end of the file.
+    #[serde(default)]
     pub before: String,
+    /// What to write in its place. Omit it (or pass "") to delete the text found.
+    #[serde(default)]
     pub after: String,
 }
 
@@ -97,10 +101,22 @@ impl EditTools {
             }
         };
 
-        let new_content = match string_replace(&content, &params.before, &params.after) {
-            Ok(c) => c,
-            Err(msg) => {
-                return CallToolResult::error(vec![visible_text(msg)]);
+        // An omitted argument is not a mistake: the tool documents deleting by leaving
+        // `after` empty, so require nothing the operation can do without.
+        if params.before.is_empty() && params.after.is_empty() {
+            return CallToolResult::error(vec![visible_text(format!(
+                "Nothing to do for {}: pass `before` (text to find, then `after` replaces or                  deletes it) or `after` (appended to the end of the file).",
+                params.path
+            ))]);
+        }
+        let new_content = if params.before.is_empty() {
+            append_text(&content, &params.after)
+        } else {
+            match string_replace(&content, &params.before, &params.after) {
+                Ok(c) => c,
+                Err(msg) => {
+                    return CallToolResult::error(vec![visible_text(msg)]);
+                }
             }
         };
         match fs::write(&path, &new_content) {
@@ -192,6 +208,27 @@ fn string_replace(content: &str, before: &str, after: &str) -> Result<String, St
             Err(msg)
         }
     }
+}
+
+/// Add `after` to the end of `content`, in the file's own line-ending style, without ever
+/// gluing two tokens together: a break is added when the file does not already end with one.
+fn append_text(content: &str, after: &str) -> String {
+    let crlf = content.matches("\r\n").count();
+    let lone_lf = content.matches('\n').count().saturating_sub(crlf);
+    let style = if crlf > lone_lf { "\r\n" } else { "\n" };
+    let ends_with_break = content.ends_with('\n');
+    let mut out = content.to_string();
+    if !out.is_empty() && !ends_with_break {
+        out.push_str(style);
+    }
+    let mut body = after.replace("\r\n", "\n").replace("\n", style);
+    // A file that ended on its own line should still do so after the append, instead of
+    // leaving the next writer to glue onto the last line.
+    if ends_with_break && !body.ends_with('\n') {
+        body.push_str(style);
+    }
+    out.push_str(&body);
+    out
 }
 
 /// Outcome of matching with CRLF and LF treated as the same break.
@@ -546,6 +583,75 @@ mod tests {
     fn test_string_replace_normal_edit_still_succeeds() {
         let result = string_replace("hello world\n", "hello", "goodbye");
         assert_eq!(result, Ok("goodbye world\n".to_string()));
+    }
+
+    #[test]
+    fn an_edit_with_no_after_deletes_the_matched_text() {
+        let dir = setup();
+        let path = dir.path().join("drop.txt");
+        fs::write(&path, "keep\nDROP\nkeep2\n").unwrap();
+        let tools = EditTools::new();
+
+        // only path + before: `after` is not required
+        let params: FileEditParams =
+            serde_json::from_value(serde_json::json!({ "path": path, "before": "DROP\n" })).unwrap();
+        let result = tools.file_edit(params);
+
+        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "keep\nkeep2\n");
+    }
+
+    #[test]
+    fn an_edit_with_no_before_appends_in_the_files_style() {
+        let dir = setup();
+        let path = dir.path().join("append.rs");
+        fs::write(&path, "fn a() {}\r\n").unwrap();
+        let tools = EditTools::new();
+
+        let params: FileEditParams = serde_json::from_value(serde_json::json!({
+            "path": path,
+            "after": "fn b() {}",
+        }))
+        .unwrap();
+        let result = tools.file_edit(params);
+
+        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "fn a() {}\r\nfn b() {}\r\n"
+        );
+    }
+
+    #[test]
+    fn appending_never_glues_two_tokens_together() {
+        let dir = setup();
+        let path = dir.path().join("tight.txt");
+        fs::write(&path, "no trailing break").unwrap();
+        let tools = EditTools::new();
+
+        let params: FileEditParams =
+            serde_json::from_value(serde_json::json!({ "path": path, "after": "appended" })).unwrap();
+        let result = tools.file_edit(params);
+
+        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "no trailing break\nappended");
+    }
+
+    #[test]
+    fn an_edit_with_neither_argument_asks_for_one() {
+        let dir = setup();
+        let path = dir.path().join("empty.txt");
+        fs::write(&path, "x").unwrap();
+        let tools = EditTools::new();
+
+        let params: FileEditParams =
+            serde_json::from_value(serde_json::json!({ "path": path })).unwrap();
+        let result = tools.file_edit(params);
+
+        assert!(result.is_error.unwrap_or(false));
+        let text = extract_text(&result);
+        assert!(text.contains("Nothing to do"), "{text}");
+        assert!(!text.contains("missing field"), "must not be a serde complaint: {text}");
     }
 
     #[test]

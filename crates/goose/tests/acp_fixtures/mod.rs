@@ -688,11 +688,28 @@ pub trait Session: std::fmt::Debug {
 }
 
 #[allow(dead_code)]
+/// Drop the developer's own goose environment for the duration of a test.
+///
+/// The fixtures already redirect goose's FILES at a temp dir with GOOSE_PATH_ROOT, but goose
+/// reads its settings from the environment first, and a machine with goose installed exports
+/// GOOSE_MODE, GOOSE_MAX_TURNS, GOOSE_SHELL, GOOSE_SERVER__* and friends. Those silently
+/// outrank the config each fixture writes, so assertions stop describing the code under test
+/// - a run on a configured desktop is not the same run as CI. Only GOOSE_PATH_ROOT survives:
+/// that is the isolation itself, set right after this.
+fn isolate_goose_env() {
+    for (name, _) in std::env::vars() {
+        if name.starts_with("GOOSE_") && name != "GOOSE_PATH_ROOT" {
+            std::env::remove_var(&name);
+        }
+    }
+}
+
 pub fn run_test<F>(fut: F)
 where
     F: Future<Output = ()> + Send + 'static,
 {
     let _guard = ACP_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    isolate_goose_env();
     if std::env::var_os("GOOSE_PATH_ROOT").is_none() {
         std::env::set_var("GOOSE_PATH_ROOT", ACP_CONFIG_ROOT.path());
     }

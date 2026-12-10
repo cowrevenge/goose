@@ -1669,7 +1669,13 @@ fn test_app_tool_call_applies_extension_mutation() {
     write_acp_global_config(DEFAULT_ACP_TEST_CONFIG);
     run_test(async move {
         let openai = OpenAiFixture::new(vec![], Arc::new(IgnoreSessionId)).await;
-        let mut conn = AcpServerConnection::new(TestConnectionConfig::default(), openai).await;
+        // The test below lists and mutates the `analyze` built-in, so enable it here rather
+        // than relying on whatever a given machine's config happens to leave on.
+        let config = TestConnectionConfig {
+            builtins: vec!["analyze".to_string()],
+            ..Default::default()
+        };
+        let mut conn = AcpServerConnection::new(config, openai).await;
         let SessionData { session, .. } = conn.new_session().await.unwrap();
         let session_id = session.session_id().0.to_string();
         conn.set_mode(&session_id, "auto").await.unwrap();
