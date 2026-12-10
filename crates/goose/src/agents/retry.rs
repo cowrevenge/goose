@@ -223,11 +223,14 @@ mod tests {
     async fn test_shell_command_timeout() {
         let timeout = std::time::Duration::from_millis(100);
         let result = if cfg!(target_os = "windows") {
-            execute_shell_command("timeout /t 1", timeout).await
+            // `timeout` is a console tool: under CREATE_NO_WINDOW it answers at once instead
+            // of waiting a second, so the assertion below stops describing reality. ping needs
+            // no console and blocks for the whole count, which is what this test is about.
+            execute_shell_command("ping -n 6 127.0.0.1 >nul", timeout).await
         } else {
             execute_shell_command("sleep 1", timeout).await
         };
 
-        assert!(result.is_err());
+        assert!(result.is_err(), "a slow command must time out, got: {result:?}");
     }
 }

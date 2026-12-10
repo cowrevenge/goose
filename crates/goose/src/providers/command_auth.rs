@@ -260,7 +260,19 @@ mod tests {
     }
     #[cfg(windows)]
     fn distinct_value_command() -> (&'static str, Vec<&'static str>) {
-        ("cmd", vec!["/C", "echo %RANDOM%%RANDOM%%RANDOM%"])
+        // `%RANDOM%` is seeded per cmd process, so two spawns inside the same clock tick can
+        // print the same triple - and these tests assert that a refresh yields a DIFFERENT
+        // value, which then fails deterministically on a fast machine. A GUID is distinct by
+        // construction, which is the whole point of this helper.
+        (
+            "powershell",
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[guid]::NewGuid().ToString()",
+            ],
+        )
     }
 
     #[cfg(unix)]

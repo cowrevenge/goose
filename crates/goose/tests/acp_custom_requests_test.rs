@@ -1665,6 +1665,11 @@ fn test_custom_context_report() {
 
 #[test]
 #[serial]
+// `analyze` is a tree-sitter extension: PLATFORM_EXTENSIONS registers it only under
+// `#[cfg(feature = "tree-sitter")]` (crates/goose/src/agents/platform_extensions/mod.rs),
+// and goose ships `default = []`. CI runs `--features ...,tree-sitter,...`; a run without it
+// compiles the extension out entirely, which this test used to report as a failure.
+#[cfg(feature = "tree-sitter")]
 fn test_app_tool_call_applies_extension_mutation() {
     write_acp_global_config(DEFAULT_ACP_TEST_CONFIG);
     run_test(async move {
