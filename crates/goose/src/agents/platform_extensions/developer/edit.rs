@@ -129,6 +129,25 @@ impl Default for EditTools {
 fn string_replace(content: &str, before: &str, after: &str) -> Result<String, String> {
     let matches: Vec<_> = content.match_indices(before).collect();
 
+    if matches.is_empty() {
+        match replace_across_line_endings(content, before, after) {
+            Folded::Applied(text) => return Ok(text),
+            Folded::NoChange => {
+                return Err(
+                    "No change made: the replacement text is identical to the matched text."
+                        .to_string(),
+                )
+            }
+            Folded::Ambiguous(n) => {
+                return Err(format!(
+                    "Found {} matches once line endings are folded. Please provide more                      context to identify a unique match.",
+                    n
+                ))
+            }
+            Folded::None => {}
+        }
+    }
+
     match matches.len() {
         0 => {
             let suggestion = find_similar_context(content, before);
@@ -173,6 +192,93 @@ fn string_replace(content: &str, before: &str, after: &str) -> Result<String, St
             Err(msg)
         }
     }
+}
+
+/// Outcome of matching with CRLF and LF treated as the same break.
+enum Folded {
+    Applied(String),
+    /// The only match found is already exactly what `after` would write.
+    NoChange,
+    /// More than one match once breaks are folded: the caller needs more context.
+    Ambiguous(usize),
+    None,
+}
+
+/// Match `before` treating CRLF and LF as the same line break, and splice `after` into the
+/// original bytes.
+///
+/// The tool used to match `before` byte for byte. Files checked out on Windows carry CRLF -
+/// every `.rs`, `.ts` and `.tsx` here does - while an agent writes an anchor with LF, so a
+/// correct edit failed as "No match found" and the call was counted against the run. Same
+/// text with different breaks is the same text. The replacement is written in the style the
+/// file already uses, and nothing outside the matched span is touched.
+fn replace_across_line_endings(content: &str, before: &str, after: &str) -> Folded {
+    if before.is_empty() || !(content.contains("\r\n") || before.contains("\r\n")) {
+        return Folded::None;
+    }
+
+    let (folded_content, offsets) = fold_newlines(content);
+    let (folded_before, _) = fold_newlines(before);
+    if folded_before.is_empty() {
+        return Folded::None;
+    }
+
+    let hits: Vec<usize> = folded_content
+        .match_indices(folded_before.as_str())
+        .map(|(index, _)| index)
+        .collect();
+
+    match hits.len() {
+        0 => Folded::None,
+        1 => {
+            let start = offsets[hits[0]];
+            let end = offsets[hits[0] + folded_before.len()];
+            // Write the replacement in the style the file already uses, judged by which
+            // break dominates, so a mixed file is not dragged to CRLF by one stray pair.
+            let crlf = content.matches("\r\n").count();
+            let lone_lf = content.matches('\n').count().saturating_sub(crlf);
+            let style = if crlf > lone_lf { "\r\n" } else { "\n" };
+            let replacement = after.replace("\r\n", "\n").replace("\n", style);
+            if &content[start..end] == replacement {
+                return Folded::NoChange;
+            }
+            Folded::Applied(format!(
+                "{}{}{}",
+                &content[..start],
+                replacement,
+                &content[end..]
+            ))
+        }
+        n => Folded::Ambiguous(n),
+    }
+}
+
+/// Strip the CR of every CRLF, and record where each surviving byte came from in the
+/// original, so a match found in the folded text can be spliced back into the original.
+/// The final entry is the length of the original, which is where a match ending at the
+/// very end of the file stops.
+fn fold_newlines(text: &str) -> (String, Vec<usize>) {
+    let bytes = text.as_bytes();
+    let mut folded = String::with_capacity(bytes.len());
+    let mut offsets: Vec<usize> = Vec::with_capacity(bytes.len() + 1);
+    let mut pending_cr: Option<usize> = None;
+    for (index, ch) in text.char_indices() {
+        // drop only the CR of a CRLF pair; a lone CR is content, not a break
+        if ch == '\r' && bytes.get(index + 1) == Some(&b'\n') {
+            pending_cr = Some(index);
+            continue;
+        }
+        folded.push(ch);
+        // The pair travels together: the LF is attributed to the CR that precedes it, so a
+        // match boundary that falls just before an LF in the folded text lands before the
+        // whole CRLF in the original and leaves that break outside the replaced span.
+        let origin = pending_cr.take().unwrap_or(index);
+        for _ in 0..ch.len_utf8() {
+            offsets.push(origin);
+        }
+    }
+    offsets.push(bytes.len());
+    (folded, offsets)
 }
 
 pub(super) fn resolve_path(path: &str, working_dir: Option<&Path>) -> PathBuf {
@@ -440,6 +546,114 @@ mod tests {
     fn test_string_replace_normal_edit_still_succeeds() {
         let result = string_replace("hello world\n", "hello", "goodbye");
         assert_eq!(result, Ok("goodbye world\n".to_string()));
+    }
+
+    #[test]
+    fn a_crlf_file_edits_with_an_lf_anchor_and_keeps_its_style() {
+        let dir = setup();
+        let path = dir.path().join("crlf.rs");
+        fs::write(&path, "fn a() {\r\n    let x = 1;\r\n}\r\n").unwrap();
+        let tools = EditTools::new();
+
+        let result = tools.file_edit(FileEditParams {
+            path: path.to_string_lossy().to_string(),
+            before: "fn a() {\n    let x = 1;\n}".to_string(),
+            after: "fn a() {\n    let x = 2;\n}".to_string(),
+        });
+
+        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
+        // the replacement is written in the file's own CRLF style, nothing else moved
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "fn a() {\r\n    let x = 2;\r\n}\r\n"
+        );
+    }
+
+    #[test]
+    fn an_lf_file_edits_with_a_crlf_anchor_and_stays_lf() {
+        let dir = setup();
+        let path = dir.path().join("lf.txt");
+        fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let tools = EditTools::new();
+
+        let result = tools.file_edit(FileEditParams {
+            path: path.to_string_lossy().to_string(),
+            before: "one\r\ntwo".to_string(),
+            after: "uno\r\ndos".to_string(),
+        });
+
+        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "uno\ndos\nthree\n");
+    }
+
+    #[test]
+    fn a_real_miss_still_reports_no_match() {
+        let dir = setup();
+        let path = dir.path().join("crlf.rs");
+        fs::write(&path, "fn a() {\r\n    let x = 1;\r\n}\r\n").unwrap();
+        let tools = EditTools::new();
+
+        let result = tools.file_edit(FileEditParams {
+            path: path.to_string_lossy().to_string(),
+            before: "fn a() {\n    let z = 9;\n}".to_string(),
+            after: "whatever".to_string(),
+        });
+
+        assert!(result.is_error.unwrap_or(false));
+        assert!(extract_text(&result).contains("No match found"));
+    }
+
+    #[test]
+    fn folding_says_ambiguous_rather_than_no_match_when_it_matches_twice() {
+        let dir = setup();
+        let path = dir.path().join("twice.rs");
+        fs::write(&path, "let a = 1;\r\nlet a = 1;\r\n").unwrap();
+        let tools = EditTools::new();
+
+        let result = tools.file_edit(FileEditParams {
+            path: path.to_string_lossy().to_string(),
+            before: "let a = 1;\n".to_string(),
+            after: "let b = 2;\n".to_string(),
+        });
+
+        assert!(result.is_error.unwrap_or(false));
+        let text = extract_text(&result);
+        assert!(text.contains("2 matches"), "{text}");
+        assert!(!text.contains("No match found"), "{text}");
+    }
+
+    #[test]
+    fn an_anchor_that_only_differs_in_line_endings_is_a_no_change() {
+        let dir = setup();
+        let path = dir.path().join("noop.rs");
+        fs::write(&path, "keep\r\nme\r\n").unwrap();
+        let tools = EditTools::new();
+
+        let result = tools.file_edit(FileEditParams {
+            path: path.to_string_lossy().to_string(),
+            before: "keep\nme\n".to_string(),
+            after: "keep\nme\n".to_string(),
+        });
+
+        assert!(result.is_error.unwrap_or(false));
+        assert!(extract_text(&result).contains("No change made"));
+    }
+
+    #[test]
+    fn a_single_line_anchor_in_a_crlf_file_still_edits() {
+        let dir = setup();
+        let path = dir.path().join("one.rs");
+        fs::write(&path, "let x = 1;\r\nlet y = 2;\r\n").unwrap();
+        let tools = EditTools::new();
+
+        let result = tools.file_edit(FileEditParams {
+            path: path.to_string_lossy().to_string(),
+            before: "let y = 2;".to_string(),
+            after: "let y = 3;".to_string(),
+        });
+
+        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "let x = 1;\r\nlet y = 3;\r\n");
     }
 
     #[test]
