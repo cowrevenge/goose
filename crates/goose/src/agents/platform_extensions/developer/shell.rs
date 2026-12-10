@@ -360,8 +360,10 @@ impl ShellTool {
 
         let is_error = if execution.timed_out {
             let cap = resolve_shell_timeout(params.timeout_secs);
-            rendered.push_str(&format!(
-                "\n\nCommand timed out after {cap} seconds. Pass timeout_secs={cap} or more to                  wait longer, or start it in the background and poll for it - the process was                  killed here, so anything it was writing may be partial."
+            rendered.push_str(&timeout_guidance(
+                &params.command,
+                cap,
+                !interleaved.trim().is_empty(),
             ));
             true
         } else {
@@ -511,6 +513,37 @@ fn max_segment_bytes(capture_limit: usize) -> usize {
         .clamp(1, MAX_SEGMENT_BYTES)
 }
 
+/// What to say when a command was killed for taking too long.
+///
+/// The old wording asked for `timeout_secs=300` on a command that had just died at 300 seconds --
+/// advice no one can follow -- and it apologised for partial output on runs that returned nothing
+/// at all. Long-pipeline boxes kill half their timeouts on commands piped through `Select-Object`,
+/// which holds output until the process exits: killing one early loses ALL of it, and the model
+/// cannot know that unless the message says so.
+fn timeout_guidance(command: &str, cap: u64, saw_output: bool) -> String {
+    let suggest = cap.saturating_mul(2).max(600);
+    let mut guidance = format!(
+        "\n\nCommand timed out after {cap} seconds and the process was killed here, so anything it \
+         was writing may be partial. To wait longer, pass `timeout_secs={suggest}` (this default is \
+         {cap} seconds; change it box-wide with the `GOOSE_DEFAULT_EXTENSION_TIMEOUT` environment \
+         variable), or start the command in the background and poll for it."
+    );
+    if !saw_output {
+        let lower = command.to_lowercase();
+        if lower.contains("select-object") || lower.contains("select-string") {
+            guidance.push_str(
+                " Nothing was captured: this command pipes through a PowerShell cmdlet that holds \
+                 output until the process exits, so killing it early loses all of it. Redirect to a \
+                 file instead (`... *> build\\run.log`) and read that file, which survives the kill.",
+            );
+        } else {
+            guidance.push_str(
+                " No output was captured, so the command produced nothing before it was killed.",
+            );
+        }
+    }
+    guidance
+}
 fn resolve_shell_timeout(timeout_secs: Option<u64>) -> u64 {
     timeout_secs.unwrap_or_else(|| {
         crate::config::Config::global()
@@ -1731,6 +1764,10 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn cmd_rejects_newline_in_command() {
+        // The guard under test is cmd-specific, so the test has to name the shell rather than
+        // inherit one: with GOOSE_SHELL=pwsh exported by the machine this test was failing on a
+        // shell that happily takes newlines.
+        let _env = env_lock::lock_env([("GOOSE_SHELL", Some("cmd"))]);
         for command in ["echo a\necho b", "echo a\r\necho b", "echo a\recho b"] {
             let tool = ShellTool::new().unwrap();
             let result = tool
@@ -1814,6 +1851,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn timeout_guidance_asks_for_more_than_the_cap_that_just_fired() {
+        let text = timeout_guidance("python -u build\\judge_loop.py", 300, true);
+        assert!(text.contains("Command timed out after 300 seconds"));
+        assert!(
+            text.contains("timeout_secs=600"),
+            "advice must ask for more than the value that just failed: {text}"
+        );
+        assert!(text.contains("GOOSE_DEFAULT_EXTENSION_TIMEOUT"));
+        assert!(
+            !text.contains("Nothing was captured") && !text.contains("No output was captured"),
+            "a run that printed something must not be told it printed nothing: {text}"
+        );
+    }
+
+    #[test]
+    fn timeout_guidance_blames_the_buffering_pipe_it_can_name() {
+        let text = timeout_guidance(
+            "python -u tools\\nativeize.py --all 2>&1 | Select-Object -First 3",
+            300,
+            false,
+        );
+        assert!(
+            text.contains("holds output until the process exits"),
+            "the pipe is why there is no output, so name it: {text}"
+        );
+        assert!(text.contains("build\\run.log"), "offer the redirect: {text}");
+    }
+
+    #[test]
+    fn timeout_guidance_says_nothing_was_captured_for_a_plain_silent_run() {
+        let text = timeout_guidance("python -u build\\slow.py", 90, false);
+        assert!(text.contains("No output was captured"), "{text}");
+        assert!(text.contains("timeout_secs=600"), "the floor is 600 s: {text}");
+    }
     #[test]
     fn resolve_shell_timeout_prefers_explicit_value() {
         assert_eq!(resolve_shell_timeout(Some(42)), 42);
