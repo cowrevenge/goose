@@ -21,6 +21,12 @@ struct GooseMessageMeta<'a> {
     inference: Option<GooseInferenceMeta<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     operation_logs: Option<&'a [String]>,
+    /// `Some(false)` on a message the user should never see. The loop's kickoff and its
+    /// periodic nudge are user-role messages written for the agent only: `load_session`
+    /// drops them on replay, and a client needs this to drop them live. Omitted when the
+    /// message is visible, which is every other message in the transcript.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_visible: Option<bool>,
 }
 
 // The provider session id stays on the server: clients only need to know which model answered.
@@ -54,6 +60,7 @@ fn goose_message_meta(
             }),
         operation_logs: (!message.metadata.operation_logs.is_empty())
             .then_some(message.metadata.operation_logs.as_slice()),
+        user_visible: (!message.is_user_visible()).then_some(false),
     };
 
     match serde_json::to_value(message_meta) {
@@ -160,6 +167,35 @@ mod tests {
             .meta
             .and_then(|meta| meta.get("goose").cloned())
             .is_some_and(|goose| goose.get("liveTranscript").is_none()));
+    }
+
+    #[test]
+    fn a_message_hidden_from_the_user_says_so_and_a_visible_one_stays_quiet() {
+        let hidden = Message::new(Role::User, 1_700_000_000, vec![])
+            .with_id("msg_nudge")
+            .with_visibility(false, true);
+        assert_eq!(
+            message_meta(&hidden).get("goose"),
+            Some(&serde_json::json!({
+                "created": 1_700_000_000,
+                "messageId": "msg_nudge",
+                "userVisible": false,
+            })),
+        );
+
+        // Every other message keeps the shape it had before this field existed.
+        let shown = Message::new(Role::User, 1_700_000_000, vec![]).with_id("msg_prompt");
+        assert_eq!(
+            message_meta(&shown).get("goose"),
+            Some(&serde_json::json!({
+                "created": 1_700_000_000,
+                "messageId": "msg_prompt",
+            })),
+        );
+        assert!(message_meta(&shown)
+            .get("goose")
+            .and_then(|goose| goose.get("userVisible"))
+            .is_none());
     }
 
     #[test]

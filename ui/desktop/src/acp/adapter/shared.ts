@@ -35,6 +35,8 @@ export type ToolCallState = Omit<ToolCallUpdate, '_meta'>;
 export interface GooseMessageMeta {
   messageId?: string;
   created?: number;
+  /** false on a user message written for the agent only; absent when it is visible. */
+  userVisible?: boolean;
   outputTokenLimitReached?: boolean;
   fallbackContent?: boolean;
   operationLogs?: string[];
@@ -94,6 +96,7 @@ export function getGooseMessageMeta(update: { _meta?: unknown }): GooseMessageMe
   return {
     created: typeof goose.created === 'number' ? goose.created : undefined,
     messageId: typeof goose.messageId === 'string' ? goose.messageId : undefined,
+    userVisible: goose.userVisible === false ? false : undefined,
     outputTokenLimitReached: outputTokenLimitReached ? true : undefined,
     fallbackContent: goose.fallbackContent === true ? true : undefined,
     operationLogs,

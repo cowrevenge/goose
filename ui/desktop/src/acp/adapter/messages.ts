@@ -28,6 +28,14 @@ export function applyContentChunk(
   }
 
   const gooseMeta = getGooseMessageMeta(update);
+  // The backend marks a user message it wrote for the agent only - the loop's kickoff and
+  // its periodic nudge, which repeat the goal text the user just typed - with
+  // userVisible=false, and load_session drops those on replay. Drop them here as well, or
+  // the live transcript posts the same prompt twice under the user's own message.
+  if (role === 'user' && gooseMeta.userVisible === false) {
+    return [];
+  }
+
   const messageId = update.messageId ?? gooseMeta.messageId;
   const existing = findMessageForChunk(state, role, messageId, gooseMeta.created);
 

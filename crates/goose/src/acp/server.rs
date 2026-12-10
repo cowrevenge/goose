@@ -805,6 +805,24 @@ fn update_output_token_limit_reached(output_token_limit_reached: &mut bool, mess
     }
 }
 
+/// Whether a piece of a user message that is hidden from the user still goes to the client.
+///
+/// The agent writes user-role messages to itself - the loop's kickoff and the nudge it
+/// posts every turn while a grind goal is open - and marks them user_visible=false, which
+/// is how `load_session` keeps them out of the transcript on replay. Streaming their text
+/// live is what made the same prompt appear twice under the one the user typed. Tool
+/// traffic is different: the client tracks the calls themselves, so those still go out.
+fn hidden_user_content_stays_on_the_server(
+    hidden_from_user: bool,
+    content_item: &MessageContent,
+) -> bool {
+    hidden_from_user
+        && !matches!(
+            content_item,
+            MessageContent::ToolRequest(_) | MessageContent::ToolResponse(_)
+        )
+}
+
 pub(super) struct UsageUpdates {
     pub(super) custom: GooseSessionNotification,
     pub(super) standard: UsageUpdate,
@@ -2125,7 +2143,16 @@ impl AcpConnection {
 
                     populate_output_token_limit_content(&mut message);
                     last_message_was_error = message.error_kind().is_some();
+                    // A user message hidden from the user is for the agent only: the loop's
+                    // kickoff and its periodic nudge carry the goal text the user just typed.
+                    // load_session drops them on replay, so the live stream must too, or the
+                    // transcript posts the same prompt twice under the user's own.
+                    let hidden_from_user = message.role == Role::User && !message.is_user_visible();
                     for content_item in &message.content {
+                        if hidden_user_content_stays_on_the_server(hidden_from_user, content_item) {
+                            continue;
+                        }
+
                         if let MessageContent::ToolRequest(tool_request) = content_item {
                             tool_requests.insert(tool_request.id.clone(), tool_request.clone());
                         }
@@ -3613,6 +3640,28 @@ print(\"hello, world\")
             prompt_stop_reason(was_cancelled, output_token_limit_reached),
             expected
         );
+    }
+
+    #[test]
+    fn a_user_message_hidden_from_the_user_streams_no_text_but_still_streams_tool_traffic() {
+        let goal_text = MessageContent::text("Keep working. The grind goal is not yet complete.");
+        let tool_call = MessageContent::tool_request(
+            "call_hidden",
+            Ok(rmcp::model::CallToolRequestParams::new("developer__shell")),
+        );
+        let tool_result = MessageContent::tool_response(
+            "call_hidden",
+            Ok(rmcp::model::CallToolResult::success(vec![])),
+        );
+
+        // Hidden from the user: the goal text stays back, the tool exchange goes out.
+        assert!(hidden_user_content_stays_on_the_server(true, &goal_text));
+        assert!(!hidden_user_content_stays_on_the_server(true, &tool_call));
+        assert!(!hidden_user_content_stays_on_the_server(true, &tool_result));
+
+        // A message the user can see is forwarded whole, tool items and text alike.
+        assert!(!hidden_user_content_stays_on_the_server(false, &goal_text));
+        assert!(!hidden_user_content_stays_on_the_server(false, &tool_call));
     }
 
     #[test]
