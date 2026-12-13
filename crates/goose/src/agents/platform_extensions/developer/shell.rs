@@ -526,7 +526,8 @@ fn timeout_guidance(command: &str, cap: u64, saw_output: bool) -> String {
         "\n\nCommand timed out after {cap} seconds and the process was killed here, so anything it \
          was writing may be partial. To wait longer, pass `timeout_secs={suggest}` (this default is \
          {cap} seconds; change it box-wide with the `GOOSE_DEFAULT_EXTENSION_TIMEOUT` environment \
-         variable), or start the command in the background and poll for it."
+         variable), or run it in the background - but without opening a window: `Start-Process \
+         -NoNewWindow` (or `-WindowStyle Hidden`), `Start-Job`, or redirect to a file and poll that."
     );
     if !saw_output {
         let lower = command.to_lowercase();
@@ -1860,6 +1861,11 @@ mod tests {
             "advice must ask for more than the value that just failed: {text}"
         );
         assert!(text.contains("GOOSE_DEFAULT_EXTENSION_TIMEOUT"));
+        assert!(
+            text.contains("-NoNewWindow") && text.contains("-WindowStyle Hidden"),
+            "the background suggestion must not send the model into Start-Process's default, which \
+             opens a window: {text}"
+        );
         assert!(
             !text.contains("Nothing was captured") && !text.contains("No output was captured"),
             "a run that printed something must not be told it printed nothing: {text}"

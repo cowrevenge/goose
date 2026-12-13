@@ -106,6 +106,12 @@ fn windows_developer_instructions(shell: &str) -> String {
 /// `2>NUL`) even when GOOSE_SHELL points at PowerShell, so each supported shell gets
 /// an explicit note on how to chain commands and which cmd-isms to avoid. Any other
 /// shell (bash, sh, ...) keeps the bare description.
+/// Appended to the PowerShell tool descriptions. One place to edit, and a test asserts it survives.
+const NO_WINDOWS_NOTE: &str = " Never open a window on the user's desktop: `Start-Process` without \
+     `-NoNewWindow` allocates a console and Windows paints one, so pass `-NoNewWindow` (or \
+     `-WindowStyle Hidden`), use `Start-Job`, or redirect to a file (`... *> build\\run.log`) and \
+     read that instead.";
+
 pub(crate) fn shell_tool_description(shell: &str) -> String {
     let syntax_note = match shell {
         "cmd" => {
@@ -133,6 +139,15 @@ pub(crate) fn shell_tool_description(shell: &str) -> String {
              quotes before the inner one runs."
         }
         _ => "",
+    };
+    // Both PowerShell branches carry this. It has to be in the text the model reads: goose's own
+    // spawn passes CREATE_NO_WINDOW, but that flag cannot reach a grandchild that allocates its own
+    // console - which is exactly what `Start-Process` does. Measured on the real box: without
+    // -NoNewWindow a window appears; with it, or -WindowStyle Hidden, Start-Job, or a redirect,
+    // none does.
+    let syntax_note = match shell {
+        "pwsh" | "powershell" => format!("{syntax_note}{NO_WINDOWS_NOTE}"),
+        _ => syntax_note.to_string(),
     };
     format!(
         "Execute a shell command in the current dir. Commands run under `{shell}` \
@@ -534,6 +549,24 @@ mod tests {
     const SHELL_DESC_TAIL: &str = "Returns an object with stdout and stderr as separate fields. \
         The output of each stream is limited to up to 2000 lines, and longer outputs will be \
         saved to a temporary file.";
+
+    #[test]
+    fn shell_description_powershell_bans_window_opening_idioms() {
+        // The user has asked repeatedly for no stray windows on the desktop. Measured here:
+        // `Start-Process` with no -NoNewWindow allocates a console and a window appears, while
+        // -NoNewWindow / -WindowStyle Hidden / Start-Job / a redirect do not. Goose's own spawn is
+        // CREATE_NO_WINDOW, which cannot reach a grandchild that asks for its own console - so the
+        // rule has to be in the text the model reads.
+        let description = shell_tool_description("pwsh");
+        assert!(
+            description.contains("Start-Process"),
+            "names the idiom that allocates a console: {description}"
+        );
+        assert!(
+            description.contains("-NoNewWindow") && description.contains("-WindowStyle Hidden"),
+            "offers the safe forms: {description}"
+        );
+    }
 
     #[test]
     fn shell_description_pwsh_uses_powershell_syntax() {
