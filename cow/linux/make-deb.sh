@@ -54,19 +54,23 @@ say 'checking the package is actually complete'
 #  1. the .deb without the Rust backend (forge only bundles src/bin, so a missing copy-binary step
 #     produces an app with no resources/bin/goose and no error), and
 #  2. the Depends line losing the grab tools, which is how screen capture would go uninstalled.
-if ! dpkg-deb -c "$DEB" | grep -q 'opt/Goose/resources/bin/goose'; then
+# Capture the listing first: `dpkg-deb -c | grep -q` under pipefail dies with SIGPIPE (141) the
+# moment grep stops reading, which reads as "no backend" on a package that has one.
+LIST="$(dpkg-deb -c "$DEB")"
+if ! printf '%s\n' "$LIST" | grep -q 'opt/Goose/resources/bin/goose'; then
   say 'FAIL: the deb has no backend at opt/Goose/resources/bin/goose'
-  say '      fix: run cow-goose.sh desktop (it copies the binary to ui/desktop/src/bin first)'
-  dpkg-deb -c "$DEB" | grep 'resources/bin' | head -8
+  say '      fix: run cow-goose.sh desktop (it stages ui/desktop/src/bin/goose before packaging)'
+  printf '%s\n' "$LIST" | grep 'resources/bin' | head -8
   exit 6
 fi
+DEPS="$(dpkg-deb -f "$DEB" Depends)"
 for t in maim scrot grim; do
-  if ! dpkg-deb -f "$DEB" Depends | grep -qw "$t"; then
+  if ! printf '%s\n' "$DEPS" | grep -qw "$t"; then
     say "FAIL: Depends is missing $t - screen capture would not be installed"
     exit 7
   fi
 done
-say '  backend present, grab tools in Depends'
+say "  backend present, grab tools in Depends ($(printf '%s\n' "$LIST" | grep -c '^') files listed)"
 
 say 'artifacts:'
 ls -lh "$OUT"
