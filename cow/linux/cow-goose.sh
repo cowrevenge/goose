@@ -123,7 +123,9 @@ do_desktop() {
     # Fall back to packaging + our own dpkg-deb builder so a Linux user still gets an installable .deb.
     say 'make failed (usually: no rpmbuild) - falling back to package + cow/linux/make-deb.sh'
     ( cd "$REPO/ui/desktop" && pnpm run package ) || die 'desktop package failed'
-    bash "$REPO/cow/linux/make-deb.sh" || die 'make-deb.sh failed'
+    # MAKE_DEB lets a caller point at a known-good copy: sync_repo's `git reset --hard` can rewrite the
+    # repo's own scripts mid-run, and a stale make-deb.sh silently labels the deb with an old version.
+    bash "${MAKE_DEB:-$REPO/cow/linux/make-deb.sh}" || die 'make-deb.sh failed'
     mkdir -p "$OUT_DIR"
     say "artifacts in $OUT_DIR:"; ls -1 "$OUT_DIR" 2>/dev/null || true
     return 0
