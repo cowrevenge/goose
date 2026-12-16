@@ -68,6 +68,44 @@ sync_repo() {
   ( cd "$REPO" && say "HEAD $(git log -1 --oneline)" )
 }
 
+do_desktop() {
+  use_toolchain; sync_repo
+  # The Windows box's npm/pnpm shim sits on PATH inside WSL (/mnt/c/Users/.../npm/pnpm) and cannot
+  # execute there. Drop every /mnt path so node/npm/pnpm resolve to the conda ones.
+  export PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/' | paste -sd:)
+  command -v node >/dev/null || die 'no linux node'
+  if ! command -v pnpm >/dev/null 2>&1; then
+    say 'installing pnpm into the conda env (this repo is a pnpm workspace - npm ci has no lockfile)'
+    npm i -g pnpm@10 >/dev/null || die 'pnpm install failed'
+  fi
+  say "pnpm $(pnpm -v)  node $(node -v)"
+
+  BIN="${BIN:-}"
+  for c in "$CARGO_TARGET_DIR/$TARGET/release/goose" "$REPO/target/release/goose"; do
+    [ -x "$c" ] && BIN="$c" && break
+  done
+  [ -n "${BIN:-}" ] || die "backend not built yet - run: $0 build"
+  mkdir -p "$REPO/ui/desktop/artifacts"
+  cp -f "$BIN" "$REPO/ui/desktop/artifacts/internal-goose-$TARGET"
+  say "staged backend for the app: ui/desktop/artifacts/internal-goose-$TARGET ($(du -h "$BIN" | cut -f1))"
+
+  say '=== desktop: pnpm install + electron forge make (deb + rpm + zip)'
+  ( cd "$REPO/ui" && pnpm install ) || die 'pnpm install failed'
+  if ! ( cd "$REPO/ui/desktop" && pnpm run make ); then
+    # forge's maker-rpm hard-fails the whole make when `rpmbuild` is missing (it is, on a no-sudo WSL).
+    # Fall back to packaging + our own dpkg-deb builder so a Linux user still gets an installable .deb.
+    say 'make failed (usually: no rpmbuild) - falling back to package + cow/linux/make-deb.sh'
+    ( cd "$REPO/ui/desktop" && pnpm run package ) || die 'desktop package failed'
+    bash "$REPO/cow/linux/make-deb.sh" || die 'make-deb.sh failed'
+    mkdir -p "$OUT_DIR"
+    say "artifacts in $OUT_DIR:"; ls -1 "$OUT_DIR" 2>/dev/null || true
+    return 0
+  fi
+  mkdir -p "$OUT_DIR"
+  find "$REPO/ui/desktop/out" -maxdepth 4 \( -name '*.deb' -o -name '*.rpm' -o -name '*.zip' \) -print -exec cp -f {} "$OUT_DIR"/ \; 2>/dev/null || true
+  say "artifacts in $OUT_DIR:"; ls -1 "$OUT_DIR" 2>/dev/null || say '  (none - check the forge output above)'
+}
+
 do_build() {
   use_toolchain; sync_repo
   # Linux builds skip `local-inference`: on this side the model always comes from a separate server
@@ -76,17 +114,19 @@ do_build() {
   local feats="${GOOSE_FEATURES:-rustls-tls,code-mode,tree-sitter,live-voice,scheduler,platform-apps,chat-recall,acp-http,system-keyring,bundled-mcp}"
   say '=== backend: cargo build --release -p goose-cli'
   say "    features: $feats"
-  ( cd "$REPO" && cargo build --release -p goose-cli --target "$TARGET" --no-default-features --features "$feats" ) || die 'cargo build failed'
-  BIN="$CARGO_TARGET_DIR/$TARGET/release/goose"
+  # Upstream's own recipe is `just release-binary` (justfile) and the distro deps are in
+  # BUILDING_LINUX.md - prefer them when present so we stay on the road upstream maintains.
+  if command -v just >/dev/null 2>&1 && ! [[ "${GOOSE_NO_JUST:-}" == '1' ]]; then
+    ( cd "$REPO" && just release-binary ) || die 'just release-binary failed'
+    BIN="$REPO/target/release/goose"
+  else
+    ( cd "$REPO" && cargo build --release -p goose-cli --target "$TARGET" --no-default-features --features "$feats" ) || die 'cargo build failed'
+    BIN="$CARGO_TARGET_DIR/$TARGET/release/goose"
+  fi
   [ -x "$BIN" ] || die "no binary at $BIN"
   say "backend built: $(du -h "$BIN" | cut -f1)"
 
-  say '=== desktop: electron forge (deb + rpm + zip)'
-  ( cd "$REPO/ui/desktop" && npm ci && npm run package ) || die 'desktop package failed'
-  mkdir -p "$OUT_DIR"
-  find "$REPO/ui/desktop/out" -maxdepth 3 \( -name '*.deb' -o -name '*.rpm' -o -name '*.zip' \) -print \
-    -exec cp -f {} "$OUT_DIR"/ \; 2>/dev/null || true
-  say "artifacts in $OUT_DIR:"; ls -1 "$OUT_DIR" 2>/dev/null || say '  (none - check the forge output above)'
+  do_desktop
 }
 
 do_test() {
@@ -116,6 +156,7 @@ do_install() {
 
 case "${1:-build}" in
   build) do_build ;;
+  desktop) do_desktop ;;
   test) do_test ;;
   install) do_install ;;
   artifacts) ls -l "$OUT_DIR" 2>/dev/null || say "nothing in $OUT_DIR yet" ;;

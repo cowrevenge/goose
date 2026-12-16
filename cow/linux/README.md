@@ -4,6 +4,17 @@ Goal: a colleague on Linux installs **this build** (our patched desktop app, not
 Settings points it at whatever model server they have. Two systems, as it already works on this box:
 the app (CPU) talks OpenAI-compatible HTTP to the model server (GPU).
 
+## Start here - upstream already solved the OS part
+
+Two files in this repo are the source of truth, and our scripts follow them rather than reinventing:
+[`BUILDING_LINUX.md`](../BUILDING_LINUX.md) (distro prerequisites: apt / pacman / dnf / zypper, plus the
+Termux/musl note) and the [`justfile`](../justfile) (`just release-binary`, `just run-ui`, the per-platform
+`copy-binary-*` recipes). If those change, `cow/linux/cow-goose.sh` should follow, not compete.
+
+**Artifacts: <https://github.com/cowrevenge/goose/releases/tag/linux-build>**
+(`goose-cow_1.62.0_amd64.deb` 94 MB, `goose-cow-1.62.0-linux-x64.tar.gz` 125 MB - built from this branch
+in WSL2 Ubuntu 24.04).
+
 ## 1. Install the app on Linux
 
 Our fork already carries the Linux packaging - it is not something to invent:
