@@ -48,6 +48,26 @@ dpkg-deb --root-owner-group -Zxz -b "$STAGE" "$OUT/${PKG}_${VERSION}_amd64.deb" 
 say 'building the portable tarball'
 tar -C "$(dirname "$APPDIR")" -czf "$OUT/${PKG}-${VERSION}-linux-x64.tar.gz" "$(basename "$APPDIR")" || exit 5
 
+DEB="$OUT/${PKG}_${VERSION}_amd64.deb"
+say 'checking the package is actually complete'
+# Two silent-way-to-ship-a-brick cases we have now measured, so they are assertions:
+#  1. the .deb without the Rust backend (forge only bundles src/bin, so a missing copy-binary step
+#     produces an app with no resources/bin/goose and no error), and
+#  2. the Depends line losing the grab tools, which is how screen capture would go uninstalled.
+if ! dpkg-deb -c "$DEB" | grep -q 'opt/Goose/resources/bin/goose'; then
+  say 'FAIL: the deb has no backend at opt/Goose/resources/bin/goose'
+  say '      fix: run cow-goose.sh desktop (it copies the binary to ui/desktop/src/bin first)'
+  dpkg-deb -c "$DEB" | grep 'resources/bin' | head -8
+  exit 6
+fi
+for t in maim scrot grim; do
+  if ! dpkg-deb -f "$DEB" Depends | grep -qw "$t"; then
+    say "FAIL: Depends is missing $t - screen capture would not be installed"
+    exit 7
+  fi
+done
+say '  backend present, grab tools in Depends'
+
 say 'artifacts:'
 ls -lh "$OUT"
 say 'install with:  sudo dpkg -i '"$OUT/${PKG}_${VERSION}_amd64.deb"'  (or copy the tarball and run /opt/Goose/Goose)'

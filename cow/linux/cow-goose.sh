@@ -89,6 +89,15 @@ do_desktop() {
   cp -f "$BIN" "$REPO/ui/desktop/artifacts/internal-goose-$TARGET"
   say "staged backend for the app: ui/desktop/artifacts/internal-goose-$TARGET ($(du -h "$BIN" | cut -f1))"
 
+  # ...and the place the packaged app actually looks. forge.config.ts bundles extraResource
+  # ['src/bin', ...], and the justfile's `copy-binary` recipe is what upstream uses to put the CLI at
+  # ui/desktop/src/bin/goose - so without this copy the .deb ships an app with NO backend inside
+  # (measured: resources/bin held only the jbang/node/npx/uvx launchers) and a Linux user would have to
+  # install goose separately, which is exactly the "same thing I have on Windows" promise we break.
+  mkdir -p "$REPO/ui/desktop/src/bin"
+  cp -f "$BIN" "$REPO/ui/desktop/src/bin/goose"
+  say "copied backend to ui/desktop/src/bin/goose (forge bundles src/bin -> resources/bin)"
+
   say '=== desktop: pnpm install + electron forge make (deb + rpm + zip)'
   ( cd "$REPO/ui" && pnpm install ) || die 'pnpm install failed'
   if ! ( cd "$REPO/ui/desktop" && pnpm run make ); then
