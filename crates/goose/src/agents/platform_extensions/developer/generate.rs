@@ -648,6 +648,80 @@ mod tests {
         assert_eq!(list.models.len(), 2);
     }
 
+    // The tray's contract, pinned. Shapes taken from StrataTray.cs ServeImage/SwitchImageTo and from
+    // the payload this box's tray answered with.
+    const TRAY_IMAGE_MODELS: [&str; 3] = [
+        "qwen-image-2.1-turbo-F16",
+        "qwen-image-2.1-turbo-Q8_0",
+        "qwen-image-2.1-turbo-Q8_0 + abliterated-v2.0",
+    ];
+
+    #[tokio::test]
+    async fn the_tray_reports_nothing_in_use_as_a_null_model() {
+        // StrataTray.cs 1406: `current == null` becomes "model":null - image is off.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/image"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": Value::Null,
+                "models": TRAY_IMAGE_MODELS,
+            })))
+            .mount(&server)
+            .await;
+        let list = list_image_models(&format!("{}/image", server.uri()))
+            .await
+            .unwrap();
+        assert_eq!(list.current, None, "a null model is off, not a missing answer");
+        assert_eq!(list.models, TRAY_IMAGE_MODELS.to_vec());
+        assert!(
+            !list.models.iter().any(|m| m.eq_ignore_ascii_case("off")),
+            "the tray keeps its Off entry to itself, which is why the picker renders one"
+        );
+    }
+
+    #[tokio::test]
+    async fn switching_image_off_posts_the_json_the_tray_demands() {
+        // RefuseNonLocal (StrataTray.cs 1444) answers 403 unless a POST is application/json, and
+        // SwitchImageTo reads the name from "model" (:1411) and treats "off" as its own case (:1509).
+        // Matching all three here means a client change that drops the JSON body or the content type
+        // fails this test instead of failing silently against the real tray.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/image"))
+            .and(header("content-type", "application/json"))
+            .and(body_partial_json(json!({ "model": "off" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "off", "switched": true
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        switch_image_model(&format!("{}/image", server.uri()), "off", true)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_tray_that_refuses_the_request_is_not_a_silent_ok() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/image"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "error": "web pages may not use the tray's control port"
+            })))
+            .mount(&server)
+            .await;
+        let error = switch_image_model(&format!("{}/image", server.uri()), "off", true)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.contains("403"), "{error}");
+        assert!(
+            error.contains("control port"),
+            "the tray's reason must reach the user: {error}"
+        );
+    }
+
     #[tokio::test]
     async fn an_empty_prompt_never_reaches_the_server() {
         let mut p = params(None);
