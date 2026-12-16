@@ -5,7 +5,20 @@
 set -uo pipefail
 export PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/' | paste -sd:)
 APPDIR="${APPDIR:-$HOME/cowgoose/ui/desktop/out/Goose-linux-x64}"
-VERSION="${VERSION:-1.62.0}"
+# Never let the package name carry a stale version: read it from the checkout that produced APPDIR
+# (APPDIR is <repo>/ui/desktop/out/Goose-linux-x64), then fall back to the app's own package.json.
+# Hardcoding 1.62.0 here meant a 1.63.0 build would have shipped a deb labelled goose-cow_1.62.0.
+_repo="$(cd "$(dirname "$APPDIR")/../../.." 2>/dev/null && pwd || true)"
+if [ -z "${VERSION:-}" ]; then
+  if [ -n "$_repo" ] && [ -f "$_repo/Cargo.toml" ]; then
+    VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$_repo/Cargo.toml" | head -1)"
+  fi
+  if [ -z "${VERSION:-}" ] && [ -f "$APPDIR/resources/app/package.json" ]; then
+    VERSION="$(grep -m1 '"version"' "$APPDIR/resources/app/package.json" | tr -d ' ",' | cut -d: -f2)"
+  fi
+  VERSION="${VERSION:-1.62.0}"
+fi
+say "packaging version $VERSION${_repo:+ (from $_repo)}"
 PKG="${PKG:-goose-cow}"
 OUT="${OUT:-$HOME/cowgoose-artifacts}"
 STAGE=/tmp/${PKG}_${VERSION}_amd64

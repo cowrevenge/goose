@@ -12,6 +12,10 @@
 set -uo pipefail
 REPO="${GOOSE_REPO:-$HOME/cowgoose}"
 TARGET=x86_64-unknown-linux-gnu
+# Which branch of our fork this builds. It used to be baked to cow/upgrade-1.62.0 in three places, so
+# upgrading the fork silently kept building the old branch (and `git reset --hard` in sync_repo would
+# undo whatever you had checked out). Override: GOOSE_BRANCH=cow/upgrade-1.63.0 ./cow-goose.sh build
+BRANCH="${GOOSE_BRANCH:-cow/upgrade-1.62.0}"
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/cowgoose-target}"
 FEATURES='rustls-tls,code-mode,tree-sitter,live-voice,scheduler,platform-apps,chat-recall,acp-http'
 OUT_DIR="${ARTIFACT_DIR:-$HOME/cowgoose-artifacts}"
@@ -64,10 +68,10 @@ sync_repo() {
   # which is how a committed `cp` into ui/desktop/src/bin silently never ran. Sync once per process.
   [ "${COW_SYNCED:-}" = '1' ] && return 0
   if [ ! -d "$REPO/.git" ]; then
-    say "cloning cow/upgrade-1.62.0 into $REPO"
-    git clone --depth 50 -b cow/upgrade-1.62.0 https://github.com/cowrevenge/goose "$REPO" || die 'clone failed'
+    say "cloning $BRANCH into $REPO"
+    git clone --depth 50 -b "$BRANCH" https://github.com/cowrevenge/goose "$REPO" || die 'clone failed'
   else
-    ( cd "$REPO" && git fetch origin cow/upgrade-1.62.0 && git reset --hard origin/cow/upgrade-1.62.0 ) || die 'update failed'
+    ( cd "$REPO" && git fetch origin "$BRANCH" && git reset --hard "origin/$BRANCH" ) || die 'update failed'
   fi
   ( cd "$REPO" && say "HEAD $(git log -1 --oneline)" )
   export COW_SYNCED=1
