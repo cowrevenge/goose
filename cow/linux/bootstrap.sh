@@ -10,6 +10,9 @@
 #
 # Where it writes follows goose itself: crates/goose/src/config/paths.rs - GOOSE_PATH_ROOT wins
 # (then $ROOT/config), then GOOSE_CONFIG_DIR, then the XDG config dir.
+#
+# It also sets up the two things a Linux box is missing for our skills/tools: uv (for the web-search
+# skill's `uvx ddgs`) and screen grabbers via grab_get.py - skip either with --no-uv / --no-grab.
 set -euo pipefail
 
 DRY=1
@@ -29,6 +32,8 @@ while [[ $# -gt 0 ]]; do
     --key) KEY="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;
     --apply) DRY=0; shift ;;
+    --no-uv) NO_UV=1; shift ;;
+    --no-grab) NO_GRAB=1; shift ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -111,7 +116,60 @@ if [[ ! -f "$CFG/permission.yaml" ]]; then
     read: allow'
 fi
 
-# 4. skills we ship in the repo (page-reader style helpers), if any are present.
+# 4. uv: upstream's own web-search skill (crates/goose/src/skills/builtins/web_search.md) runs
+#    `uvx ddgs`, and nothing else in this stack installs uv. User-local install, no root.
+if command -v uv >/dev/null 2>&1; then
+  say "  uv present: $(command -v uv) ($(uv --version 2>/dev/null | head -1))"
+elif [[ $DRY -eq 1 ]]; then
+  say '  would install uv (user-local, no root) for the web-search skill'
+elif [[ "${NO_UV:-0}" == '1' ]]; then
+  say '  uv skipped (--no-uv); the web-search skill will need it later'
+else
+  say '  installing uv (user-local, no root)'
+  if curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1; then
+    export PATH="$HOME/.local/bin:$PATH"
+    if command -v uv >/dev/null 2>&1; then
+      say "    uv installed: $(uv --version 2>/dev/null | head -1)"
+      grep -qs 'HOME/.local/bin' "$HOME/.profile" || printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$HOME/.profile"
+    else
+      say '    installer ran but uv is not on PATH - add $HOME/.local/bin to PATH'
+    fi
+  else
+    say '    uv install failed (no network?) - later: curl -LsSf https://astral.sh/uv/install.sh | sh'
+  fi
+fi
+
+# 4b. screen capture. ComputerController on Linux is "save a screen capture, then read the file", but
+#     a cloud WSL image ships no grabber and conda-forge has none either. grab_get.py gets the real
+#     tools with no sudo (apt-get download + dpkg-deb -x into ~/.local); screen_shot.py is the tool
+#     the extension instructions name, and --selftest proves the path with known colours.
+have_grab=0
+for t in maim scrot grim import; do
+  if command -v "$t" >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/$t" ]]; then have_grab=1; fi
+done
+if [[ $have_grab -eq 1 ]]; then
+  say '  screen capture tools present (maim/scrot/grim/import on PATH or in ~/.local/bin)'
+elif [[ $DRY -eq 1 ]]; then
+  say '  would install screen grabbers (maim/scrot/grim/xdotool) via cow/linux/grab_get.py - no sudo'
+elif [[ "${NO_GRAB:-0}" == '1' ]]; then
+  say '  grabbers skipped (--no-grab); screen capture will fall back to python-xlib'
+else
+  say '  installing screen grabbers (no sudo: apt-get download + dpkg-deb -x into ~/.local)'
+  if python3 "$REPO_DIR/linux/grab_get.py" >/dev/null 2>&1; then
+    say "    done - check with: python3 $REPO_DIR/linux/screen_shot.py --selftest"
+  else
+    say "    grab_get.py failed (no network?) - later: python3 $REPO_DIR/linux/grab_get.py"
+  fi
+fi
+
+# python-xlib + Pillow are the no-tool fallback inside screen_shot.py (both are pip installs).
+if [[ $DRY -eq 0 ]] && ! python3 -c 'import Xlib, PIL' >/dev/null 2>&1; then
+  say '  installing python3-xlib + Pillow (the fallback grabber)'
+  python3 -m pip install --user --quiet python3-xlib pillow >/dev/null 2>&1 \
+    || say '    pip install failed - run: python3 -m pip install --user python3-xlib pillow'
+fi
+
+# 5. skills we ship in the repo (page-reader style helpers), if any are present.
 if [[ -d "$REPO_DIR/linux/assets/skills" ]]; then
   mkdir -p "$HOME/.agents/skills"
   for s in "$REPO_DIR"/linux/assets/skills/*/; do

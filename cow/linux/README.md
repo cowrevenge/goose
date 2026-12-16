@@ -80,11 +80,44 @@ Different on Linux, say it up front:
   console-window fixes are Windows branches (`cfg!(windows)` / `cfg(unix)` both exist in
   `developer/shell.rs`), so that instruction text is simply unused there;
 - **ComputerController / image generation** are Windows-shaped on this box (pycuda + sd-cli on the
-  5090); on Linux those extensions need their own setup or stay disabled;
+  5090); on Linux the document tools (pdf/docx/xlsx) are verified through the agent
+  (`cow/linux/verify_extensions.sh`) and **screen capture is `cow/linux/screen_shot.py`** - see below.
 - **extensions run on the app host**, not the GPU host: the app ships `uvx` / `npx` / `node` / `jbang`
-  launchers, so the Linux box needs `uv`, `node`, `java` and network to bootstrap MCP extensions;
+  launchers, so the Linux box needs `uv`, `node`, `java` and network to bootstrap MCP extensions
+  (`bootstrap.sh` installs `uv` user-local if missing, which is what the `web-search` skill's
+  `uvx ddgs` needs);
 - our skills live in `~/.agents/skills` (this box has `page-reader`); drop yours under
-  `cow/linux/assets/skills/` and `bootstrap.sh` copies them in.
+  `cow/linux/assets/skills/` and `bootstrap.sh` copies them in - `web-search` ships there now.
+
+### Screen capture on Linux (the part that is genuinely different)
+
+A cloud WSL image has no `scrot`/`maim`/`grim`, conda-forge has none either, and there is no sudo. So:
+
+```bash
+python3 cow/linux/grab_get.py                       # real tools, no sudo: apt-get download + dpkg-deb -x
+python3 cow/linux/screen_shot.py /tmp/shot.png      # whole screen
+python3 cow/linux/screen_shot.py --list             # what is on screen (window ids)
+python3 cow/linux/screen_shot.py /tmp/w.png --window 0x1e
+python3 cow/linux/screen_shot.py --selftest         # known-answer control, paints OFF screen
+python3 cow/linux/grab_control.py --xvfb            # headless proof of the whole-screen path
+```
+
+`grab_get.py` resolves the dependency tree itself (it reads each `.deb`'s `Depends` and walks it, and
+falls back to the archive's own `Packages.gz` because a cloud image's apt lists are stale enough to
+404). What the measurements on this box said, and what the tool does about it:
+
+| measured | so |
+|---|---|
+| `maim -i 6291456 out.png` returns the exact pixels; `maim -i 0x600000` fails with `BadWindow` | pass **decimal** ids (the tool converts for you) |
+| `maim out.png` (root) under XWayland exits 0 with a **3640x2003 all-black** frame | a blank frame is detected and rejected instead of saved |
+| `root.get_image` raises `BadMatch` (a compositor owns the pixels) | per-window **XComposite `NameWindowPixmap`** grabs, then a window canvas |
+| `grim` needs `wlr-screencopy-unstable-v1`, which WSLg's weston does not advertise | grim is tried but is not the Linux answer here |
+| `scrot` needs `libImlib2.so.1`, absent from the image | `grab_get.py` ships it with its data dirs (`IMLIB2_PATH`) |
+| the extracted `Xvfb` execs `/usr/bin/xkbcomp`, which we cannot create without root | run it under `proot -0 -b` (also from `grab_get.py`) |
+
+Nothing in the control puts a window on the user's desktop: the test windows are `override_redirect`
+at `x=-12000`, which WSLg has nowhere to show - that matters, because the first version mapped them
+and painted them on the screen.
 
 ## 4. Multi-user, one sentence
 

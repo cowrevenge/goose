@@ -1,1 +1,6 @@
 crates/goose/src/agents/snapshots/*.snap linguist-language=Text
+
+cow/linux/*.sh text eol=lf
+cow/linux/*.py text eol=lf
+cow/launcher/*.sh text eol=lf
+cow/linux/assets/skills/** text eol=lf
