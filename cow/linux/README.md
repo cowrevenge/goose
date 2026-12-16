@@ -12,8 +12,10 @@ Termux/musl note) and the [`justfile`](../justfile) (`just release-binary`, `jus
 `copy-binary-*` recipes). If those change, `cow/linux/cow-goose.sh` should follow, not compete.
 
 **Artifacts: <https://github.com/cowrevenge/goose/releases/tag/linux-build>**
-(`goose-cow_1.62.0_amd64.deb` 94 MB, `goose-cow-1.62.0-linux-x64.tar.gz` 125 MB - built from this branch
-in WSL2 Ubuntu 24.04).
+(`goose-cow_1.62.0_amd64.deb` 125 MB, `goose-cow-1.62.0-linux-x64.tar.gz` 174 MB - built from this branch
+in WSL2 Ubuntu 24.04, and the deb now carries the 162 MB backend at `opt/Goose/resources/bin/goose`:
+`make-deb.sh` fails the build if it is missing, and if `Depends` loses `maim/scrot/grim`. Verified on
+the published file - `grep -a -c screen_shot.py` on the bundled `goose` returns 3.)
 
 ## 1. Install the app on Linux
 
