@@ -23,7 +23,18 @@ const i18n = defineMessages({
     defaultMessage: 'StrataTray did not answer with image models',
   },
   noModels: { id: 'imageModelPicker.noModels', defaultMessage: 'No image models found' },
+  off: { id: 'imageModelPicker.off', defaultMessage: 'Off' },
 });
+
+/// The tray's own "Image: Off" entry. `GET /image` does not list it (its `models` array is the gguf
+/// files), so without this the picker could turn the image model ON but never back off - the tray menu
+/// was the only way. `POST /image {"model":"off"}` is what the tray does for its own Off item.
+const IMAGE_OFF = 'off';
+
+/** Is this the "image is off" state, however the switcher spells it? */
+export function isImageOff(current: string | null | undefined): boolean {
+  return !current || current.trim().toLowerCase() === IMAGE_OFF;
+}
 
 /** "qwen-image-2.1-turbo-F16" -> "turbo-F16": the part that differs between the models. */
 export function shortImageModelName(name: string): string {
@@ -78,7 +89,8 @@ export function ImageModelPicker({ isLoading }: ImageModelPickerProps) {
   }, [isLoading, refresh]);
 
   const pick = async (model: string) => {
-    if (model === current || switching) return;
+    if (switching) return;
+    if (model === current || (isImageOff(model) && isImageOff(current))) return;
     setSwitching(model);
     setError(null);
     try {
@@ -94,9 +106,9 @@ export function ImageModelPicker({ isLoading }: ImageModelPickerProps) {
 
   const label = switching
     ? intl.formatMessage(i18n.switching)
-    : current
-      ? shortImageModelName(current)
-      : intl.formatMessage(i18n.image);
+    : isImageOff(current)
+      ? intl.formatMessage(i18n.image)
+      : shortImageModelName(current as string);
 
   return (
     <DropdownMenu onOpenChange={(open) => open && void refresh()}>
@@ -120,17 +132,29 @@ export function ImageModelPicker({ isLoading }: ImageModelPickerProps) {
         <h6 className="text-xs text-text-primary mt-2 ml-2">
           {intl.formatMessage(i18n.imageModel)}
         </h6>
-        {models.map((model) => (
-          <DropdownMenuItem
-            key={model}
-            data-testid={`image-model-${model}`}
-            disabled={switching !== null}
-            onSelect={() => void pick(model)}
-          >
-            <span className="truncate">{model}</span>
-            {model === current && <Check className="ml-auto h-4 w-4" />}
-          </DropdownMenuItem>
-        ))}
+        {/* The tray's Off, which GET /image never lists. First, like the tray's own menu, and checked
+            whenever nothing is on - so goose can turn the image model off without the tray. */}
+        <DropdownMenuItem
+          data-testid="image-model-off"
+          disabled={switching !== null}
+          onSelect={() => void pick(IMAGE_OFF)}
+        >
+          <span className="truncate">{intl.formatMessage(i18n.off)}</span>
+          {isImageOff(current) && <Check className="ml-auto h-4 w-4" />}
+        </DropdownMenuItem>
+        {models
+          .filter((model) => !isImageOff(model))
+          .map((model) => (
+            <DropdownMenuItem
+              key={model}
+              data-testid={`image-model-${model}`}
+              disabled={switching !== null}
+              onSelect={() => void pick(model)}
+            >
+              <span className="truncate">{model}</span>
+              {model === current && <Check className="ml-auto h-4 w-4" />}
+            </DropdownMenuItem>
+          ))}
         {unavailable ? (
           <p className="px-2 pb-2 pt-1 text-xs text-red-500">
             {intl.formatMessage(i18n.unavailable)}: {unavailable}
