@@ -11,14 +11,20 @@ set -uo pipefail
 
 MODE=desktop
 PORT=3284
-HOME_DIR="${GOOSE_PATH_ROOT:-$HOME/.goose-cow}"
+# Never invent a GOOSE_PATH_ROOT: it relocates config/ AND data/ (sessions.db) - see
+# crates/goose/src/config/paths.rs. Defaulting it to ~/.goose-cow meant launching the desktop app
+# opened an EMPTY home and the chats looked deleted (this is what happened on Windows with
+# %LOCALAPPDATA%\goose-cow). Isolation is opt-in: pass --home, or export GOOSE_PATH_ROOT yourself.
+ISOLATE=0
+HOME_DIR="${GOOSE_PATH_ROOT:-}"
+[ -n "$HOME_DIR" ] && ISOLATE=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --serve) MODE=serve; shift ;;
     --cli) MODE=cli; shift ;;
     --port) PORT="$2"; shift 2 ;;
-    --home) HOME_DIR="$2"; shift 2 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --home) HOME_DIR="$2"; ISOLATE=1; shift 2 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     --) shift; break ;;
     *) break ;;
   esac
@@ -35,9 +41,23 @@ find_bin() { # $1 = basename
 }
 
 export GOOSE_DISABLE_AUTO_UPDATE=1
-export GOOSE_PATH_ROOT="$HOME_DIR"
-mkdir -p "$HOME_DIR" 2>/dev/null || true
-echo "goose-launch: mode=$MODE GOOSE_PATH_ROOT=$HOME_DIR GOOSE_DISABLE_AUTO_UPDATE=$GOOSE_DISABLE_AUTO_UPDATE"
+if [ "$ISOLATE" = '1' ]; then
+  export GOOSE_PATH_ROOT="$HOME_DIR"
+  mkdir -p "$HOME_DIR" 2>/dev/null || true
+  # same guard as the Windows launcher: an isolated home with no sessions while the default home has
+  # them is the silent-empty-home trap, so say it before the app looks like it lost the chats
+  default_db="$HOME/.local/share/goose/data/sessions/sessions.db"
+  [ -n "${XDG_DATA_HOME:-}" ] && default_db="$XDG_DATA_HOME/goose/data/sessions/sessions.db"
+  if [ ! -f "$HOME_DIR/data/sessions/sessions.db" ] && [ -f "$default_db" ]; then
+    echo "  warning: $HOME_DIR has no sessions.db but goose's default home does ($default_db)"
+    echo "           your chats are safe - drop --home / GOOSE_PATH_ROOT to use the real home"
+  fi
+  root_shown="$HOME_DIR"
+else
+  unset GOOSE_PATH_ROOT 2>/dev/null || true
+  root_shown='(goose default)'
+fi
+echo "goose-launch: mode=$MODE GOOSE_PATH_ROOT=$root_shown GOOSE_DISABLE_AUTO_UPDATE=$GOOSE_DISABLE_AUTO_UPDATE"
 
 case "$MODE" in
   serve)
