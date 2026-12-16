@@ -15,7 +15,8 @@ param(
   [string]$Goose = 'C:\Goose',
   [string]$NodeDir = 'C:\tools',
   [switch]$Backend,
-  [switch]$ReuseBackend
+  [switch]$ReuseBackend,
+  [switch]$KillRunning
 )
 $ErrorActionPreference = 'Stop'
 # $PSScriptRoot is empty when this file is invoked through some hosts (it was, under
@@ -145,7 +146,23 @@ if ($Step -eq 'install') {
     "Stopping Goose that is running from elsewhere (its single-instance lock would hide the new build):"
     $elsewhere | Select-Object -ExpandProperty ExecutablePath -Unique | ForEach-Object { "  $_" }
   }
-  Get-Process goose*, Goose* -ErrorAction SilentlyContinue | Stop-Process -Force
+  # Never kill his running Goose by default (standing rule: he quits/restarts his own apps, and a
+  # surprise Stop-Process loses an in-flight chat). Report what is running and stop here; pass
+  # -KillRunning if you actually want the script to take it down.
+  $running = @(Get-Process goose*, Goose* -ErrorAction SilentlyContinue)
+  if ($running) {
+    "Goose is running - the install would replace files under it and the single-instance lock would"
+    "make the new build hand off to the old one (so it looks dead). Running processes:"
+    $running | ForEach-Object { "  pid=$($_.Id) $($_.ProcessName)  $($_.Path)" }
+    if (-not $KillRunning) {
+      "Quit Goose yourself, then re-run:  .\\cow\\cow-goose.ps1 install"
+      "(or add -KillRunning to let this script close them)"
+      throw 'install stopped: Goose still running (nothing was touched)'
+    }
+    'Stopping them because -KillRunning was passed:'
+    $running | ForEach-Object { "  pid=$($_.Id) $($_.ProcessName)" }
+    $running | Stop-Process -Force
+  }
   Start-Sleep 2
 
   $bak = "$Goose.bak-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
