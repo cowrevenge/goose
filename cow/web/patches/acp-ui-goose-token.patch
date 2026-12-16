@@ -1,0 +1,49 @@
+diff --git a/src/lib/transport/websocket.ts b/src/lib/transport/websocket.ts
+index f278893..56d65f2 100644
+--- a/src/lib/transport/websocket.ts
++++ b/src/lib/transport/websocket.ts
+@@ -65,6 +65,33 @@ export interface WebSocketTransportOptions {
+   WebSocketCtor?: typeof WebSocket;
+ }
+ 
++/**
++ * cow patch (goose): a browser WebSocket cannot set HTTP headers, and goose's ACP server accepts its
++ * key as `?token=` (crates/goose/src/acp/transport/auth.rs:25-29). So a header we name
++ * `X-Secret-Key` (or `X-Goose-Token`, or `Authorization: Bearer x`) is folded into the query string.
++ * Without this the server answers 401 during the handshake and the UI only says "closed".
++ */
++function withGooseToken(url: string, headers?: Record<string, string>): string {
++  const h = headers || {};
++  const key =
++    h['X-Secret-Key'] || h['x-secret-key'] || h['X-Goose-Token'] ||
++    (/^bearer\s+(.+)$/i.exec(h['Authorization'] || h['authorization'] || '') || [])[1];
++  if (!key) return url;
++  const joiner = url.includes('?') ? '&' : '?';
++  return `${url}${joiner}token=${encodeURIComponent(key)}`;
++}
++
++/**
++ * cow patch (goose): we offer the `acp.v1` subprotocol, but goose's server does not echo one back,
++ * and a browser MUST fail the handshake when the server omits a subprotocol the client offered
++ * (RFC 6455 ┬º1.3). Send the header `X-No-Subprotocol: 1` in the agent's Settings to speak to goose.
++ */
++function wantsNoSubprotocol(headers?: Record<string, string>): boolean {
++  const h = headers || {};
++  const v = h['X-No-Subprotocol'] || h['x-no-subprotocol'];
++  return !!v && v !== '0' && v.toLowerCase() !== 'false';
++}
++
+ export class WebSocketTransport implements AcpTransport {
+   private readonly messageListeners = new TransportListeners<string>();
+   private readonly closeListeners = new TransportListeners<string | undefined>();
+@@ -103,8 +130,8 @@ export class WebSocketTransport implements AcpTransport {
+       throw new Error('WebSocketTransport requires a url');
+     }
+ 
+-    const subprotocols = buildSubprotocols(opts.headers);
+-    const ws = new Ctor(opts.url, subprotocols);
++    const subprotocols = wantsNoSubprotocol(opts.headers) ? undefined : buildSubprotocols(opts.headers);
++    const ws = new Ctor(withGooseToken(opts.url, opts.headers), subprotocols);
+     const timeoutMs = opts.connectTimeoutMs ?? 15000;
+ 
+     await new Promise<void>((resolve, reject) => {

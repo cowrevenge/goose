@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>goose web - ACP client</title>
+<style>
+  :root { --bg:#101418; --panel:#171d23; --line:#253039; --fg:#dfe7ee; --dim:#8ba0b0; --me:#2b6cb0; --ok:#2f855a; --warn:#b7791f; --bad:#9b2c2c; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.55 ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif; }
+  header { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:10px 14px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; }
+  header b { font-size:15px; margin-right:6px; }
+  input,button,select { background:#0d1216; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; }
+  input#url { width:300px; } input#token { width:190px; } input#cwd { width:330px; }
+  button { cursor:pointer; } button:hover { border-color:#3b82c4; }
+  #status { color:var(--dim); font-variant-numeric:tabular-nums; }
+  #status.ok { color:#7bd8a6; } #status.bad { color:#f19a9a; }
+  main { display:grid; grid-template-columns:1fr 320px; gap:14px; padding:14px; max-width:1200px; margin:0 auto; }
+  #log { min-height:60vh; display:flex; flex-direction:column; gap:10px; }
+  .msg { padding:9px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel); white-space:pre-wrap; word-break:break-word; }
+  .msg.user { background:#16283c; border-color:#24425f; align-self:flex-end; max-width:80%; }
+  .msg.agent { align-self:flex-start; max-width:92%; }
+  .msg.thought { color:var(--dim); font-style:italic; border-left:3px solid #34505f; }
+  .msg.err { border-color:#5f2424; background:#2a1616; }
+  .who { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin-bottom:4px; }
+  .tool { border:1px solid var(--line); border-radius:10px; padding:8px 10px; background:#141a20; }
+  .tool .hd { display:flex; gap:8px; align-items:center; }
+  .badge { font-size:11px; padding:1px 7px; border-radius:999px; border:1px solid var(--line); color:var(--dim); }
+  .badge.in_progress { color:#ffd28a; border-color:#6b5120; }
+  .badge.completed { color:#a6e7c1; border-color:#2f6b46; }
+  .badge.failed { color:#f3b0b0; border-color:#7a3030; }
+  pre { margin:6px 0 0; padding:7px; background:#0c1115; border:1px solid var(--line); border-radius:6px; overflow:auto; max-height:180px; font-size:12px; }
+  aside { display:flex; flex-direction:column; gap:10px; }
+  .card { border:1px solid var(--line); border-radius:10px; background:var(--panel); padding:9px 11px; }
+  .card h3 { margin:0 0 6px; font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
+  #frames { max-height:34vh; overflow:auto; font:11px/1.4 ui-monospace,Consolas,monospace; color:var(--dim); }
+  form.composer { display:flex; gap:8px; padding:12px 14px; max-width:1200px; margin:0 auto; }
+  form.composer input[type=text] { flex:1; }
+  #perm { position:fixed; inset:auto 14px 14px auto; width:390px; background:#1b2129; border:1px solid #3b4a58; border-radius:10px; padding:12px; box-shadow:0 12px 30px rgba(0,0,0,.5); display:none; }
+  #perm.show { display:block; }
+  #perm .opts { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <b>goose&nbsp;web</b>
+  <label>ACP <input id="url" value="ws://127.0.0.1:32845/acp"></label>
+  <label>key <input id="token" type="password" placeholder="GOOSE_SERVER__SECRET_KEY"></label>
+  <label>cwd <input id="cwd" value="C:\goose-src"></label>
+  <button id="connect">connect</button>
+  <button id="reset">new session</button>
+  <span id="status">not connected</span>
+</header>
+
+<main>
+  <div id="log" aria-live="polite"></div>
+  <aside>
+    <div class="card"><h3>session</h3><div id="sess">-</div><div id="usage" style="color:var(--dim)"></div></div>
+    <div class="card"><h3>commands</h3><div id="cmds" style="color:var(--dim);max-height:160px;overflow:auto">-</div></div>
+    <div class="card"><h3>frames</h3><div id="frames"></div></div>
+  </aside>
+</main>
+
+<form class="composer" id="composer">
+  <input id="text" type="text" placeholder="ask goose something - Enter to send" autocomplete="off">
+  <button type="submit">send</button>
+</form>
+
+<div id="perm"><b>permission</b><div id="permbody"></div><div class="opts" id="permopts"></div></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+if (q.get('url')) $('url').value = q.get('url');
+if (q.get('token')) $('token').value = q.get('token');
+if (q.get('cwd')) $('cwd').value = q.get('cwd');
+
+let ws = null, nextId = 1, pending = {}, sessionId = null, busy = false;
+const toolEls = {};
+
+const say = (cls, who, text) => {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls;
+  if (who) d.innerHTML = '<div class="who">' + who + '</div>';
+  const body = document.createElement('div'); body.textContent = text || '';
+  d.appendChild(body); $('log').appendChild(d); d.scrollIntoView({block:'end'});
+  return d;
+};
+const note = (t, cls) => { const s = $('status'); s.textContent = t; s.className = cls || ''; };
+const frame = (dir, o) => { const p = document.createElement('div'); p.textContent = dir + ' ' + JSON.stringify(o).slice(0, 400); $('frames').prepend(p); };
+
+function connect() {
+  const base = $('url').value.trim();
+  const tok = $('token').value.trim();
+  const target = tok ? base + (base.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(tok) : base;
+  note('connecting ' + target.replace(/token=[^&]+/, 'token=***'));
+  ws = new WebSocket(target);
+  ws.onopen = () => { note('connected - initializing', 'ok'); rpc('initialize', {protocolVersion: 1, clientCapabilities: {fs: {readTextFile: false, writeTextFile: false}}}); };
+  ws.onclose = (e) => note('closed (' + e.code + ')', 'bad');
+  ws.onerror = () => note('websocket error - is `goose serve` running?', 'bad');
+  ws.onmessage = (m) => { let o; try { o = JSON.parse(m.data); } catch { return; } handle(o); };
+}
+
+function rpc(method, params) {
+  const id = nextId++;
+  pending[id] = method;
+  ws.send(JSON.stringify({jsonrpc: '2.0', id, method, params}));
+  frame('-->', {id, method, params});
+  return id;
+}
+
+async function handle(o) {
+  frame('<--', o);
+  if (o.id !== undefined && o.method) return answer(o);          // agent -> us
+  if (o.id !== undefined) {                                       // response to us
+    const m = pending[o.id]; delete pending[o.id];
+    if (o.error) say('err', m, JSON.stringify(o.error));
+    if (m === 'initialize') setTimeout(() => startSession(), 350);
+    if (m === 'session/prompt') { busy = false; note('idle', 'ok'); }
+    if (m === 'session/new' && o.result) { sessionId = o.result.sessionId; $('sess').textContent = sessionId || '-'; }
+    return;
+  }
+  if (o.method === 'session/update') renderUpdate(o.params);
+}
+
+function startSession(attempt) {
+  attempt = attempt || 0;
+  rpc('session/new', {cwd: $('cwd').value.trim(), mcpServers: []});
+  // The server can swallow a session/new that races its own connection registration, so retry a
+  // couple of times instead of hanging with an empty chat. Verified against goose serve 1.62.0.
+  setTimeout(() => { if (!sessionId && attempt < 3) { note('session/new unanswered - retry ' + (attempt + 1)); startSession(attempt + 1); } }, 3000);
+}
+
+function renderUpdate(p) {
+  const u = (p && p.update) || {};
+  const kind = u.sessionUpdate;
+  const c = u.content || {};
+  if (kind === 'agent_message_chunk' && c.text) {
+    if (!renderUpdate._msg) renderUpdate._msg = say('agent', 'goose', '');
+    renderUpdate._msg.lastChild.textContent += c.text;
+  } else if (kind === 'agent_thought_chunk' && c.text) {
+    if (!renderUpdate._th) renderUpdate._th = say('thought', 'thinking', '');
+    renderUpdate._th.lastChild.textContent += c.text;
+  } else {
+    renderUpdate._msg = null; renderUpdate._th = null;
+  }
+  if (kind === 'tool_call') {
+    const d = document.createElement('div'); d.className = 'tool';
+    d.innerHTML = '<div class="hd"><b></b><span class="badge in_progress">in_progress</span></div><pre></pre>';
+    d.querySelector('b').textContent = u.title || u.name || 'tool ' + (u.toolCallId || '');
+    $('log').appendChild(d); toolEls[u.toolCallId] = d; d.scrollIntoView({block:'end'});
+  }
+  if (kind === 'tool_call_update') {
+    const d = toolEls[u.toolCallId]; if (!d) return;
+    if (u.status) { const b = d.querySelector('.badge'); b.textContent = u.status; b.className = 'badge ' + u.status; }
+    if (u.title) d.querySelector('b').textContent = u.title;
+    if (u.content) d.querySelector('pre').textContent = JSON.stringify(u.content, null, 1).slice(0, 4000);
+  }
+  if (kind === 'plan') { $('log').appendChild(say('agent', 'plan', (u.entries || []).map(e => (e.status||'pending') + '  ' + e.content).join('\n'))); }
+  if (kind === 'usage_update') $('usage').textContent = ((u.used||0).toLocaleString()) + ' / ' + ((u.size||0).toLocaleString()) + ' tokens';
+  if (kind === 'available_commands_update') $('cmds').textContent = (u.availableCommands || []).map(x => x.name).join(', ') || '-';
+  if (kind === 'session_info_update' && u.title) $('sess').textContent = sessionId + '  -  ' + u.title;
+}
+
+function answer(o) {   // agent asks us something
+  const send = (result) => { ws.send(JSON.stringify({jsonrpc:'2.0', id:o.id, result})); frame('-->', {id:o.id, result}); };
+  if (o.method === 'session/request_permission') {
+    $('permbody').textContent = JSON.stringify(o.params && o.params.toolCall || {}, null, 1).slice(0, 900);
+    $('permopts').innerHTML = '';
+    (o.params.options || []).forEach(op => {
+      const b = document.createElement('button');
+      b.textContent = op.kind + ' - ' + op.name;
+      b.onclick = () => { $('perm').classList.remove('show'); send({outcome: {outcomeSelected: {optionId: op.optionId}}}); };
+      $('permopts').appendChild(b);
+    });
+    $('perm').classList.add('show');
+    return;
+  }
+  if (o.method === 'fs/read_text_file') return send({content: ''});
+  send(null);
+}
+
+$('composer').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = $('text').value.trim(); if (!text || !ws || ws.readyState !== 1) return;
+  say('user', 'you', text); $('text').value = '';
+  renderUpdate._msg = null; renderUpdate._th = null;
+  busy = true; note('prompting...', 'ok');
+  rpc('session/prompt', {sessionId, prompt: [{type: 'text', text}]});
+});
+$('connect').onclick = connect;
+$('reset').onclick = () => { sessionId = null; $('sess').textContent = '-'; $('log').innerHTML = ''; toolEls.length = 0; };
+$('url').addEventListener('keydown', (e) => { if (e.key === 'Enter') connect(); });
+
+connect();
+if (q.get('autoplay') === '1') {
+  const p = q.get('prompt') || 'Reply with exactly this and nothing else: COW-WEBAPP-OK';
+  const put = () => { if (sessionId) { say('user','you',p); rpc('session/prompt', {sessionId, prompt:[{type:'text',text:p}]}); }
+                      else setTimeout(put, 400); };
+  setTimeout(put, 600);
+}
+</script>
+</body>
+</html>
