@@ -22,10 +22,17 @@ const DEFAULT_IMAGE_ENDPOINT: &str = "http://127.0.0.1:8080/v1/images/generation
 /// Set it to "off" to never switch.
 pub const IMAGE_SWITCH_URL_KEY: &str = "GOOSE_IMAGE_SWITCH_URL";
 const DEFAULT_IMAGE_SWITCH_URL: &str = "http://127.0.0.1:8081/image";
-/// Config key (or environment variable) that opts into the Strata integration: the tray's control
-/// port on 8081 for switching the image model, and Strata's own job reporting. **Off by default** -
-/// a fresh install must not go looking for a tray it does not have, and with it off every setting
-/// points at the plain provider instead. Our own box sets it on.
+/// StrataTray's control port. Reaching it is how goose infers the integration exists (see
+/// `strata_mode_decision`) instead of waiting for an env var that only one launcher would set.
+const STRATA_TRAY_PORT: u16 = 8081;
+/// Config key (or environment variable) for the Strata integration: the tray's control port on 8081
+/// for switching the image model, and Strata's own job reporting.
+///
+/// **Three-state, not a switch:** set it on (`1/true/yes/on`) to force the integration; set it off
+/// (`0/false/no/off`) to forbid it even on a box that has the tray; leave it **unset** and goose uses
+/// the tray if something is actually listening on 8081. Leaving it unset used to mean "off", which
+/// meant starting Goose any way other than `cow/launcher/goose-launch.ps1` silently lost the image
+/// model picker with "the image model switcher is off" - on the one machine that has StrataTray.
 pub const STRATA_MODE_KEY: &str = "GOOSE_STRATA_MODE";
 /// A switch restarts the server, which can take minutes.
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -138,21 +145,67 @@ impl Generated {
     }
 }
 
-/// True when the user opted into the Strata integration. Split out so the rule is testable without
-/// a global config: only 1/true/yes/on count, everything else (including nothing set) is off.
-fn strata_mode_value(raw: Option<&str>) -> bool {
-    matches!(
-        raw.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
-        Some("1") | Some("true") | Some("yes") | Some("on")
-    )
+/// Did the user say anything at all? `Some` means an explicit answer that must beat auto-detection,
+/// including an explicit "off" - which is how a Strata box keeps goose from ever touching the tray.
+fn strata_mode_explicit(raw: Option<&str>) -> Option<bool> {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some(v) if matches!(v, "1" | "true" | "yes" | "on") => Some(true),
+        Some(v) if matches!(v, "0" | "false" | "no" | "off") => Some(false),
+        _ => None,
+    }
+}
+
+/// Three states, so the rule is testable without a socket: an explicit answer wins; otherwise use the
+/// tray when there is one. This is the fix for "why can't goose turn it on" - a box with StrataTray
+/// running should not need GOOSE_STRATA_MODE set by whichever launcher happened to start the app.
+fn strata_mode_decision(explicit: Option<&str>, tray_reachable: bool) -> bool {
+    match strata_mode_explicit(explicit) {
+        Some(answer) => answer,
+        None => tray_reachable,
+    }
+}
+
+/// Is StrataTray's control port listening? A cheap TCP connect with a short timeout: the tray answers
+/// GET /image there, so reachability is the honest signal that this machine has the integration. A
+/// wrong-tenant listener on 8081 is harmless - the switcher request itself would fail and goose falls
+/// back to drawing with the current model, which is what "off" means.
+fn strata_tray_reachable() -> bool {
+    let addr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        STRATA_TRAY_PORT,
+    );
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250)).is_ok()
+}
+
+/// The reachability probe is cached so opening the picker does not pay 250 ms every time - but only for
+/// a few seconds, because starting or quitting StrataTray should take effect without restarting goose.
+fn tray_reachable_cached() -> bool {
+    use std::sync::Mutex;
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cell.lock() {
+        if let Some((at, value)) = *guard {
+            if at.elapsed() < Duration::from_secs(5) {
+                return value;
+            }
+        }
+    }
+    let value = strata_tray_reachable();
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some((Instant::now(), value));
+    }
+    value
 }
 
 pub fn strata_mode_on() -> bool {
-    strata_mode_value(
+    strata_mode_decision(
         crate::config::Config::global()
             .get_param::<String>(STRATA_MODE_KEY)
             .ok()
             .as_deref(),
+        tray_reachable_cached(),
     )
 }
 
@@ -193,7 +246,8 @@ pub struct ImageModelList {
 pub async fn list_image_models(url: &str) -> Result<ImageModelList, String> {
     if switcher_off(url) {
         return Err(format!(
-            "the image model switcher is off ({IMAGE_SWITCH_URL_KEY})"
+            "the image model switcher is off ({IMAGE_SWITCH_URL_KEY}); to use StrataTray leave it \
+             unset and keep the tray running, or set {STRATA_MODE_KEY}=1"
         ));
     }
     let client = reqwest::Client::builder()
@@ -239,7 +293,8 @@ pub async fn switch_image_model(url: &str, model: &str, strict: bool) -> Result<
     if switcher_off(url) {
         return if strict {
             Err(format!(
-                "the image model switcher is off ({IMAGE_SWITCH_URL_KEY})"
+                "the image model switcher is off ({IMAGE_SWITCH_URL_KEY}); to use StrataTray leave it \
+                 unset and keep the tray running, or set {STRATA_MODE_KEY}=1"
             ))
         } else {
             Ok(())
@@ -374,15 +429,30 @@ async fn generate(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn strata_mode_is_off_unless_said_otherwise() {
-        assert!(!strata_mode_value(None));
-        assert!(!strata_mode_value(Some("")));
-        assert!(!strata_mode_value(Some("false")));
-        assert!(!strata_mode_value(Some("0")));
-        assert!(!strata_mode_value(Some("maybe")));
+    fn an_explicit_answer_beats_the_tray() {
+        // On: stated, whatever the machine has.
         for on in ["1", "true", "TRUE", "yes", "on", " on "] {
-            assert!(strata_mode_value(Some(on)), "{on} should mean on");
+            assert!(strata_mode_decision(Some(on), false), "{on} should mean on");
+            assert!(strata_mode_decision(Some(on), true), "{on} should mean on");
         }
+        // Off: stated, even with a tray listening - this is how a Strata box keeps goose away from it.
+        for off in ["0", "false", "no", "off", " OFF "] {
+            assert!(!strata_mode_decision(Some(off), true), "{off} should mean off");
+            assert!(!strata_mode_decision(Some(off), false), "{off} should mean off");
+        }
+        // Junk is not an answer: it falls through to the tray, it does not force anything.
+        assert!(strata_mode_decision(Some("maybe"), true));
+        assert!(!strata_mode_decision(Some("maybe"), false));
+        assert!(strata_mode_decision(Some(""), true), "empty is not an answer either");
+        assert!(!strata_mode_decision(Some(""), false));
+    }
+
+    #[test]
+    fn unset_uses_the_tray_that_is_actually_there() {
+        // The fix: leaving GOOSE_STRATA_MODE unset no longer means "off" on a box running StrataTray.
+        assert!(strata_mode_decision(None, true));
+        // And a machine without the integration still points at the plain provider.
+        assert!(!strata_mode_decision(None, false));
     }
 
     #[test]
