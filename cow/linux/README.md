@@ -12,8 +12,8 @@ Termux/musl note) and the [`justfile`](../justfile) (`just release-binary`, `jus
 `copy-binary-*` recipes). If those change, `cow/linux/cow-goose.sh` should follow, not compete.
 
 **Artifacts: <https://github.com/cowrevenge/goose/releases/tag/linux-build>**
-(`goose-cow_1.62.0_amd64.deb` 125 MB, `goose-cow-1.62.0-linux-x64.tar.gz` 174 MB - built from this branch
-in WSL2 Ubuntu 24.04, and the deb now carries the 162 MB backend at `opt/Goose/resources/bin/goose`:
+(`goose-cow_1.63.0_amd64.deb` 125 MB, `goose-cow-1.63.0-linux-x64.tar.gz` 174 MB - built from this branch
+(`cow/upgrade-1.63.0`, upstream v1.63.0) in WSL2 Ubuntu 24.04 by `GOOSE_BRANCH=cow/upgrade-1.63.0 cow/linux/cow-goose.sh build`, and the deb now carries the 162 MB backend at `opt/Goose/resources/bin/goose`:
 `make-deb.sh` fails the build if it is missing, and if `Depends` loses `maim/scrot/grim`. Verified on
 the published file - `grep -a -c screen_shot.py` on the bundled `goose` returns 3.)
 
@@ -40,7 +40,7 @@ wsl -d Ubuntu
 sudo apt install -y dpkg fakeroot build-essential clang libxcb1-dev libxcb-util-dev \
     protobuf-compiler libvulkan-dev libvulkan1 glslc     # Fedora/RHEL: sudo dnf install dpkg-dev fakeroot ...
 git clone -b cow/upgrade-1.62.0 https://github.com/cowrevenge/goose && cd goose
-cargo build --release --target x86_64-unknown-linux-gnu -p goose-cli   # then place it as internal-goose-*
+GOOSE_BRANCH=cow/upgrade-1.63.0 ./cow/linux/cow-goose.sh build   # does all of the above, verified
 cd ui/desktop && npm ci && npm run package            # electron forge -> out/make/Goose_*.deb / .rpm
 ```
 
