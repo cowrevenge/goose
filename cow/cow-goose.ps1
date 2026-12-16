@@ -11,13 +11,21 @@
 # Settings, providers and sessions live in %APPDATA%\Block\goose and are not touched.
 param(
   [Parameter(Position = 0)][ValidateSet('build', 'install', 'test')][string]$Step = 'build',
-  [string]$Src = (Split-Path $PSScriptRoot -Parent),
+  [string]$Src = '',
   [string]$Goose = 'C:\Goose',
   [string]$NodeDir = 'C:\tools',
   [switch]$Backend,
   [switch]$ReuseBackend
 )
 $ErrorActionPreference = 'Stop'
+# $PSScriptRoot is empty when this file is invoked through some hosts (it was, under
+# `powershell -NoProfile -File .\cow\cow-goose.ps1 build`, and the param default died on
+# Split-Path of '' before a single build step ran). Derive the repo root defensively instead.
+if (-not $Src) {
+  $self = if ($PSCommandPath) { $PSCommandPath } elseif ($MyInvocation.MyCommand.Path) { $MyInvocation.MyCommand.Path } else { '' }
+  if ($self) { $Src = Split-Path (Split-Path $self -Parent) -Parent } else { $Src = 'C:\goose-src' }
+}
+"using repo: $Src"
 $desktop = Join-Path $Src 'ui\desktop'
 $out = Join-Path $desktop 'out\Goose-win32-x64'
 $buildBackend = -not $ReuseBackend
