@@ -71,7 +71,10 @@ sync_repo() {
     say "cloning $BRANCH into $REPO"
     git clone --depth 50 -b "$BRANCH" https://github.com/cowrevenge/goose "$REPO" || die 'clone failed'
   else
-    ( cd "$REPO" && git fetch origin "$BRANCH" && git reset --hard "origin/$BRANCH" ) || die 'update failed'
+    # FETCH_HEAD, not origin/$BRANCH: on a clone that never had this branch, `git fetch origin <branch>`
+    # updates FETCH_HEAD but not the remote-tracking ref, so the reset dies with "ambiguous argument"
+    # and a version upgrade silently never builds (it did exactly that for cow/upgrade-1.63.0).
+    ( cd "$REPO" && git fetch origin "$BRANCH" && git reset --hard FETCH_HEAD ) || die 'update failed'
   fi
   ( cd "$REPO" && say "HEAD $(git log -1 --oneline)" )
   export COW_SYNCED=1
