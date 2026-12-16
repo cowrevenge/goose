@@ -39,7 +39,7 @@ if ($Step -eq 'test') {
   # Windows, so the rustls arm of CI's matrix is the one that runs here.
   if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw 'cargo not found. Install: winget install -e --id Rustup.Rustup' }
   if (-not $env:LIBCLANG_PATH) {
-    $llvm = Join-Path $env:ProgramFiles 'LLVMin'
+    $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
     if (Test-Path (Join-Path $llvm 'libclang.dll')) { $env:LIBCLANG_PATH = $llvm } else { throw 'libclang not found. Install: winget install -e --id LLVM.LLVM' }
   }
   # aws-lc-rs is a dev-dependency of goose (crates/goose/Cargo.toml) and its build needs NASM
