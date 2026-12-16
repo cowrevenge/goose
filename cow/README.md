@@ -1,6 +1,15 @@
 # cow patches for Goose Desktop
 
-Local changes on top of an upstream Goose release, built and installed on Windows.
+Local changes on top of an upstream Goose release, on **Windows and Linux**.
+
+## Downloads
+
+| | |
+|---|---|
+| Windows | build + install here: `.\cow\cow-goose.ps1 build` then `install` (backs up `C:\Goose` first). Start it with `cow\launcher\goose-launch.ps1`. |
+| **Linux** | **[click here for Linux](https://github.com/cowrevenge/goose/releases/tag/linux-build)** - `.deb` (`sudo dpkg -i`) and `.rpm` (`sudo dnf install`), built from this branch by `cow/linux/cow-goose.sh build`. After installing, point it at your model server with `cow/linux/bootstrap.sh --gateway http://<llm-server>:8080 --model <name> --apply`, and start it with `cow/launcher/goose-launch.sh`. Details: [`cow/linux/README.md`](linux/README.md). |
+| Web | run `goose serve` and open the ported ACP UI - see [`cow/WEBAPP.md`](WEBAPP.md). |
+| What is verified where | [`cow/TOOLS.md`](TOOLS.md) - the Windows/Linux checklist, with the evidence behind every tick. |
 
 ## What's in here
 
