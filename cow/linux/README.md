@@ -1,0 +1,82 @@
+# goose on Linux = what we run on Windows
+
+Goal: a colleague on Linux installs **this build** (our patched desktop app, not upstream) and in
+Settings points it at whatever model server they have. Two systems, as it already works on this box:
+the app (CPU) talks OpenAI-compatible HTTP to the model server (GPU).
+
+## 1. Install the app on Linux
+
+Our fork already carries the Linux packaging - it is not something to invent:
+
+| piece | where it lives |
+|---|---|
+| deb + rpm makers | `ui/desktop/forge.config.ts:96-127` (`@electron-forge/maker-deb`, `maker-rpm`, with `forge.deb.desktop` / `forge.rpm.desktop` templates), plus `maker-zip` for linux (`:86`) |
+| CI that builds it | `.github/workflows/build-cli-linux.yml` - matrix **x86_64 + aarch64**, **glibc and musl**; with `package_desktop=true` it also packages the desktop for `unknown-linux-gnu` and stages the Rust binary as `internal-goose-*` for the app to bundle (`:205-215`) |
+| distro prereqs | `BUILDING_LINUX.md` (apt / pacman / dnf / zypper dependency lists, Termux/musl note) |
+
+Two ways to get the artifacts:
+
+```bash
+# A. CI (preferred): needs Actions enabled on github.com/cowrevenge/goose - right now the dispatch
+#    API 404s for this workflow, so the toggle is a one-time click on the repo settings.
+gh workflow run build-cli-linux.yml -R cowrevenge/goose --ref cow/upgrade-1.62.0 -f package_desktop=true
+gh run watch -R cowrevenge/goose
+
+# B. locally (verified toolchain exists on this box: WSL2 Ubuntu, kernel 6.6.87.2)
+wsl -d Ubuntu
+sudo apt install -y dpkg fakeroot build-essential clang libxcb1-dev libxcb-util-dev \
+    protobuf-compiler libvulkan-dev libvulkan1 glslc     # Fedora/RHEL: sudo dnf install dpkg-dev fakeroot ...
+git clone -b cow/upgrade-1.62.0 https://github.com/cowrevenge/goose && cd goose
+cargo build --release --target x86_64-unknown-linux-gnu -p goose-cli   # then place it as internal-goose-*
+cd ui/desktop && npm ci && npm run package            # electron forge -> out/make/Goose_*.deb / .rpm
+```
+
+Ship the `.deb` (Ubuntu/Debian), `.rpm` (Fedora/RHEL - so Ben's "RPM packages, my man" is a real
+answer), or the zip. Auto-update is off in our build via `GOOSE_DISABLE_AUTO_UPDATE=1`, which
+`bootstrap.sh` sets for you.
+
+## 2. Point it at their model server (the "in settings they point it towards whatever" part)
+
+`cow/linux/bootstrap.sh` writes the provider file the app reads, honouring the same resolution goose
+uses (`crates/goose/src/config/paths.rs`: `GOOSE_PATH_ROOT` → then `GOOSE_CONFIG_DIR` → then XDG):
+
+```bash
+./cow/linux/bootstrap.sh --gateway http://gpu01.internal:8080 \
+    --model qwen3.8-flash-next-nvfp4-abliterated-qad \
+    --control http://gpu01.internal:8081 --key sk-... --apply
+```
+
+It produces `.../config/custom_providers/cow_gateway.json` (`engine: openai`, `base_url: <gateway>/v1`,
+`headers.Authorization`, `model_switch_url` for our fork's in-UI model switch), a `.goosehints`, and a
+`permission.yaml` - each existing file is copied to `*.bak-<stamp>` first. **Tested in WSL Ubuntu**
+(`bash -n` clean, dry-run then apply, the JSON parses with assertions on `base_url` /
+`model_switch_url` / `Authorization`, a second apply backs up instead of clobbering, and the
+`GOOSE_DISABLE_AUTO_UPDATE` line lands in `~/.profile`).
+
+Nothing forces a localhost server: the only `localhost` strings in `crates/goose/src/providers/` are
+defaults (Ollama `11434`, LM Studio `1337`) and OAuth callback ports.
+
+## 3. What is identical, and what is not
+
+Same as this box because it's the same branch: the chat/turn UI, sidebar rename + row click,
+edit-in-place, LoopToggle/grind, image picker, **the no-double-post fix** (`hidden_user_content_stays_on_the_server`
+in `crates/goose/src/acp/server.rs` - it is server-side, so a web or Linux client inherits it), the
+`goose serve` ACP HTTP/WS endpoint (`acp-http` is a default feature of `crates/goose-cli`), reasoning
+token accounting for local servers, and the Strata/OpenAI-compatible tool-call fixes.
+
+Different on Linux, say it up front:
+- the **shell tool** runs bash/sh, not PowerShell - our `Start-Process -NoNewWindow` guidance and the
+  console-window fixes are Windows branches (`cfg!(windows)` / `cfg(unix)` both exist in
+  `developer/shell.rs`), so that instruction text is simply unused there;
+- **ComputerController / image generation** are Windows-shaped on this box (pycuda + sd-cli on the
+  5090); on Linux those extensions need their own setup or stay disabled;
+- **extensions run on the app host**, not the GPU host: the app ships `uvx` / `npx` / `node` / `jbang`
+  launchers, so the Linux box needs `uv`, `node`, `java` and network to bootstrap MCP extensions;
+- our skills live in `~/.agents/skills` (this box has `page-reader`); drop yours under
+  `cow/linux/assets/skills/` and `bootstrap.sh` copies them in.
+
+## 4. Multi-user, one sentence
+
+There is no in-process tenancy: run **one `goose serve` per user home** (`GOOSE_PATH_ROOT`, proven to
+separate `config/`, `data/sessions/sessions.db`, `data/model_catalog/`, `state/logs/`) behind a
+gateway that maps identity → upstream port. Details in `cow/WEBAPP.md`.
