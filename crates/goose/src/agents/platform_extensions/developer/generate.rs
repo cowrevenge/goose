@@ -22,6 +22,11 @@ const DEFAULT_IMAGE_ENDPOINT: &str = "http://127.0.0.1:8080/v1/images/generation
 /// Set it to "off" to never switch.
 pub const IMAGE_SWITCH_URL_KEY: &str = "GOOSE_IMAGE_SWITCH_URL";
 const DEFAULT_IMAGE_SWITCH_URL: &str = "http://127.0.0.1:8081/image";
+/// Config key (or environment variable) that opts into the Strata integration: the tray's control
+/// port on 8081 for switching the image model, and Strata's own job reporting. **Off by default** -
+/// a fresh install must not go looking for a tray it does not have, and with it off every setting
+/// points at the plain provider instead. Our own box sets it on.
+pub const STRATA_MODE_KEY: &str = "GOOSE_STRATA_MODE";
 /// A switch restarts the server, which can take minutes.
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// A full-precision model at many steps can take minutes; Strata's own job limit is an hour.
@@ -133,14 +138,45 @@ impl Generated {
     }
 }
 
-/// The image model switcher's URL (StrataTray's control port unless configured; "off" = none).
+/// True when the user opted into the Strata integration. Split out so the rule is testable without
+/// a global config: only 1/true/yes/on count, everything else (including nothing set) is off.
+fn strata_mode_value(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1") | Some("true") | Some("yes") | Some("on")
+    )
+}
+
+pub fn strata_mode_on() -> bool {
+    strata_mode_value(
+        crate::config::Config::global()
+            .get_param::<String>(STRATA_MODE_KEY)
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// The image model switcher's URL. An explicit `GOOSE_IMAGE_SWITCH_URL` always wins; otherwise the
+/// tray's control port is used only in Strata mode, and off means "do not try to switch" - which is
+/// what a machine without StrataTray wants (it used to fail with "is StrataTray running?").
 pub fn image_switch_url() -> String {
-    crate::config::Config::global()
+    let configured = crate::config::Config::global()
         .get_param::<String>(IMAGE_SWITCH_URL_KEY)
         .ok()
         .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_IMAGE_SWITCH_URL.to_string())
+        .filter(|value| !value.is_empty());
+    image_switch_url_value(configured.as_deref(), strata_mode_on())
+}
+
+fn image_switch_url_value(configured: Option<&str>, strata_on: bool) -> String {
+    if let Some(value) = configured {
+        return value.to_string();
+    }
+    if strata_on {
+        DEFAULT_IMAGE_SWITCH_URL.to_string()
+    } else {
+        "off".to_string()
+    }
 }
 
 fn switcher_off(url: &str) -> bool {
@@ -337,6 +373,33 @@ async fn generate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn strata_mode_is_off_unless_said_otherwise() {
+        assert!(!strata_mode_value(None));
+        assert!(!strata_mode_value(Some("")));
+        assert!(!strata_mode_value(Some("false")));
+        assert!(!strata_mode_value(Some("0")));
+        assert!(!strata_mode_value(Some("maybe")));
+        for on in ["1", "true", "TRUE", "yes", "on", " on "] {
+            assert!(strata_mode_value(Some(on)), "{on} should mean on");
+        }
+    }
+
+    #[test]
+    fn without_strata_mode_the_image_switcher_is_not_consulted() {
+        // The default: no tray on this machine, so do not go looking for one (that used to fail with
+        // "the image model switcher at http://127.0.0.1:8081/image did not answer").
+        assert_eq!(image_switch_url_value(None, false), "off");
+        // Strata mode (our box): the tray's control port, exactly as before.
+        assert_eq!(image_switch_url_value(None, true), DEFAULT_IMAGE_SWITCH_URL);
+        // An explicit GOOSE_IMAGE_SWITCH_URL wins in both modes, "off" included.
+        assert_eq!(image_switch_url_value(Some("off"), true), "off");
+        assert_eq!(
+            image_switch_url_value(Some("http://h:9/image"), false),
+            "http://h:9/image"
+        );
+    }
+
     use super::*;
     use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};

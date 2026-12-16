@@ -25,6 +25,9 @@ if (-not $GooseHome) { $GooseHome = Join-Path $env:LOCALAPPDATA 'goose-cow' }
 New-Item -ItemType Directory -Force -Path $GooseHome | Out-Null
 $env:GOOSE_PATH_ROOT = $GooseHome
 $env:GOOSE_DISABLE_AUTO_UPDATE = '1'
+# This machine runs Strata + StrataTray, so opt into the integration here; everywhere else the
+# setting stays off and the settings point at the plain provider. Override with GOOSE_STRATA_MODE=0.
+if (-not $env:GOOSE_STRATA_MODE) { $env:GOOSE_STRATA_MODE = '1' }
 if ($Secret) { $env:GOOSE_SERVER__SECRET_KEY = $Secret }
 
 Write-Host "goose-launch: GOOSE_PATH_ROOT=$GooseHome GOOSE_DISABLE_AUTO_UPDATE=$($env:GOOSE_DISABLE_AUTO_UPDATE)"
@@ -42,7 +45,7 @@ if ($Serve) {
     $psi.CreateNoWindow = $true
     $psi.WindowStyle = 'Hidden'
     $psi.WorkingDirectory = $GooseHome
-    foreach ($k in 'GOOSE_PATH_ROOT','GOOSE_DISABLE_AUTO_UPDATE','GOOSE_SERVER__SECRET_KEY') {
+    foreach ($k in 'GOOSE_PATH_ROOT','GOOSE_DISABLE_AUTO_UPDATE','GOOSE_SERVER__SECRET_KEY','GOOSE_STRATA_MODE','GOOSE_IMAGE_ENDPOINT','GOOSE_IMAGE_SWITCH_URL','GOOSE_IMAGE_API_KEY') {
         $v = (Get-Item -Path "Env:$k" -ErrorAction SilentlyContinue).Value
         if ($v) { $psi.Environment[$k] = $v }
     }

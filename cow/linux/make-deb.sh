@@ -25,7 +25,7 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: cow <cow@sg.gs>
-Depends: libgtk-3-0, libnss3, libgbm1, libasound2t64, libatk1.0-0, libatk-bridge2.0-0, libcups2, libdrm2, libxkbcommon0, libxcomposite1, libxdamage1, libxfixes3, libxrandr2, libpango-1.0-0, libcairo2
+Depends: libgtk-3-0, libnss3, libgbm1, libasound2t64, libatk1.0-0, libatk-bridge2.0-0, libcups2, libdrm2, libxkbcommon0, libxcomposite1, libxdamage1, libxfixes3, libxrandr2, libpango-1.0-0, libcairo2, scrot, maim, xdotool, imagemagick
 Description: goose (cow build) - AI agent with our patches
  Our fork of Goose Desktop: turn layout, edit-in-place, LoopToggle, the no-double-post fix,
  and goose serve as an ACP HTTP/WebSocket backend. Build this branch with cow/linux/cow-goose.sh.
