@@ -359,7 +359,20 @@ impl ComputerControllerServer {
               - Use `capture_screenshot: true` on click/type/press actions to verify the result
             "#};
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        let os_specific_instructions = indoc! {r#"
+            On Linux, screen capture is `cow/linux/screen_shot.py` - run
+            `python3 cow/linux/screen_shot.py /tmp/shot.png` (add `--list` to see windows and
+            `--window <id>` to grab one) and then read that file with read_image. If no grabber is
+            installed yet, `python3 cow/linux/grab_get.py` pulls maim/scrot/grim/xdotool into
+            ~/.local with no sudo, and `python3 cow/linux/screen_shot.py --selftest` proves the path
+            by painting known colours off-screen and reading them back. XGetImage on the root window
+            raises BadMatch under XWayland (WSLg), so per-window XComposite grabs are the reliable
+            route there; prefer maim on a normal desktop.
+            Use the shell (developer extension) for system automation and scripting tasks.
+        "#};
+
+        #[cfg(all(not(target_os = "macos"), target_os = "windows"))]
         let os_specific_instructions = indoc! {r#"
             Use the shell (developer extension) for system automation and scripting tasks.
         "#};
