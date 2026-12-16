@@ -59,6 +59,10 @@ use_toolchain() {
 }
 
 sync_repo() {
+  # Bash reads a script lazily by byte offset. Re-syncing partway through this file lets
+  # `git reset --hard` rewrite the very script we are executing, and the remaining lines get skipped -
+  # which is how a committed `cp` into ui/desktop/src/bin silently never ran. Sync once per process.
+  [ "${COW_SYNCED:-}" = '1' ] && return 0
   if [ ! -d "$REPO/.git" ]; then
     say "cloning cow/upgrade-1.62.0 into $REPO"
     git clone --depth 50 -b cow/upgrade-1.62.0 https://github.com/cowrevenge/goose "$REPO" || die 'clone failed'
@@ -66,6 +70,7 @@ sync_repo() {
     ( cd "$REPO" && git fetch origin cow/upgrade-1.62.0 && git reset --hard origin/cow/upgrade-1.62.0 ) || die 'update failed'
   fi
   ( cd "$REPO" && say "HEAD $(git log -1 --oneline)" )
+  export COW_SYNCED=1
 }
 
 do_desktop() {
@@ -89,17 +94,26 @@ do_desktop() {
   cp -f "$BIN" "$REPO/ui/desktop/artifacts/internal-goose-$TARGET"
   say "staged backend for the app: ui/desktop/artifacts/internal-goose-$TARGET ($(du -h "$BIN" | cut -f1))"
 
-  # ...and the place the packaged app actually looks. forge.config.ts bundles extraResource
-  # ['src/bin', ...], and the justfile's `copy-binary` recipe is what upstream uses to put the CLI at
-  # ui/desktop/src/bin/goose - so without this copy the .deb ships an app with NO backend inside
-  # (measured: resources/bin held only the jbang/node/npx/uvx launchers) and a Linux user would have to
-  # install goose separately, which is exactly the "same thing I have on Windows" promise we break.
-  mkdir -p "$REPO/ui/desktop/src/bin"
-  cp -f "$BIN" "$REPO/ui/desktop/src/bin/goose"
-  say "copied backend to ui/desktop/src/bin/goose (forge bundles src/bin -> resources/bin)"
+  # The packaged app resolves the CLI as resources/bin/goose on non-Windows
+  # (ui/desktop/src/.../gooseServe.ts binaryName), and forge bundles only extraResource ['src/bin', ...] -
+  # which is exactly why upstream's justfile has a `copy-binary` recipe. Without that copy the .deb
+  # ships an app with NO backend inside (measured: resources/bin held just the jbang/node/npx/uvx
+  # launchers) and a Linux user would have to install goose separately, silently breaking the "same
+  # thing I have on Windows" promise.
+  #
+  # It has to happen AFTER `pnpm install`: the ui workspace's postinstall rebuilds src/bin from the
+  # @aaif/goose-binary-* packages (it logs "Failed to create bin ... goose-binary-linux-x64" when they
+  # are not published), so a copy made before it is simply overwritten by the launcher set.
+  stage_into_app() {
+    mkdir -p "$REPO/ui/desktop/src/bin"
+    cp -f "$BIN" "$REPO/ui/desktop/src/bin/goose"
+    [ -x "$REPO/ui/desktop/src/bin/goose" ] || die "src/bin/goose missing after staging"
+    say "staged backend into ui/desktop/src/bin/goose ($(du -h "$REPO/ui/desktop/src/bin/goose" | cut -f1))"
+  }
 
   say '=== desktop: pnpm install + electron forge make (deb + rpm + zip)'
   ( cd "$REPO/ui" && pnpm install ) || die 'pnpm install failed'
+  stage_into_app
   if ! ( cd "$REPO/ui/desktop" && pnpm run make ); then
     # forge's maker-rpm hard-fails the whole make when `rpmbuild` is missing (it is, on a no-sudo WSL).
     # Fall back to packaging + our own dpkg-deb builder so a Linux user still gets an installable .deb.
