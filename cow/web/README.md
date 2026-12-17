@@ -18,7 +18,7 @@ Not a demo in WSL any more - this is the box, the fleet, and the staff URL.
 |---|---|---|
 | backend + the product UI | `systemctl status goose-web`, listens `0.0.0.0:3280`, enabled at boot | `curl http://10.0.0.93/api/profiles` returns names/hints only: **no host, no model, no port, no vendor string** |
 | staff URL | `http://10.0.0.93/` via nginx (`deploy/nginx-goose-web.conf`) | `GET /` 200 serving **`index-web.html` - the Goose Desktop browser build**, `GET /acp` **404 at the edge too** |
-| Goose Desktop in the browser | `pnpm run build:web` → `/opt/goose-web/ui/desktop-dist` (91 files), staged by `deploy/install.sh` | `python cow/web/prove_desktop.py --url http://10.0.0.93/` -> **VERDICT DESKTOP OK** 36 arms: sidebar trimmed, Image chip says `Off` with the reason on hover, `sg.gs/<model>` chip listing Fast/Deep/Flash, a real turn on **each** profile served by that profile's own worker **and home**, a **tool card** `Ran a command echo TOOLPROOF-42` with its output, the Thinking chip reaching the worker and flipping `enable_thinking` on that prompt, the Loop control present, an Extensions switch that **removes the tool from the next turn**, the context counter reading the profile's own window, and the Settings arms below) |
+| Goose Desktop in the browser | `pnpm run build:web` → `/opt/goose-web/ui/desktop-dist` (91 files), staged by `deploy/install.sh` | `python cow/web/prove_desktop.py --url http://10.0.0.93/` -> **VERDICT DESKTOP OK** 42 arms: sidebar trimmed, Image chip says `Off` with the reason on hover, `sg.gs/<model>` chip listing Fast/Deep/Flash, a real turn on **each** profile served by that profile's own worker **and home**, a **tool card** `Ran a command echo TOOLPROOF-42` with its output, the Thinking chip reaching the worker and flipping `enable_thinking` on that prompt, the Loop control present, an Extensions switch that **removes the tool from the next turn**, the context counter reading the profile's own window, and the Settings arms below) |
 | Settings = our models | `src/web/TeamModelsPanel.tsx` ↔ `GET`/`POST /api/admin/profiles`, `/etc/goose-web/profiles.yaml` owned `goose-web:goose-web 660`, `/etc/goose-web` in the unit's `ReadWritePaths` | same control: `settings-nav` (no Agent/App), `settings-models-ours`, `settings-thinking-shown` (Fast on, Flash off), `settings-save-persisted` (edit a hint in the browser, Save, confirmed in the file, restored), `settings-auth-blank` |
 | ACP socket (Desktop's own dial) | `systemctl status goose-web-gateway`, `ws://10.0.0.93:3281/acp`, one worker per `user+profile` | the control's transport evidence: the page opens **only** `ws://10.0.0.93:3281/acp?as=staff01&profile=<name>` and the gateway logs the worker it forwarded to, with the SSO cookie and our secret masked |
 | per-user goose worker | `/opt/goose-web/bin/goose serve --host 127.0.0.1 --port <free>`, owner `goose-web` | `ps` shows loopback only; home `/srv/goose-web/homes/staff01/{config,data/sessions,state/logs}` |
@@ -349,7 +349,7 @@ with one forced retry.
 ### Prove the Desktop build (box, real fleet)
 
 ```
-python cow/web/prove_desktop.py --url http://10.0.0.93/ --timeout 300    # 36 arms
+python cow/web/prove_desktop.py --url http://10.0.0.93/ --timeout 300    # 42 arms
 python cow/web/prove_backend.py                                          # 12 arms (WSL: bash cow/web/web_up.sh backend)
 python cow/web/test_reaper.py                                            # 5 arms, incl. a sabotage arm
 python cow/web/deploy/preflight.sh                                        # box readiness
