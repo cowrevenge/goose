@@ -9,7 +9,8 @@ import { MainPanelLayout } from './Layout/MainPanelLayout';
 import ChatInput from './ChatInput';
 import { ChatInputCard } from './ChatInputCard';
 import { WEB } from '../web/webFlags';
-import WebFileStrip from '../web/WebFileStrip';
+import WebFilesPanel from '../web/WebFilesPanel';
+import { FolderOpen } from 'lucide-react';
 import { SubagentSessionNotice } from './SubagentSessionNotice';
 import { Button } from './ui/button';
 import { ScrollArea, ScrollAreaHandle } from './ui/scroll-area';
@@ -518,6 +519,26 @@ export default function BaseChat({
 
           <SessionActionsHeader session={session} onSessionChange={updateSession} />
 
+          {/* Web only: the chat's files live in a panel on the right, opened from a button in the header -
+              Claude's artifacts shape, and the reason the composer no longer carries a file list. The
+              session's folder is decided by the backend (backend.chat_folder), so 'this chat' means the
+              folder this chat's cwd points at. See web/WebFilesPanel.tsx. */}
+        {WEB.filePanel ? (
+          <>
+            <button
+              type="button"
+              data-testid="web-files-toggle"
+              title="Chat files"
+              aria-label="Chat files"
+              onClick={() => window.dispatchEvent(new CustomEvent('cow:files-panel-toggle'))}
+              className="absolute right-4 top-3 z-30 rounded-md border border-border/60 bg-background/70 p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <FolderOpen className="h-4 w-4" />
+            </button>
+            <WebFilesPanel sessionId={sessionId} />
+          </>
+        ) : null}
+
           <ScrollArea
             ref={scrollRef}
             className={`flex-1 min-h-0 relative ${contentClassName}`}
@@ -605,11 +626,6 @@ export default function BaseChat({
             onRefresh={() => void refreshSession()}
           />
         ) : null}
-
-        {/* Web only: files this user's chats wrote on the box, each one clickable to download. The agent
-            works on a server this browser has never seen, so Desktop's local paths do not exist here -
-            see web/WebFileStrip.tsx for why this is a strip and not a panel. */}
-        {WEB.fileStrip ? <WebFileStrip refreshKey={messages?.length ?? 0} /> : null}
 
         {isSubagentSession ? null : (
           <ChatInputCard

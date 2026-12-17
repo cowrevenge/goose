@@ -99,7 +99,10 @@ export const useFileDrop = () => {
   );
 
 
-  const addFiles = useCallback((files: FileList | File[]) => {
+  // `sessionId` (web) is the chat this file belongs to. The BACKEND owns homes/<user>/chats/<sid>, so the
+  // browser names the chat and we decide the folder - that is what makes 'files from this chat' true
+  // instead of 'files this person has ever uploaded'.
+  const addFiles = useCallback((files: FileList | File[], sessionId?: string) => {
     if (files.length > 0) {
       const droppedFileObjects: DroppedFile[] = [];
 
@@ -184,7 +187,7 @@ export const useFileDrop = () => {
         // agent read a 40 MB log in full instead of the head we pasted into the message.
         if (WEB.attachNeedsBytes && WEB.attachUploads && !droppedFile.isImage && !droppedFile.error) {
           const id = droppedFile.id;
-          uploadToBox(file).then((r) => {
+          uploadToBox(file, sessionId).then((r) => {
             if (!r) return;
             setDroppedFiles((prev) =>
               prev.map((f) => {
@@ -218,6 +221,14 @@ export const useFileDrop = () => {
                 };
               })
             );
+            // the panel may be open on this chat right now - tell it the folder changed
+            if (!r.error) {
+              try {
+                window.dispatchEvent(new CustomEvent('cow:files-changed'));
+              } catch {
+                /* nothing listening */
+              }
+            }
             if (r.error) {
               toastError({ title: `${file.name}: could not upload it`, msg: r.error });
             }

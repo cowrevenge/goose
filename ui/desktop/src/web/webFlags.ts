@@ -53,10 +53,13 @@ export const WEB = {
    *  (/api/web-config maxUploadMb) so the message and the rule are one number. He asked for this
    *  explicitly: 'create upload limits.. lets say 25MB.. and tell user file is too big!' */
   attachSizeGuard: IS_WEB,
-  /** Web: a strip above the composer listing files this user's chats wrote on the box, each clickable to
-   *  download (/api/files + /api/files/download). Staff asked: 'if chat makes something, the user should
-   *  be able to click it and download it.' */
-  fileStrip: IS_WEB,
+  /** Web: the chat's files in a right-hand panel opened from the header (Claude's artifacts shape), listing
+   *  ONLY this chat's folder. It replaced a strip above the composer that listed every file the user had
+   *  ever uploaded - 'Files from this chat (12)' in a chat with one file (Shane, 2026-12-18). */
+  filePanel: IS_WEB,
+  /** Web: deleting a chat must also delete it SERVER-side (our record, the chat folder, and goose's stored
+   *  session). Measured: ACP session/delete was answered OK and the chat came back on reload. */
+  serverSideDelete: IS_WEB,
   /** Image GENERATION is a different feature (it talks to the local StrataTray on the user's box), so
    *  the Image chip stays off while the attach button is on. Attaching a picture still works: it comes
    *  in as bytes through the same file input. */

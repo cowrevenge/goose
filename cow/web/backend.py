@@ -563,6 +563,21 @@ def ensure_session(user, profile_name, cwd=None, mode=None):
     root = gateway.profile_home(user, p['name'])
     os.makedirs(root, exist_ok=True)
     job = {'user': user, 'profile': p['name']}
+    # ONE FOLDER PER CHAT, decided here and not by the browser (Shane, 2026-12-18: 'if it can already do
+    # per user, it should be able to have chat folders'). The session's cwd is that folder, so a file the
+    # agent writes with a relative path lands in it, uploads go in it, and 'files from this chat' means
+    # exactly that instead of every file the user has ever put on the box.
+    # goose names the session, so we cannot name the folder after the id up front: mint a folder token now
+    # and remember sid -> folder in the home (chat_folder), which is also what survives a restart.
+    chat_token = f'{time.strftime("%Y%m%d-%H%M%S")}-{secrets.token_hex(3)}'
+    chat = os.path.join(CONFIG['homes'], user, CHAT_SUBDIR, chat_token)
+    if cwd:
+        # an explicit cwd from a caller (our own page, a control) still wins; otherwise the chat owns it
+        session_cwd = cwd
+        chat = None
+    else:
+        os.makedirs(chat, exist_ok=True)
+        session_cwd = chat
 
     def on_update(sid, upd):
         s = SESSIONS_DB.get(sid)
@@ -589,7 +604,7 @@ def ensure_session(user, profile_name, cwd=None, mode=None):
                                                       'writeTextFile': False}}})
     except Exception as e:
         raise RuntimeError(f'ACP initialize with the worker failed: {e}')
-    r = acp.request('session/new', {'cwd': cwd or root, 'mcpServers': []}, timeout=240)
+    r = acp.request('session/new', {'cwd': session_cwd or root, 'mcpServers': []}, timeout=240)
     # (a session that outlives its worker re-dials it in redial_session, below)
     if 'error' in r:
         raise RuntimeError(f'session/new failed: {r["error"]}')
@@ -603,7 +618,11 @@ def ensure_session(user, profile_name, cwd=None, mode=None):
         except Exception as e:
             log(f'session/set_mode {mode} failed for {sid}: {e!r} (staying in the default mode)')
     SESSIONS_DB[sid] = {'user': user, 'profile': p['name'], 'title': None,
-                        'acp': acp, 'cwd': cwd or root, 'jobs': [], 'updated': time.time()}
+                        'acp': acp, 'cwd': session_cwd or root, 'jobs': [], 'updated': time.time()}
+    if chat:
+        # sid -> folder, persisted: a backend restart must not orphan the chat's files or make its uploads
+        # unreachable (chat_folder reads this)
+        remember_chat_folder(user, sid, chat)
     log(f'session {sid} user={user} profile={p["name"]} worker={w["port"]}')
     return sid
 
@@ -706,6 +725,110 @@ def _slot_free(user, profile, job_id, cap, pcap):
     if pcap and _profile_running_count(profile, exclude=job_id) >= pcap:
         return False
     return True
+
+
+def _session_store_path(user):
+    """The shared session store this user's chats live in (profile homes reach it by symlink)."""
+    return os.path.join(CONFIG['homes'], user, 'data', 'sessions', 'sessions.db')
+
+
+def session_row_exists(user, sid):
+    """Ownership evidence when our in-memory record is gone (a backend restart empties SESSIONS_DB): the
+    row is in THIS user's store or it is not theirs. Read the copy with its -wal, never immutable=1 - a
+    first attempt did that and SQLite ignored goose's recent writes, so the counts lied."""
+    src = _session_store_path(user)
+    if not os.path.exists(src):
+        return False
+    tmp = f'/tmp/cowweb-ownership-{os.getpid()}.db'
+    try:
+        import sqlite3
+        for suffix in ('', '-wal', '-shm'):
+            if os.path.exists(src + suffix):
+                shutil.copy(src + suffix, tmp + suffix)
+            elif os.path.exists(tmp + suffix):
+                os.remove(tmp + suffix)
+        con = sqlite3.connect(tmp)
+        try:
+            return bool(con.execute('select 1 from sessions where id = ? limit 1', (sid,)).fetchone())
+        finally:
+            con.close()
+    except Exception as e:
+        log(f'session_row_exists({sid}) could not read the store: {e!r}')
+        return False
+    finally:
+        for suffix in ('', '-wal', '-shm'):
+            try:
+                if os.path.exists(tmp + suffix):
+                    os.remove(tmp + suffix)
+            except OSError:
+                pass
+
+
+def purge_session_row(user, sid):
+    """Remove the stored session so it cannot come back on reload.
+
+    Measured on the box (cow/web/probe_delete.py, 2026-12-18): ACP `session/delete` is answered OK, the
+    row is STILL in sessions.db, and session/list keeps returning it - which is exactly 'the chats stay on
+    server/history'. goose owns this file but the goose-web service user does too, and a delete that
+    leaves the history behind is not a delete. Only the one row and its children, only inside this user's
+    store, and a failure says so instead of pretending.
+    """
+    src = _session_store_path(user)
+    if not os.path.exists(src):
+        return 'no store'
+    try:
+        import sqlite3
+        con = sqlite3.connect(src, timeout=10)
+        try:
+            if not con.execute('select 1 from sessions where id = ? limit 1', (sid,)).fetchone():
+                return 'row absent'
+            children = []
+            for table in ('messages', 'usage_ledger'):
+                try:
+                    cols = [c[1] for c in con.execute(f'pragma table_info("{table}")')]
+                except Exception:
+                    continue
+                if 'session_id' in cols:
+                    n = con.execute(f'delete from "{table}" where session_id = ?', (sid,)).rowcount
+                    children.append(f'{table}:{n}')
+            con.execute('delete from sessions where id = ?', (sid,))
+            con.commit()
+            return 'deleted ' + ' '.join(children)
+        finally:
+            con.close()
+    except Exception as e:
+        log(f'purge_session_row({sid}) failed: {e!r}')
+        return f'failed {type(e).__name__}'
+
+
+def delete_session(user, sid, keep_files=False):
+    """Delete a chat for real: goose's live session, goose's stored row, our record and jobs, the folder.
+
+    Ordered goose-first: if the worker refuses, the user still should not see the chat again after a
+    reload, and the return value says what happened instead of claiming a clean delete.
+    """
+    s = SESSIONS_DB.get(sid)
+    owned = bool(s and s.get('user') == user)
+    if not owned and not session_row_exists(user, sid):
+        return None                                   # not theirs: the route answers 403
+    goose = 'not tried'
+    try:
+        acp = (s or {}).get('acp') or redial_session(user, sid)
+        if acp:
+            r = acp.request('session/delete', {'sessionId': sid}, timeout=30)
+            goose = 'deleted' if 'error' not in (r or {}) else f'error {str((r or {}).get("error"))[:90]}'
+    except Exception as e:
+        goose = f'failed {type(e).__name__}: {str(e)[:90]}'
+    store = purge_session_row(user, sid)
+    with LOCK:
+        if s:
+            for jid in list(s.get('jobs') or []):
+                JOBS.pop(jid, None)
+            SESSIONS_DB.pop(sid, None)
+        USER_JOBS[user] = [j for j in USER_JOBS.get(user, []) if j.get('session') != sid]
+    removed = False if keep_files else forget_chat_folder(user, sid)
+    log(f'{user} deleted chat {sid}: goose={goose} store={store} files_removed={removed}')
+    return {'deleted': sid, 'goose': goose, 'store': store, 'files_removed': removed}
 
 
 def start_prompt(user, sid, text):
@@ -897,6 +1020,8 @@ def current_user(handler):
 # Both are scoped to the user's own homes: a path that escapes them is a refusal, not a read.
 
 UPLOAD_SUBDIR = 'uploads'                 # under homes/<user>
+CHAT_SUBDIR = 'chats'                     # under homes/<user>; one folder per chat (see chat_folder)
+CHAT_INDEX = '.goose-web-chats.json'      # session id -> folder, so the mapping survives a restart
 
 
 def _mb(n):
@@ -999,7 +1124,87 @@ def _prune_uploads(dest_dir):
         log('upload prune skipped', repr(e)[:120])
 
 
-def upload_attachment(user, name, text=None, b64=None):
+def _safe_sid(sid):
+    """A session id arrives from the client; it may only ever name a folder inside the user's own chats."""
+    return ''.join(c for c in (sid or '') if c.isalnum() or c in '.-_')[:80]
+
+
+def _chat_index_path(user):
+    return os.path.join(CONFIG['homes'], user, CHAT_SUBDIR, CHAT_INDEX)
+
+
+def _chat_index_read(user):
+    try:
+        with open(_chat_index_path(user), encoding='utf-8') as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _chat_index_write(user, mapping):
+    """Written, not appended: a half-written index would make a chat's files invisible."""
+    path = _chat_index_path(user)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(mapping, fh, indent=0, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def chat_folder(user, sid, create=False):
+    """The ONE folder this chat owns: uploads go here and, because it is also the session's cwd, files the
+    agent writes with relative paths land here too. We decide it, the browser only ever sends the session
+    id - which is why the mapping is persisted: a backend restart must not orphan a chat's files.
+
+    Falls back to chats/<sid> when the index has no entry (an older chat, or an index we lost), so the
+    folder is still predictable and scoped to this user.
+    """
+    if not sid:
+        return None
+    saved = _chat_index_read(user).get(_safe_sid(sid))
+    base = os.path.join(CONFIG['homes'], user, CHAT_SUBDIR)
+    rel = saved or _safe_sid(sid)
+    folder = os.path.join(base, rel)
+    if create:
+        os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def remember_chat_folder(user, sid, folder):
+    try:
+        idx = _chat_index_read(user)
+        idx[_safe_sid(sid)] = os.path.relpath(folder, os.path.join(CONFIG['homes'], user, CHAT_SUBDIR))
+        _chat_index_write(user, idx)
+    except Exception as e:
+        log(f'chat folder index write failed for {sid}: {e!r}')
+
+
+def forget_chat_folder(user, sid):
+    """Delete the chat's folder and its index entry. Refuses anything outside this user's chats tree, so a
+    bad id cannot rm -rf a home."""
+    folder = chat_folder(user, sid)
+    removed = False
+    root = os.path.realpath(os.path.join(CONFIG['homes'], user, CHAT_SUBDIR))
+    if folder:
+        real = os.path.realpath(folder)
+        if real.startswith(root + os.sep) and os.path.isdir(real):
+            try:
+                shutil.rmtree(real)
+                removed = True
+            except OSError as e:
+                log(f'could not remove {real}: {e}')
+    try:
+        idx = _chat_index_read(user)
+        if _safe_sid(sid) in idx:
+            del idx[_safe_sid(sid)]
+            _chat_index_write(user, idx)
+    except Exception:
+        pass
+    return removed
+
+
+def upload_attachment(user, name, text=None, b64=None, session=None):
     """Write one attachment under homes/<user>/uploads and return the path the agent can open.
 
     Returns (result, error). `result` carries an ABSOLUTE path on this box, which is the whole point:
@@ -1024,7 +1229,11 @@ def upload_attachment(user, name, text=None, b64=None):
     if len(raw) > MAX_UPLOAD_BYTES:
         return None, too_big(len(raw))
     home = os.path.join(CONFIG['homes'], user)
-    dest_dir = os.path.join(home, UPLOAD_SUBDIR)
+    # into THIS chat's folder when the composer told us which chat it is, otherwise the user's inbox
+    dest_dir = chat_folder(user, session, create=True) if session else os.path.join(
+        home, UPLOAD_SUBDIR)
+    if not dest_dir:
+        dest_dir = os.path.join(home, UPLOAD_SUBDIR)
     os.makedirs(dest_dir, exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     # never overwrite a file the user uploaded a minute ago: suffix instead
@@ -1060,10 +1269,20 @@ def _display_name(stored):
     return re.sub(r'^\d{8}-\d{6}-', '', stored)
 
 
-def list_user_files(user):
-    """Files this user's agents (and uploads) put on disk, newest first. Skips goose's own state."""
+def list_user_files(user, session=None):
+    """Files this user's agents (and uploads) put on disk, newest first. Skips goose's own state.
+
+    With a session, ONLY that chat's folder: 'Files from this chat (12)' in a chat that has one file was
+    the complaint, because the list was user-wide. Without one, everything under the user's homes (the
+    'all my files' view in the panel).
+    """
     out = []
-    for root in user_home_roots(user):
+    if session:
+        folder = chat_folder(user, session)
+        roots = [folder] if folder and os.path.isdir(folder) else []
+    else:
+        roots = user_home_roots(user)
+    for root in roots:
         root = os.path.realpath(root)
         if not os.path.isdir(root):
             continue
@@ -1158,6 +1377,30 @@ class Handler(BaseHTTPRequestHandler):
                 break
             left -= len(got)
 
+    def do_DELETE(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        q = urllib.parse.parse_qs(parsed.query)
+        user = current_user(self)
+        m = re.fullmatch(r'/api/sessions/([A-Za-z0-9_.:-]+)', path)
+        if m:
+            # 'the delete chat button clears the user chat.. but the chats stay on server/history' - so one
+            # call removes goose's session, the stored row, our record and the chat's folder. ?files=keep
+            # leaves the folder (an audit trail) while still deleting the chat.
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            sid = m.group(1)
+            keep = (q.get('files') or [''])[0] == 'keep'
+            try:
+                out = delete_session(user, sid, keep_files=keep)
+            except Exception as e:
+                log(f'delete {sid} raised {e!r}')
+                return self._send(500, json.dumps({'error': str(e)[:200]}))
+            if out is None:
+                return self._send(403, '{"error":"not your session"}')
+            return self._send(200, json.dumps(out, separators=(',', ':')))
+        return self._send(404, json.dumps({'error': 'no such route'}))
+
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         path, q = u.path, urllib.parse.parse_qs(u.query)
@@ -1247,12 +1490,19 @@ class Handler(BaseHTTPRequestHandler):
                                                'can_edit': True}, indent=2))
         if path == '/api/files':
             # Files this user's chats put on disk, newest first, so the page can offer a click. It is a
-            # LIST of paths inside their own homes - nothing outside is visible or downloadable.
+            # LIST of paths inside their own homes - nothing outside is visible or downloadable. With
+            # ?session=<id> it is ONLY that chat's folder, which is what 'Files from this chat' has to
+            # mean (a user-wide list there was the complaint).
             user = current_user(self)
             if not user:
                 return self._send(401, '{"error":"sign in"}')
+            sid = (q.get('session') or [''])[0]
+            if sid:
+                s = SESSIONS_DB.get(sid)
+                if s and s.get('user') != user:
+                    return self._send(403, '{"error":"not your session"}')
             try:
-                rows = list_user_files(user)
+                rows = list_user_files(user, session=sid or None)
             except Exception as e:
                 log('files list failed', repr(e))
                 return self._send(500, json.dumps({'error': 'could not read your folder'}))
@@ -1372,12 +1622,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             b = self._json_body()
             name = b.get('name') or 'file'
-            result, err = upload_attachment(user, name, text=b.get('text'), b64=b.get('content_base64'))
+            session = (b.get('session') or '').strip()
+            if session:
+                s = SESSIONS_DB.get(session)
+                if s and s.get('user') != user:
+                    return self._send(403, '{"error":"not your session"}')
+            result, err = upload_attachment(user, name, text=b.get('text'), b64=b.get('content_base64'),
+                                            session=session or None)
             if err:
                 code = 413 if 'too big' in err else 400
                 log(f'{user} upload refused: {err}')
                 return self._send(code, json.dumps({'error': err}))
-            log(f'{user} uploaded {result["name"]} -> {result["path"]} ({result["size"]} bytes)')
+            log(f'{user} uploaded {result["name"]} -> {result["path"]} ({result["size"]} bytes)'
+                + (f' for chat {session}' if session else ' (inbox)'))
             return self._send(200, json.dumps(result, separators=(',', ':')))
         if path == '/api/profile':
             # The composer's model chip switching profiles. Applied from the NEXT message on: an

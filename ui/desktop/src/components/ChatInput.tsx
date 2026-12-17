@@ -1639,7 +1639,7 @@ export default function ChatInput({
       reader.readAsDataURL(file);
     } else if (rejectUnsupportedFiles([file]).length > 0) {
       trackFileAttached('file');
-      addLocalFiles([file]);
+      addLocalFiles([file], sessionId ?? undefined);
     }
 
     textAreaRef.current?.focus();

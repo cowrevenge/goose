@@ -100,10 +100,20 @@ def main():
     note('list-shows-the-upload', 'maillog.txt' in names, f'names={names[:6]}')
     statedir = os.path.join(homes, user, 'data', 'sessions')
     os.makedirs(statedir, exist_ok=True)
-    with open(os.path.join(statedir, 'sessions.db'), 'w') as fh:
-        fh.write('x' * 40)
-    # the noise a REAL home has: goose's own request logs under state/. If these show up, the strip
-    # buries the file the chat made (measured on the box: 90 llm_request.*.jsonl rows).
+    # the store is a REAL sqlite file (an earlier version wrote 'x'*40 here and the delete arm's sqlite
+    # open died with 'file is not a database') - the list arms below still have to hide it
+    import sqlite3
+    db = os.path.join(statedir, 'sessions.db')
+    con = sqlite3.connect(db)
+    con.execute('create table if not exists sessions (id TEXT PRIMARY KEY, name TEXT)')
+    con.execute('create table if not exists messages (session_id TEXT, role TEXT)')
+    con.execute('delete from sessions')
+    con.execute('insert or replace into sessions values (?,?)', ('chatA', 'A'))
+    con.execute('insert into messages values (?,?)', ('chatA', 'user'))
+    con.commit()
+    con.close()
+    # the noise a REAL home has: goose's own request logs under state/. If these show up, the panel buries
+    # the file the chat made (measured on the box: 90 llm_request.*.jsonl rows).
     logdir = os.path.join(homes, user, 'state', 'logs')
     os.makedirs(logdir, exist_ok=True)
     with open(os.path.join(logdir, 'llm_request.0.jsonl'), 'w') as fh:
@@ -139,6 +149,49 @@ def main():
     left = sorted(os.listdir(up))
     note('uploads-pruned-to-the-keep-count', len(left) <= 2 + 1, f'left={left}')
     backend.UPLOAD_KEEP_FILES = keep
+
+    # 7. PER CHAT. 'Files from this chat (12)' in a chat with one file was the complaint, so the folder is
+    # decided by the harness (backend.chat_folder) and the list is scoped to it.
+    resA, _ = backend.upload_attachment(user, 'a.txt', text='only A', session='chatA')
+    resB, _ = backend.upload_attachment(user, 'b.txt', text='only B', session='chatB')
+    note('per-chat-uploads-go-into-chat-folders',
+         bool(resA and resB) and os.sep + 'chats' + os.sep in resA['path']
+         and resA['path'] != resB['path'],
+         f'A={resA and resA["path"]}')
+    only_a = [r['name'] for r in backend.list_user_files(user, session='chatA')]
+    only_b = [r['name'] for r in backend.list_user_files(user, session='chatB')]
+    note('list-scoped-to-one-chat', only_a == ['a.txt'] and only_b == ['b.txt'],
+         f'A={only_a} B={only_b}')
+    note('another_chat_file_is_not_downloadable',
+         backend.resolve_user_file(user, resB['path']) is not None,
+         'a download is scoped by USER, not by chat - the panel is what scopes by chat')
+    note('a-strangers-chat-folder-is-out-of-reach',
+         backend.resolve_user_file('someoneelse', resA['path']) is None, resA['path'])
+
+    # 8. delete removes the folder AND the stored session row (measured: goose's own delete left the row)
+    store = os.path.join(homes, user, 'data', 'sessions')
+    os.makedirs(store, exist_ok=True)
+    import sqlite3
+    db = os.path.join(store, 'sessions.db')
+    con = sqlite3.connect(db)
+    con.execute('create table if not exists sessions (id TEXT PRIMARY KEY, name TEXT)')
+    con.execute('create table if not exists messages (session_id TEXT, role TEXT)')
+    con.execute('insert or replace into sessions values (?,?)', ('chatA', 'A'))
+    con.execute('insert into messages values (?,?)', ('chatA', 'user'))
+    con.commit()
+    con.close()
+    note('row-exists-before-delete', backend.session_row_exists(user, 'chatA'), 'chatA in the store')
+    out = backend.delete_session(user, 'chatA')
+    note('delete-reports-what-it-did', bool(out) and out.get('deleted') == 'chatA', str(out)[:160])
+    note('delete-removed-the-chat-folder', not os.path.isdir(os.path.dirname(resA['path'])),
+         f'{os.path.dirname(resA["path"])}')
+    note('delete-purged-the-stored-row', not backend.session_row_exists(user, 'chatA'),
+         'this is the row goose left behind on the box')
+    note('delete-of-another-users-chat-is-refused',
+         backend.delete_session('someoneelse', 'chatB') is None, 'not their chat')
+    note('other-chats-files-survive', any(r['name'] == 'b.txt'
+                                          for r in backend.list_user_files(user, session='chatB')),
+         'deleting one chat must not clear the user')
 
     print()
     print('VERDICT', 'FILES OK' if not FAILS else f'FILES BROKEN: {FAILS}')

@@ -128,6 +128,54 @@ def main():
               if 'huge' in n]
     note('oversize-upload-wrote-nothing', not stored, f'stored={stored}')
 
+    # --- per-chat folders and a delete that deletes (the two things Shane said were wrong) ---------
+    code, s1 = call(a.base, '/api/sessions', 'POST', {'profile': a.profile}, user=a.user, timeout=240)
+    sid1 = s1.get('session_id')
+    code, s2 = call(a.base, '/api/sessions', 'POST', {'profile': a.profile}, user=a.user, timeout=240)
+    sid2 = s2.get('session_id')
+    note('two-chats-created', bool(sid1) and bool(sid2), f'{code} {sid1} {sid2}')
+
+    def upload_into(sid, tag):
+        return call(a.base, '/api/attachments', 'POST',
+                    {'name': f'{tag}.txt', 'session': sid,
+                     'content_base64': base64.b64encode(f'{tag} content'.encode()).decode()},
+                    user=a.user, timeout=120)
+
+    c1, u1 = upload_into(sid1, 'onlychatA')
+    c2, u2 = upload_into(sid2, 'onlychatB')
+    p1 = json.loads(u1 or b'{}').get('path', '')
+    p2 = json.loads(u2 or b'{}').get('path', '')
+    note('upload-lands-in-the-chat-folder',
+         c1 == 200 and '/chats/' in p1 and p1 != p2 and sid1 not in p2,
+         f'A={p1}')
+
+    def listed(sid):
+        c, raw = call(a.base, '/api/files?session=' + urllib.parse.quote(sid), user=a.user)
+        return c, [r.get('name') for r in (json.loads(raw or b'{}').get('files') or [])]
+
+    c1l, names1 = listed(sid1)
+    c2l, names2 = listed(sid2)
+    note('files-list-is-scoped-to-one-chat',
+         c1l == 200 and names1 == ['onlychatA.txt'] and names2 == ['onlychatB.txt'],
+         f'A={names1} B={names2} (user-wide would show both)')
+
+    c3, raw3 = call(a.base, '/api/files/download?path=' + urllib.parse.quote(p2), user=a.user)
+    note('download-still-works-by-path', c3 == 200 and b'onlychatB content' in (raw3 or b''),
+         f'{c3} {raw3[:60]!r}')
+
+    code, mine = call(a.base, '/api/sessions', user=a.user)
+    ids_before = {s.get('id') for s in (json.loads(mine or b'{}').get('sessions') or [])}
+    code, raw = call(a.base, '/api/sessions/' + urllib.parse.quote(sid2), method='DELETE', user=a.user)
+    out = json.loads(raw or b'{}')
+    note('delete-answered', code == 200 and out.get('deleted') == sid2, f'{code} {str(out)[:180]}')
+    c4l, names_after = listed(sid2)
+    note('delete-removed-the-chat-folder', not names_after, f'files left={names_after}')
+    note('delete-left-the-other-chat-alone', listed(sid1)[1] == ['onlychatA.txt'], listed(sid1)[1])
+    code, mine2 = call(a.base, '/api/sessions', user=a.user)
+    ids_after2 = {s.get('id') for s in (json.loads(mine2 or b'{}').get('sessions') or [])}
+    note('delete-removed-it-from-the-list', sid2 not in ids_after2 and sid1 in ids_after2,
+         f'before={len(ids_before)} after={len(ids_after2)}')
+
     print()
     print('VERDICT', 'FILE API OK' if not FAILS else f'FILE API BROKEN: {FAILS}')
     return 0 if not FAILS else 1

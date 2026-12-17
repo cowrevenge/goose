@@ -1347,10 +1347,13 @@ def main():
         else:
             note('uploaded-file-is-openable-by-the-agent', False, 'no upload to open')
 
-        # A file the chat PRODUCES must be clickable. The agent writes one with its own tools; the strip
-        # above the composer must then offer it, and that link must carry the bytes.
+        # A file the chat PRODUCES must be clickable in the panel, and its link must carry the bytes. The
+        # agent writes with a RELATIVE name, so appearing under ?session=<id> is also the proof that the
+        # harness gave this chat its own folder (the session cwd) instead of scattering work in the home.
         OUT_STEM = f'chatmade-{int(time.time())}'
         OUT_MARK = f'PRODUCED-{int(time.time())}'
+        sid_now = cdp.eval(r"""(() => { const m = location.hash.match(/session(?:Id)?=([^&]+)/);
+                                         return m ? decodeURIComponent(m[1]) : ''; })()""") or ''
         wait_idle('before the produce-file turn', 90)
         made = cdp.eval(r"""(async () => {
           if (typeof window.__gooseWebSend !== 'function') return 'no hook';
@@ -1364,13 +1367,19 @@ def main():
         for _ in range(30):
             time.sleep(4)
             strip_hit = cdp.eval(r"""(() => {
-              const s = document.querySelector('[data-testid=web-file-strip]');
-              return s ? (s.innerText || '').replace(/\s+/g, ' ') : ''; })()""") or ''
+              const p = document.querySelector('[data-testid=web-files-panel]');
+              return p ? (p.innerText || '').replace(/\s+/g, ' ') : ''; })()""") or ''
             if OUT_STEM in strip_hit:
                 break
-            code, payload = api_json(a.url, '/api/files', user='staff01')
+            q = ('/api/files' + ('?session=' + urllib.parse.quote(sid_now) if sid_now else ''))
+            code, payload = api_json(a.url, q, user='staff01')
             strip_files = [r.get('name') for r in ((payload or {}).get('files') or [])][:6]
+            if OUT_STEM in ' '.join(strip_files) and 'web-files-panel' not in strip_hit:
+                # the file is on disk in this chat's folder; open the panel so the arm proves the LINK too
+                cdp_click(cdp, '[data-testid=web-files-toggle]', 'open the panel for the produced file')
         note('chat-produced-file-appears-as-a-download', OUT_STEM in strip_hit,
+             f'send={str(made)[:80]!r} session={sid_now[:24]} panel={strip_hit[:160]!r} '
+             f'backend_in_chat_folder={strip_files}')
              f'send={str(made)[:80]!r} strip={strip_hit[:160]!r} backend sees={strip_files}')
 
         link_href = cdp.eval(r"""(() => {
@@ -1390,6 +1399,154 @@ def main():
                 produced_detail = repr(e)[:180]
         note('chat-produced-file-downloads-with-its-bytes', produced_ok,
              f'href={link_href[:120]!r} {produced_detail}')
+
+        cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
+                              if (i) i.value = ''; return 'cleared'; })()""")
+
+        # ---- 'Files from this chat (12)' over the composer was 'way wrong': there is only one file in
+        # that chat. So the composer line is gone (the attachment row already names what you are sending),
+        # and the chat's files live in a right-hand panel opened from the header - Claude's artifacts
+        # shape. The arms below must be able to say NO: two chats, two uploads, and each panel may show
+        # ONLY its own chat's file. (Shane: 'if it can already do per user, it should be able to have chat
+        # folders' - so the folders are decided by the harness, not by the browser.)
+        FILES_STEM_A = f'chatfilesA-{int(time.time())}'
+        FILES_STEM_B = f'chatfilesB-{int(time.time())}'
+
+        def chat_files_panel(_session_id):
+            """Open the header 'Chat files' panel and read its rows from the DOM the user actually sees."""
+            cdp_click(cdp, '[data-testid=web-files-toggle]', 'open the chat files panel')
+            time.sleep(1.5)
+            for _ in range(10):
+                got = cdp.eval(r"""(() => {
+                  const p = document.querySelector('[data-testid=web-files-panel]');
+                  if (!p) return '[]';
+                  return JSON.stringify(Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'))
+                      .map((r) => r.getAttribute('data-testid').replace('web-files-row-', '')));
+                })()""") or '[]'
+                if got != '[]':
+                    return json.loads(got)
+                time.sleep(1.0)
+            return []        def send_in_a_new_chat(text):
+            go_hub(f'a new chat: {text[:28]}')
+            ok = cdp.eval(r"""(async () => {
+              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+              try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [])); }
+              catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+            })()""".replace('%TXT%', json.dumps(text)), timeout=90, attempts=1)
+            wait_idle('after opening a chat', 120)
+            sid = cdp.eval(r"""(() => { const m = location.hash.match(/session(?:Id)?=([^&]+)/);
+                                       return m ? decodeURIComponent(m[1]) : ''; })()""") or ''
+            return ok, sid
+
+        # chat A: type + upload one file
+        okA, sidA = send_in_a_new_chat(f'Remember the word ALPHA-{int(time.time())}. Reply OK.')
+        a_local = os.path.join(attach_dir, f'{FILES_STEM_A}.txt')
+        with open(a_local, 'w', encoding='utf-8') as fh:
+            fh.write(f'chat A only {FILES_STEM_A}\n')
+        go_hub('the chat-A upload') if False else None
+        print('  .. chat A', okA, 'session', sidA, flush=True)
+
+        # chat B: type + upload a different file
+        okB, sidB = send_in_a_new_chat(f'Remember the word BRAVO-{int(time.time())}. Reply OK.')
+        b_local = os.path.join(attach_dir, f'{FILES_STEM_B}.txt')
+        with open(b_local, 'w', encoding='utf-8') as fh:
+            fh.write(f'chat B only {FILES_STEM_B}\n')
+        print('  .. chat B', okB, 'session', sidB, flush=True)
+        note('two-chats-were-created', bool(sidA) and bool(sidB) and sidA != sidB,
+             f'A={sidA} B={sidB}')
+
+        # upload into each chat through the real composer of THAT chat
+        for stem, path, sid, label in ((FILES_STEM_A, a_local, sidA, 'A'),
+                                       (FILES_STEM_B, b_local, sidB, 'B')):
+            cdp.eval(r"""(() => { const h = location.hash.split('?')[0];
+                                  window.location.hash = h + '?resumeSessionId=%S%';
+                                  return window.location.hash; })()"""
+                     .replace('%S%', json.dumps(sid)))
+            time.sleep(2.5)
+            set_attach_files([path])
+            time.sleep(3.0)
+            # send it so the file is genuinely part of this chat
+            cdp.eval(r"""(async () => {
+              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+              try { return 'started=' + String(await window.__gooseWebSend(
+                    'Just acknowledge the attachment.', [], [])); }
+              catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+            })()""", timeout=60, attempts=1)
+            wait_idle(f'after attaching into chat {label}', 150)
+
+        rowsA = chat_files_panel(sidA)
+        rowsB = chat_files_panel(sidB)
+        onlyA = any(FILES_STEM_A in r for r in rowsA) and not any(FILES_STEM_B in r for r in rowsA)
+        onlyB = any(FILES_STEM_B in r for r in rowsB) and not any(FILES_STEM_A in r for r in rowsB)
+        note('chat-files-panel-shows-only-this-chats-files', onlyA and onlyB,
+             f'A={rowsA} B={rowsB}')
+        note('chat-files-panel-counts-what-it-shows',
+             all(len(r) for r in rowsA) and len(rowsA) >= 1,
+             f'rows in A={rowsA}')
+
+        # the composer line must NOT be a user-wide list any more
+        composer_strip = cdp.eval(r"""(() => {
+          const s = document.querySelector('[data-testid=web-file-strip]');
+          return s ? (s.innerText || '') : ''; })()""") or ''
+        note('composer-no-longer-lists-all-my-files', 'Files from this chat' not in composer_strip,
+             f'strip={composer_strip[:120]!r}')
+
+        # deleting a chat must remove it SERVER-side. Drive the REAL buttons (Desktop's sidebar rows carry
+        # no testid; the delete is a button with aria-label 'Delete chat' behind a confirmation modal), then
+        # ask the server what is left - the UI clearing its own list is not evidence of anything.
+        code, mine_before = api_json(a.base, '/api/sessions', user='staff01')
+        ids_before = {s.get('id') for s in (mine_before.get('sessions') or [])}
+        clicked = cdp.eval(r"""(() => {
+          const rows = Array.from(document.querySelectorAll('[data-testid^=web-files-row-]'));
+          void rows;                                       // the files panel is not where delete lives
+          const btns = Array.from(document.querySelectorAll('button'))
+            .filter((b) => (b.getAttribute('aria-label') || '') === 'Delete chat');
+          if (!btns.length) return 'no delete buttons';
+          const r = btns[0].getBoundingClientRect();
+          return JSON.stringify({x: r.x + r.width / 2, y: r.y + r.height / 2, n: btns.length});
+        })()""") or ''
+        print('  .. delete button:', clicked[:120], flush=True)
+        deleted_ok, deleted_detail = False, ''
+        try:
+            if clicked.startswith('{'):
+                pt = json.loads(clicked)
+                for mtype in ('mousePressed', 'mouseReleased'):
+                    cdp.send('Input.dispatchMouseEvent',
+                             {'type': mtype, 'x': pt['x'], 'y': pt['y'], 'button': 'left',
+                              'clickCount': 1, 'buttons': 1 if mtype == 'mousePressed' else 0})
+                time.sleep(1.2)
+                # the confirmation modal, then its destructive confirm
+                conf = cdp.eval(r"""(() => {
+                  const d = document.querySelector('[role=dialog]');
+                  if (!d) return 'no dialog';
+                  const b = Array.from(d.querySelectorAll('button'))
+                    .find((x) => /delete/i.test((x.innerText || '')));
+                  if (!b) return 'no confirm button';
+                  const r = b.getBoundingClientRect();
+                  return JSON.stringify({x: r.x + r.width / 2, y: r.y + r.height / 2});
+                })()""") or ''
+                deleted_detail = f'confirm={conf[:90]}'
+                if conf.startswith('{'):
+                    cpt = json.loads(conf)
+                    for mtype in ('mousePressed', 'mouseReleased'):
+                        cdp.send('Input.dispatchMouseEvent',
+                                 {'type': mtype, 'x': cpt['x'], 'y': cpt['y'], 'button': 'left',
+                                  'clickCount': 1, 'buttons': 1 if mtype == 'mousePressed' else 0})
+                    time.sleep(3.0)
+                    code2, mine_after = api_json(a.base, '/api/sessions', user='staff01')
+                    ids_after = {s.get('id') for s in (mine_after.get('sessions') or [])}
+                    gone = ids_before - ids_after
+                    # and its files must be unreachable, not merely unlisted
+                    files_left = []
+                    for sid in gone:
+                        _c, pl = api_json(a.base, '/api/files?session=' + urllib.parse.quote(sid),
+                                          user='staff01')
+                        files_left += [r.get('name') for r in ((pl or {}).get('files') or [])]
+                    deleted_ok = bool(gone) and not files_left
+                    deleted_detail += f' removed={len(gone)} files_left={files_left}'
+        except Exception as e:
+            deleted_detail = f'{type(e).__name__}: {e!r}'[:200]
+        note('delete-chat-removes-it-server-side', deleted_ok, deleted_detail or clicked[:120])
 
         cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
                               if (i) i.value = ''; return 'cleared'; })()""")

@@ -70,7 +70,7 @@ function readBase64(file: File): Promise<string> {
   });
 }
 
-export async function uploadToBox(file: File): Promise<BoxUpload | null> {
+export async function uploadToBox(file: File, sessionId?: string): Promise<BoxUpload | null> {
   if (!WEB.attachUploads) return null;
   if (WEB.attachSizeGuard && file.size > maxUploadBytes()) {
     // refuse here, in words, so the user is not left staring at a spinner while 60 MB base64s
@@ -82,7 +82,9 @@ export async function uploadToBox(file: File): Promise<BoxUpload | null> {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: file.name, content_base64 }),
+      // the session id, not a path: the backend owns homes/<user>/chats/<sid> and decides where the bytes
+      // go, so a chat's files cannot be scattered by a browser that does not know the layout
+      body: JSON.stringify({ name: file.name, content_base64, ...(sessionId ? { session: sessionId } : {}) }),
     });
     const data = (await res.json().catch(() => ({}))) as BoxUpload & { error?: string };
     if (!res.ok || !data?.path) {
