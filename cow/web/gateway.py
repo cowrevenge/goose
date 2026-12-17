@@ -317,7 +317,20 @@ def worker_for(user, env_extra=None, key=None, home=None, profile=None):
     with LOCK:
         w = WORKERS.get(cache_key)
         if w:
-            return w
+            # A cached worker that has died poisons every later request: the caller connects to its port
+            # and gets ConnectionRefused forever, because nothing else clears the entry. Seen on
+            # sggs-llm-webui right after the workers were killed to switch to per-profile homes - the
+            # gateway kept handing out the dead port and the browser never reloaded. Check liveness here,
+            # at the one place that owns the cache.
+            try:
+                alive = w['proc'].poll() is None
+            except Exception:
+                alive = False
+            if alive:
+                return w
+            log(f'cached worker key={cache_key} is dead (exit={getattr(w["proc"], "returncode", "?")}); '
+                f'starting a fresh one')
+            WORKERS.pop(cache_key, None)
         home = home or os.path.join(STATE['homes'], user)
         os.makedirs(home, exist_ok=True)
         if home != os.path.join(STATE['homes'], user):
