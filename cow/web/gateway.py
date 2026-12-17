@@ -271,6 +271,100 @@ def stamp_thinking(user, method, path, body):
     return json.dumps(msg).encode(), kwargs['enable_thinking']
 
 
+def _ws_take_frame(buf):
+    """One complete client->server WebSocket frame from the front of buf, or None if incomplete.
+
+    Handles only what the ACP client actually sends us: FIN=1, masked, text/binary, payload <= 1 MB.
+    Anything else returns None and the caller passes bytes through untouched, so the relay stays a pipe.
+    """
+    if len(buf) < 2:
+        return None
+    b0, b1 = buf[0], buf[1]
+    if not (b0 & 0x80):                      # fragmented: do not touch
+        return None
+    opcode = b0 & 0x0F
+    if opcode not in (0x1, 0x2):             # continuation/close/ping: leave alone
+        return None
+    if not (b1 & 0x80):                      # unmasked from a client is not what we expect
+        return None
+    ln = b1 & 0x7F
+    i = 2
+    if ln == 126:
+        if len(buf) < i + 2:
+            return None
+        ln = int.from_bytes(buf[i:i + 2], 'big')
+        i += 2
+    elif ln == 127:
+        if len(buf) < i + 8:
+            return None
+        ln = int.from_bytes(buf[i:i + 8], 'big')
+        i += 8
+    if ln > (1 << 20):
+        return None
+    if len(buf) < i + 4 + ln:
+        return None
+    key = buf[i:i + 4]
+    i += 4
+    payload = bytes(buf[i:i + ln])
+    return i + ln, opcode, bytes(c ^ key[j % 4] for j, c in enumerate(payload))
+
+
+def _ws_encode(payload, opcode):
+    """A masked client->server frame (the client MUST mask; the worker will reject it otherwise)."""
+    import os as _os
+    key = _os.urandom(4)
+    ln = len(payload)
+    head = bytearray([0x80 | opcode])
+    if ln < 126:
+        head.append(0x80 | ln)
+    elif ln < (1 << 16):
+        head.append(0x80 | 126)
+        head += ln.to_bytes(2, 'big')
+    else:
+        head.append(0x80 | 127)
+        head += ln.to_bytes(8, 'big')
+    head += key
+    return bytes(head) + bytes(c ^ key[j % 4] for j, c in enumerate(payload))
+
+
+def ws_stamp_stream(user, profile, buf):
+    """Rewrite session/prompt frames as they leave the browser. Returns (bytes_to_send, leftover)."""
+    out = bytearray()
+    while buf:
+        got = _ws_take_frame(buf)
+        if not got:
+            break
+        consumed, opcode, payload = got
+        new = None
+        try:
+            msg = json.loads(payload)
+            if isinstance(msg, dict) and str(msg.get('method', '')).endswith('session/prompt'):
+                params = msg.get('params')
+                if isinstance(params, dict):
+                    meta = params.get('_meta')
+                    if not isinstance(meta, dict):
+                        meta = {}
+                        params['_meta'] = meta
+                    kwargs = meta.get('chat_template_kwargs')
+                    if not isinstance(kwargs, dict):
+                        kwargs = {}
+                        meta['chat_template_kwargs'] = kwargs
+                    if 'enable_thinking' not in kwargs:
+                        kwargs['enable_thinking'] = bool(STATE['thinking'].get(profile, True))
+                    with LOCK:
+                        THINK_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
+                                             'enable_thinking': kwargs['enable_thinking'],
+                                             'via': 'websocket', 'prompt_id': msg.get('id')})
+                    log(f'thinking stamped (ws) user={user} profile={profile} '
+                        f'enable_thinking={kwargs["enable_thinking"]}')
+                    new = json.dumps(msg).encode()
+        except Exception:
+            new = None
+        out += _ws_encode(new, opcode) if new is not None else bytes(buf[:consumed])
+        buf = buf[consumed:]
+    return bytes(out), bytes(buf)
+
+
 def forward_http(user, method, path, headers, body):
     """One request to the user's worker. Returns (worker, connection, response)."""
     w, _used = worker_for_profile(user, profile_of(path))
@@ -459,6 +553,12 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         socks = [self.connection, up]
+        # Stamping runs on the browser->worker direction only, and any surprise (a fragmented frame, an
+        # opcode we do not model, a codec error) turns it OFF for this connection and the bytes resume
+        # flowing untouched - the relay stays a pipe, which is what its original comment demanded.
+        profile = profile_of(self.path)
+        pending = b''
+        rewrite = STATE.get('ws_stamp', True)
         try:
             while True:
                 r, _, _ = select.select(socks, [], [], 30)
@@ -468,7 +568,16 @@ class Handler(BaseHTTPRequestHandler):
                     data = s.recv(65536)
                     if not data:
                         raise EOFError
-                    (up if s is self.connection else self.connection).sendall(data)
+                    if s is self.connection and rewrite:
+                        try:
+                            to_send, pending = ws_stamp_stream(user, profile, pending + data)
+                        except Exception as e:
+                            log(f'ws stamping off for this connection: {e!r}')
+                            rewrite, to_send, pending = False, (pending + data), b''
+                        if to_send:
+                            up.sendall(to_send)
+                    else:
+                        (up if s is self.connection else self.connection).sendall(data)
         except Exception:
             pass
         finally:

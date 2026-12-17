@@ -170,17 +170,33 @@ def main():
         note('sidebar-trimmed', not offered, f'still offered={offered}')
         note('image-chip-inert', st.get('image_disabled'), f'chip says {st.get("image_text")!r}')
         note('model-chip', str(st.get('chip') or '').startswith('sg.gs/'), st.get('chip'))
-        # open it: clicking must list the profiles our backend says are available
-        cdp.eval("""(() => {const c=document.querySelector('[data-testid=web-model-chip]');
-                          if(c) c.click();})()""")
-        time.sleep(1.5)
+        # open it: Radix menus answer POINTER events, not a bare .click() (that produced items=[] and
+        # nearly convinced me the chip was broken)
+        box = cdp.eval("""(() => {const c=document.querySelector('[data-testid=web-model-chip]');
+                          if(!c) return null; const b=c.getBoundingClientRect();
+                          return JSON.stringify({x:b.x+b.width/2, y:b.y+b.height/2});})()""")
+        if box:
+            pt = json.loads(box)
+            for mtype in ('mousePressed', 'mouseReleased'):
+                cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': pt['x'], 'y': pt['y'],
+                                                      'button': 'left', 'clickCount': 1})
+            time.sleep(1.5)
         st2 = json.loads(cdp.eval(JS_STATE) or '{}')
         items = [i for i in (st2.get('chip_items') or []) if i.startswith('web-model-')]
         want = {'web-model-Fast', 'web-model-Deep', 'web-model-Flash'}
         note('chip-lists-profiles', want.issubset(set(items)), f'items={items}')
         # choose Flash from the list - thinking is OFF for that profile, which the stamp arm proves
-        chose = cdp.eval("""(() => {const i=document.querySelector('[data-testid=web-model-Flash]');
-                          if(i){i.click(); return 'clicked Flash';} return 'no Flash item';})()""")
+        fbox = cdp.eval("""(() => {const i=document.querySelector('[data-testid=web-model-Flash]');
+                          if(!i) return null; const b=i.getBoundingClientRect();
+                          return JSON.stringify({x:b.x+b.width/2, y:b.y+b.height/2});})()""")
+        if fbox:
+            fp = json.loads(fbox)
+            for mtype in ('mousePressed', 'mouseReleased'):
+                cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': fp['x'], 'y': fp['y'],
+                                                      'button': 'left', 'clickCount': 1})
+            chose = 'clicked Flash'
+        else:
+            chose = 'no Flash item'
         print(f'  .. chip select: {chose}', flush=True)
         time.sleep(1.2)
 

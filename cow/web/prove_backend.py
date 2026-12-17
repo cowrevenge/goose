@@ -88,7 +88,8 @@ def main():
     code, body, _ = call('GET', '/api/profiles', user='alice')
     names = [p['name'] for p in json.loads(body).get('profiles', [])] if code == 200 else []
     leaks = [t for t in ('10.58.', '10.24.', '127.0.0.1', '"host"', '"model"', ':8000') if t in body]
-    body_str = json.dumps(body, separators=(',', ':')) if isinstance(body, (dict, list)) else str(body)
+    body_str = (json.dumps(body, separators=(',', ':')) if isinstance(body, (dict, list))
+                else str(body))
     R['profiles-hide-endpoints'] = {
         'pass': (code == 200 and set(names) == {'Fast', 'Deep', 'Flash'} and not leaks
                  # the chip needs a display name; the server composes it and it must be OURS, not an
