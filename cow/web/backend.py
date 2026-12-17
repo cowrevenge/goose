@@ -242,6 +242,50 @@ def write_profiles(path, doc):
     CONFIG.update({'profiles': doc['profiles'], 'default': doc.get('default')})
 
 
+def _gateway_origin():
+    """http(s) origin of the gateway service, from what we already know: the ACP URL the browser dials
+    (ws://host:3281/acp), overridable with GOOSE_WEB_GATEWAY_URL. No new required setting, because this
+    is a best-effort invalidation ping, not a dependency."""
+    explicit = (os.environ.get('GOOSE_WEB_GATEWAY_URL') or '').strip()
+    if explicit:
+        return explicit.rstrip('/')
+    acp = (CONFIG.get('acp_url') or '').strip()
+    if not acp:
+        return ''
+    scheme = 'https' if acp.startswith(('wss://', 'https://')) else 'http'
+    rest = re.sub(r'^(wss?|https?)://', '', acp)
+    return f'{scheme}://{rest.split("/")[0]}'
+
+
+def ask_gateway_drop(profile):
+    """Tell the GATEWAY process to drop its workers of one profile.
+
+    gateway.py is imported as a library here (backend.py:45), so each service has its own WORKERS cache.
+    Without this call, an admin edit in Settings > Models only replaced the workers the backend started
+    (the /api/sessions path) and the browser kept talking to a goose still holding the old host, model and
+    context window - the same symptom the per-profile homes fix removed, reached from the other side.
+    Best effort by design: a stale worker is a worse failure than an unanswered ping, and the route itself
+    is loopback-only with an optional shared token.
+    """
+    origin = _gateway_origin()
+    if not origin:
+        log(f'  (no gateway origin known; workers of edited profile {profile} stay in the other process '
+            f'until it restarts - set GOOSE_WEB_GATEWAY_URL or GOOSE_WEB_ACP_URL)')
+        return False
+    tok = (os.environ.get('GOOSE_WEB_INTERNAL_TOKEN') or '').strip()
+    url = f'{origin}/gateway/internal/drop?profile={urllib.parse.quote(profile)}'
+    try:
+        req = urllib.request.Request(url, method='POST',
+                                     headers={'X-Cow-Internal': tok} if tok else {})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            body = r.read().decode('utf-8', 'replace')
+        log(f'  gateway dropped workers of {profile}: {body[:120]}')
+        return True
+    except Exception as e:
+        log(f'  WARNING: gateway drop for {profile} unanswered ({repr(e)[:120]})')
+        return False
+
+
 def apply_profiles_edit(payload, user):
     """Validate, keep the keys the panel never saw, write, and tell the gateway who to drop.
     Returns (status_code, body_dict) so the handler stays thin and this is testable."""
@@ -277,9 +321,10 @@ def apply_profiles_edit(payload, user):
     changed = [n for n in set(before) | set(after) if before.get(n) != after.get(n)]
     for n in changed:
         try:
-            gateway.invalidate_profile(n)
+            gateway.invalidate_profile(n)         # the workers THIS process started
         except Exception as e:
             log(f'WARNING: could not drop workers for edited profile {n} ({e!r})')
+        ask_gateway_drop(n)                        # the browser's, over in the gateway service
     # a user who had picked a model that no longer exists falls back to the default on their next turn
     for u, pref in list(USER_PREF.items()):
         if pref not in after:

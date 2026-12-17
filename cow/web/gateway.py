@@ -890,7 +890,34 @@ class Handler(BaseHTTPRequestHandler):
         return self.serve_static(path)
 
     def do_POST(self):
-        if urlparse(self.path).path.startswith('/acp'):
+        parsed_post = urlparse(self.path)
+        if parsed_post.path == '/gateway/internal/drop':
+            # Cross-process worker invalidation. backend.py imports gateway as a LIBRARY (backend.py:45),
+            # so the two systemd services each hold their OWN WORKERS cache: 'Save' in Settings > Models
+            # runs in the backend process and could only ever drop the workers THAT process started. The
+            # browser's ACP workers live over here, so an edited host/model/window would have kept being
+            # answered by a stale goose until this service restarted - the same 'the GUI is not sending
+            # the other model' symptom, from the other direction. Loopback + optional shared token,
+            # because dropping a worker interrupts a live agent.
+            peer = str(getattr(self, 'client_address', ('',))[0] or '')
+            if not peer.startswith('127.') and peer not in ('::1', 'localhost'):
+                return self._send(403, '{"error":"loopback only"}')
+            tok = (os.environ.get('GOOSE_WEB_INTERNAL_TOKEN') or '').strip()
+            if tok and self.headers.get('X-Cow-Internal') != tok:
+                return self._send(401, '{"error":"bad token"}')
+            q = parse_qs(parsed_post.query)
+            prof = (q.get('profile') or [''])[0]
+            if not prof or prof == '*':
+                # a named profile only: a wild card here would be an easy way to knock every agent over
+                # from a script that got the path wrong
+                return self._send(400, json.dumps({'error': 'profile required, and not *'}))
+            refresh_profiles(force=True)      # we may be the process that did NOT write the file
+            dropped = invalidate_profile(prof)
+            if not tok:
+                log('hint: set GOOSE_WEB_INTERNAL_TOKEN in /etc/default/goose-web to gate '
+                    '/gateway/internal/drop (loopback is checked either way)')
+            return self._send(200, json.dumps({'dropped': dropped, 'profile': prof}))
+        if parsed_post.path.startswith('/acp'):
             return self.proxy('POST')
         return self._send(404, b'{"error":"not found"}')
 

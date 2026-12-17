@@ -199,7 +199,22 @@ def main():
          f'hits in {sid} = {before_hits} after 2 turns at context={real_ctx} '
          f'(any file at all: {len(marker_hits())})')
 
-    # ---- shrink THIS profile's window; the gateway drops that profile's workers on save ------------
+    # The cross-process setup. The Save is handled by the BACKEND, but the browser's ACP workers live in
+    # the GATEWAY process, which keeps its OWN WORKERS cache (gateway.py is a library imported by both
+    # services). Dial the gateway first so there is something to drop - otherwise 'it is gone' is just an
+    # empty cache and proves nothing.
+    def gateway_worker_keys():
+        code, hz = call('/gateway/healthz', base=GATEWAY)
+        return [k for k in ((hz or {}).get('workers') or {}) if k.endswith('+' + PROFILE)]
+
+    call('/acp?profile=' + PROFILE, 'POST',
+         {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+          'params': {'protocolVersion': 1, 'clientCapabilities': {}}},
+         base=GATEWAY, timeout=60)
+    pre_keys = gateway_worker_keys()
+    note('gateway-had-a-worker', bool(pre_keys), f'keys={pre_keys}')
+
+    # ---- shrink THIS profile's window; the save must drop BOTH processes' workers -------------------
     rows = json.loads(json.dumps(original))
     for p in rows:
         if p.get('name') == PROFILE:
@@ -207,22 +222,28 @@ def main():
     if not push(rows, f'{PROFILE} context -> {SMALL}'):
         note('worker-sees-our-limit', False, 'the save did not stick')
     else:
-        time.sleep(3)
-        # the worker must be a NEW process (invalidate_profile dropped the old one) carrying our number
-        code, hz = call('/gateway/healthz', base=GATEWAY)
-        workers = (hz or {}).get('workers') or {}
-        mine = {k: v for k, v in workers.items() if str(k).startswith(USER)}
-        pids = sorted({v.get('pid') for v in mine.values() if v.get('pid')})
-        limits = {}
-        for pid in pids:
-            try:
-                raw = subprocess_cat(pid)
-            except Exception as e:
-                raw = f'err {e!r}'
-            m = re.search(r'GOOSE_CONTEXT_LIMIT=(\d+)', raw or '')
-            limits[pid] = m.group(1) if m else None
-        note('worker-sees-our-limit', any(v == str(SMALL) for v in limits.values()),
-             f'workers={ {k: v.get("home") for k, v in mine.items()} } limits={limits}')
+        stale = True
+        keys = pre_keys
+        for _ in range(12):
+            keys = gateway_worker_keys()
+            if not keys:
+                stale = False
+                break
+            time.sleep(1.5)
+        note('gateway-dropped-its-own-worker', not stale,
+             f'gateway still had workers of {PROFILE}: {keys} (there were {pre_keys})')
+        time.sleep(2)
+        # Ask the PROCESS TABLE, not a cache. Two services import gateway.py as a library, so each keeps
+        # its own WORKERS dict and /gateway/healthz only ever shows the ones the gateway service started -
+        # the first version of this arm read that, found {} and reported the fix as broken. A goose serve
+        # process that exists is the only honest answer to 'what is this user running'.
+        found = running_goose_workers()
+        ours = [f for f in found if f['root'].endswith('__' + PROFILE)]
+        shown = [(f['pid'], f['context'], f['model']) for f in ours]
+        note('worker-sees-our-limit',
+             any(f['context'] == str(SMALL) for f in ours),
+             'goose serve procs=%d for %s=%s (wanted context=%d)'
+             % (len(found), PROFILE, shown, SMALL))
 
     st3 = prompt(sid, long_block(tag='C'))
     st4 = prompt(sid, long_block(tag='D'))
@@ -252,9 +273,36 @@ def main():
     return 0 if not bad else 1
 
 
-def subprocess_cat(pid):
+def proc_environ(pid):
+    """Read a process's environment as ROOT (this script is started with sudo). Note the form: opening
+    the file in the shell (`sudo tr ... < /proc/PID/environ`) evaluates the redirect as the UNPRIVILEGED
+    user - the lesson recorded in deploy/probe-workers.sh - so we open it in-process here."""
     with open(f'/proc/{pid}/environ', 'rb') as fh:
         return fh.read().decode('utf-8', 'replace').replace('\x00', '\n')
+
+
+def running_goose_workers():
+    """Every live `goose serve` process with the three environment values that decide what it answers
+    with. This is the authority for 'did the worker get our profile, our model, our window'."""
+    out = []
+    for entry in os.listdir('/proc'):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            with open(f'/proc/{pid}/cmdline', 'rb') as fh:
+                cmd = fh.read().decode('utf-8', 'replace').replace('\x00', ' ')
+            if 'goose' not in cmd or 'serve' not in cmd:
+                continue
+            env = proc_environ(pid)
+        except Exception:
+            continue                                    # it exited, or it is not ours to read
+        def grab(key):
+            m = re.search(rf'^{key}=(.*)$', env, re.M)
+            return m.group(1).strip() if m else ''
+        out.append({'pid': pid, 'root': grab('GOOSE_PATH_ROOT'), 'model': grab('GOOSE_MODEL'),
+                    'host': grab('OPENAI_HOST'), 'context': grab('GOOSE_CONTEXT_LIMIT')})
+    return out
 
 
 if __name__ == '__main__':
