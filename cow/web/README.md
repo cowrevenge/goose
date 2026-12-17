@@ -16,12 +16,16 @@ Not a demo in WSL any more - this is the box, the fleet, and the staff URL.
 
 | what | where | how it was proven |
 |---|---|---|
-| backend + our page | `systemctl status goose-web`, listens `0.0.0.0:3280`, enabled at boot | `curl http://10.0.0.93/api/profiles` returns names/hints only: **no host, no model, no port, no vendor string** |
-| staff URL | `http://10.0.0.93/` via nginx (`deploy/nginx-goose-web.conf`) | `GET /` 200 (our 4,345 B page), `GET /acp` **404 at the edge too** |
+| backend + the product UI | `systemctl status goose-web`, listens `0.0.0.0:3280`, enabled at boot | `curl http://10.0.0.93/api/profiles` returns names/hints only: **no host, no model, no port, no vendor string** |
+| staff URL | `http://10.0.0.93/` via nginx (`deploy/nginx-goose-web.conf`) | `GET /` 200 serving **`index-web.html` - the Goose Desktop browser build**, `GET /acp` **404 at the edge too** |
+| Goose Desktop in the browser | `pnpm run build:web` → `/opt/goose-web/ui/desktop-dist` (91 files), staged by `deploy/install.sh` | `python cow/web/prove_desktop.py --url http://10.0.0.93/` -> **VERDICT DESKTOP OK** (15 arms: sidebar trimmed, Image chip inert, `sg.gs/<model>` chip listing Fast/Deep/Flash, a real turn on Flash, a **tool card** `Ran a command echo TOOLPROOF-42` with its output, the gateway's own `enable_thinking=false` stamp, and the Settings arms below) |
+| Settings = our models | `src/web/TeamModelsPanel.tsx` ↔ `GET`/`POST /api/admin/profiles`, `/etc/goose-web/profiles.yaml` owned `goose-web:goose-web 660`, `/etc/goose-web` in the unit's `ReadWritePaths` | same control: `settings-nav` (no Agent/App), `settings-models-ours`, `settings-thinking-shown` (Fast on, Flash off), `settings-save-persisted` (edit a hint in the browser, Save, confirmed in the file, restored), `settings-auth-blank` |
+| ACP socket (Desktop's own dial) | `systemctl status goose-web-gateway`, `ws://10.0.0.93:3281/acp`, one worker per `user+profile` | the control's transport evidence: the page opens **only** `ws://10.0.0.93:3281/acp?as=staff01&profile=<name>` and the gateway logs the worker it forwarded to, with the SSO cookie and our secret masked |
 | per-user goose worker | `/opt/goose-web/bin/goose serve --host 127.0.0.1 --port <free>`, owner `goose-web` | `ps` shows loopback only; home `/srv/goose-web/homes/staff01/{config,data/sessions,state/logs}` |
 | no fleet credentials in the agent | `HOME=/var/lib/goose-web/empty` | that dir has **no `.ssh`** |
 | real model, real answer | profile Fast = `qwen4-35b-a3b` @ 10.58.1.2, Deep = `qwen3.8-27b` @ 10.58.1.1, Flash = `qwen3.8-flash-next` @ 10.24.1.1 | `python cow/web/prove_box_chat.py --base http://10.0.0.93:3280 --profile Fast` -> **VERDICT BOX CHAT WORKS** (11 arms, 22 events, marker `PINEAPPLE-REAL-731`, history restored from goose) |
-| staff page in a real browser | `python cow/web/prove_browser.py --mode ui --url http://10.0.0.93/ --user staff01` | **VERDICT BROWSER CHAT WORKS** (7 arms, 0 console errors) - screenshot shows real **tool cards** (`apps: list apps`, `extensionmanager: search available extensions`), a collapsed **Reasoning** block, markdown + fenced code + **copy** button, two auto-titled sessions |
+| the earlier simple page (fallback) | `ui/index.html` + `ui/app.js`, still served when `desktop-dist` is absent | `python cow/web/prove_browser.py --mode ui` -> **VERDICT BROWSER CHAT WORKS** (7 arms, 0 console errors) |
+| backend rules (Linux, stub model) | `bash cow/web/web_up.sh backend` in WSL with our own 1.63.0 linux goose | **VERDICT BACKEND OK** (12 arms, incl. `/acp` 404 on this server, no-identity 401, replay from seq 0, other-user 403, `['running','running','queued']` at the cap, and the two admin-catalogue arms) |
 | box readiness | `bash cow/web/deploy/preflight.sh` (GOOSE=/opt/goose-web/bin/goose) | **VERDICT: this box can host goose-web**, rc=0, including the port row accepting our own running service |
 
 Reproduce from a Windows box with the repo at `C:\goose-src`:
@@ -180,19 +184,71 @@ the transcript comes from goose via `session/load`, not from a table of ours.
   the same port** while the new one died on `Address already in use` - it now kills by path across all
   three tools, refuses to start behind a stranger, and verifies its own pid is alive.
 
+## The product UI is Goose Desktop itself, built for a browser (17 Dec night)
+
+`The web GUI does not look like Goose. Staff should feel like they are in Goose Desktop.` So we do not
+hand-draw a lookalike: `ui/desktop` is built for a browser and only the transport is swapped. Apache-2.0
+notice and Desktop's components, theme, CSS and icons stay theirs.
+
+| Piece | File | What it does |
+|---|---|---|
+| browser entry | `ui/desktop/index-web.html` + `src/web/web.tsx` | clones `renderer.tsx` (IntlProvider, ConfigProvider, ErrorBoundary, `applyThemeTokens()` before first paint, lazy `App`). The HTML sets `window.__GOOSE_WEB__ = true` **before any module**, because ES imports evaluate before the importing module's body. |
+| web build | `ui/desktop/vite.web.config.mts` | same `@tailwindcss/vite` plugin as Desktop's own renderer config, `outDir ../../cow/web/ui/desktop-dist`. `pnpm run build:web`. `deploy/install.sh` stages it and writes `GOOSE_WEB_UI=` into `/etc/default/goose-web`; backend serves `index-web.html` when it is present. |
+| transport | `src/web/preloadShim.ts` | replaces the Electron preload: the 35 `window.electron.*` methods the chat path uses (enumerated, not guessed - see `preload_contract.py`). `getAcpConnectionInfo()` returns **our gateway's** `/acp` URL for this user + profile; `createChatWindow()` routes to Desktop's own `#/pair` with the initial message. |
+| submit seam | `src/web/webSubmit.ts` | one documented entry (`window.__gooseWebSend`) that calls Desktop's own `createSession` + `AppEvents.ADD_ACTIVE_SESSION`, so the automation and the human drive the same code path. |
+| what a browser cannot use | `src/web/webFlags.ts` | the single list: Recipes, Skills, Apps, Scheduler, Extensions manager, working dir, git branch, voice, attachments, the provider model menu, image generation, and the Settings gates below. Every consumer is `!WEB.x && ...`, so **Desktop is unchanged**. |
+| model chip | `src/web/WebModelChip.tsx` | Desktop's own DropdownMenu, showing the server-composed `sg.gs/<model>` and listing what `/api/profiles` says is available (greyed with the reason when a host is down). Selecting POSTs `/api/profile`, drops the cached ACP info and re-dials, so the NEXT message uses that profile. |
+
+### Settings, web build
+
+`App` and `Agent` are gone (they configure this machine's Electron and a local `goosed`; staff have
+neither). `Auth` is blank with a `TODO(shane)` where the decision lives - that tab is where staff will see
+who they are signed in as once the sggs Keycloak realm is the login, so it is emptied, not deleted.
+`Models` is **our** catalogue: `src/web/TeamModelsPanel.tsx` edits name / hint / server / model id /
+context / thinking / max-concurrent, with **Add**, Remove and a Default choice, and it is the only surface
+that may show a host - the staff endpoint never does. It writes through the backend
+(`GET`/`POST /api/admin/profiles`), which validates fail-closed (`errors` name the offending row and
+nothing is written), keeps `profiles.yaml.bak`, preserves keys the panel never rendered, and drops the
+live workers of any profile that changed - a worker's `OPENAI_HOST`/`GOOSE_MODEL` are fixed at `exec`.
+`gateway.py` re-reads the file by mtime, so an edit needs no restart.
+
+Gate: `GOOSE_WEB_ADMIN_MODELS=1` (box default while the app is LAN-only) + a signed-in user.
+TODO: swap that for a Keycloak group once SSO is the login.
+
+### Prove the Desktop build (box, real fleet)
+
+```
+python cow/web/prove_desktop.py --url http://10.0.0.93/ --timeout 300    # 15 arms
+python cow/web/prove_backend.py                                          # 12 arms (WSL: bash cow/web/web_up.sh backend)
+python cow/web/deploy/preflight.sh                                        # box readiness
+```
+`prove_desktop.py` drives real headless Chrome and asserts, among others: the sidebar offers none of
+Recipes/Skills/Apps/Scheduler/Extensions; the Image chip is inert and says `Disabled by admin`; the chip
+reads `sg.gs/...` and lists Fast/Deep/Flash (Radix answers **pointer events**, not `.click()`); the agent
+answers with a token the prompt never contains; a **tool row** appears and the command's own output is on
+the page; the gateway reports what it stamped (`enable_thinking: false` for Flash); Settings has no
+Agent/App, Auth shows none of Desktop's `Provider Credentials` text, and Models lists our profiles with
+the thinking switch state per row - then a hint is edited, **Save** clicked, and the change is confirmed
+server-side before it is restored.
+
 ## Not done yet (do not quote as done)
 
-- **Permission and tool cards with a real model.** The stub never calls a tool, so the tool card and
-  `session/request_permission` renderers are wired (and "Ask before tools" now really sends
-  `session/set_mode: approve`), but no model has exercised them end to end yet.
-- **Real provider.** Everything above ran against the stub so the proof does not depend on a GPU. The first
-  thing on the GUI box is `preflight.sh` (the three `/v1/models` checks prove routing), then point
-  `profiles.yaml` at the real hosts.
+- **Permission cards with a real model.** Tool cards now are (see the `tools-ran` arm above: a real
+  `qwen3.8-flash-next` turn ran `echo TOOLPROOF-42` through the developer extension and the card plus the
+  output rendered). What is still unexercised is `session/request_permission` reaching the browser with a
+  model that wants to write - the answer path (`/api/sessions/:id/permission`) is wired and proven against
+  the stub only.
+- **Real provider.** The box runs against the real fleet (Fast/Deep/Flash above). The WSL controls still
+  use the stub so they never depend on a GPU.
 - **OIDC.** Only `--dev-user` and the nginx `X-Auth-Request-User` path have been exercised; the
   `auth.sg.gs` discovery + group-claim leg is wired but untested until the realm and client exist.
-- `dist/` is gitignored; `build_ui.sh` (clone `formulahendry/acp-ui` @ cd9c3cb464a4, apply
-  `patches/acp-ui-goose-token.patch`, `npm run build:web`) is still to be written. ACP UI is now only the
-  dev harness - the product is `ui/`.
+- `dist/` (the ACP UI dev harness) is gitignored; `build_ui.sh` (clone `formulahendry/acp-ui` @
+  cd9c3cb464a4, apply `patches/acp-ui-goose-token.patch`, `npm run build:web`) is still to be written.
+  ACP UI is only the dev harness now - the product is the Desktop browser build above
+  (`pnpm run build:web` in `ui/desktop`, staged by `deploy/install.sh`).
+- **SSO.** Staff are still identified by nginx/`--dev-user`; the Keycloak `sggs` realm and the
+  `goose-web` client exist (created and read back 10/10) but the login leg is not switched on. Until it
+  is, the Settings > Models panel is gated by the server-side switch, not by a group.
 
 ## Needs from Shane (one line each)
 
