@@ -16,6 +16,9 @@ import {
 
 import { activateExtensionDefault, deleteExtension, toggleExtensionDefault } from './index';
 import type { ExtensionConfig } from '../../../types/extensions';
+// Web build only: one stable Extensions list instead of Desktop's Default/Available split
+// (webFlags.singleExtensionList). Desktop keeps the two sections untouched.
+import { WEB } from '../../../web/webFlags';
 
 const i18n = defineMessages({
   addCustomExtension: {
@@ -206,6 +209,7 @@ export default function ExtensionsSection({
           onToggle={handleExtensionToggle}
           onConfigure={handleConfigureClick}
           disableConfiguration={disableConfiguration}
+          singleList={WEB.singleExtensionList}
           searchTerm={searchTerm}
         />
 

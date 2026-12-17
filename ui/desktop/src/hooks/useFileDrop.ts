@@ -1,6 +1,7 @@
 import { useCallback, useState, useRef, useEffect } from 'react';
 import { compressImageDataUrl, errorMessage } from '../utils/conversionUtils';
 import { isTextFile, MAX_INLINE_TEXT_BYTES } from '../components/composer/attachments';
+import { WEB } from '../web/webFlags';
 import { defineMessages, useIntl } from '../i18n';
 import { toastError } from '../toasts';
 
@@ -20,9 +21,25 @@ export interface DroppedFile {
   dataUrl?: string;
   /** A text file's content, sent inline with the message (small text files only). */
   textContent?: string;
+  /** Web only: read at most this many bytes and say so inside the attachment (a big log file). */
+  truncateAt?: number;
   isLoading?: boolean;
   error?: string;
 }
+
+/**
+ * Web build only (webFlags.WEB). A browser gives us the file's BYTES, never a path the server can open:
+ * `window.electron.getPathForFile()` is '' in the preload shim and the goose worker runs on the sg.gs
+ * box. Text-like files are already fine - FileReader puts the content in the message
+ * (`<attachment name=...>body</attachment>`). The hole was everything else: a `.doc`/`.pdf`/`.zip` came
+ * through as kind 'file' with an EMPTY path, so the model received `<attachment name="report.doc" />`
+ * with nothing to open and the turn errored - the exact failure Shane reported. Rather than send a
+ * reference to a file the server will never see, name the problem and say what to send instead.
+ * Desktop is unchanged (its `GOOSE_EXTERNAL_BACKEND` path already rejects these with its own toast).
+ */
+const WEB_BINARY_NOTE =
+  'A browser can only send the file itself. Attach text (txt, md, csv, log, json, code) or an image - ' +
+  'or paste the text in.';
 
 export const useFileDrop = () => {
   const intl = useIntl();
@@ -51,6 +68,17 @@ export const useFileDrop = () => {
   const rejectUnsupportedFiles = useCallback(
     (files: File[]): File[] => {
       if (window.appConfig?.get('GOOSE_EXTERNAL_BACKEND') !== true) {
+        return files;
+      }
+      // Our web build sets GOOSE_EXTERNAL_BACKEND (web.tsx does it from /api/web-config, measured:
+      // appConfig.get('GOOSE_EXTERNAL_BACKEND') === true on http://10.0.0.93/), and this gate then threw
+      // AWAY every non-image before it could be read - which is the whole 'it errors when I attach text
+      // or doc' complaint, with a message no staff member would understand ('connected to an external
+      // backend'). The premise is wrong for us: a browser HAS the file's bytes, so text travels inline
+      // and images travel as data URLs; only a file that is neither can be sent. So on web, do not
+      // blanket-reject by category - hand it to addFiles, which decides per file and says why when it
+      // refuses. Desktop's real external-goosed case keeps the original behaviour untouched.
+      if (WEB.attachNeedsBytes) {
         return files;
       }
       const rejected = files.filter((file) => !file.type.startsWith('image/'));
@@ -82,14 +110,39 @@ export const useFileDrop = () => {
           const readsText =
             !isImage && isTextFile(file.name, file.type) && file.size <= MAX_INLINE_TEXT_BYTES;
 
+          // Web: a text file BIGGER than the inline cap is still text the user means us to read - that is
+          // the job this GUI exists for (a mail/proxy log to turn into IP lists). Refusing it because it
+          // is over 512 KB would be the worst kind of politeness, so we send the head and SAY so inside
+          // the attachment; the model knows it is partial and the user sees the chip. A non-text file is
+          // different: bytes we cannot interpret and a path the server cannot open is not an attachment,
+          // it is an error, so name the problem instead.
+          const webText = WEB.attachNeedsBytes && !isImage && isTextFile(file.name, file.type);
+          const readsWebText = webText && file.size > MAX_INLINE_TEXT_BYTES;
+          const webUnsendable =
+            WEB.attachNeedsBytes && !isImage && !readsText && !readsWebText && !(path && path.length > 0);
+
           droppedFile = {
             id: `dropped-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
             path,
             name: file.name,
             type: file.type,
             isImage,
-            isLoading: isImage || readsText,
+            isLoading: !webUnsendable && (isImage || readsText || readsWebText),
+            ...(webUnsendable ? { error: WEB_BINARY_NOTE } : {}),
+            ...(readsWebText ? { truncateAt: MAX_INLINE_TEXT_BYTES } : {}),
           };
+
+          // The error lives on the item, and AttachmentRow renders it - but the hub's composer does not
+          // always mount that row (measured: the chip appeared in the sentence while
+          // [data-testid=attachment-row] never existed), which would make a refusal SILENT. A staff
+          // member who clicks attach, picks a file and sees nothing assumes it worked. Toast it too,
+          // with Desktop's own toast helper - the same one rejectUnsupportedFiles uses above.
+          if (webUnsendable) {
+            toastError({
+              title: `${file.name}: ${WEB_BINARY_NOTE}`,
+              msg: `${file.type || 'unknown type'}, ${file.size} bytes`,
+            });
+          }
         } catch (error) {
           console.error('Error processing file:', file.name, error);
           // Create an error file object
@@ -118,12 +171,41 @@ export const useFileDrop = () => {
           };
           // a binary file with a text-like name is sent as its path, like any other file
           reader.onload = () => {
-            const text = String(reader.result ?? '');
-            done(text.includes('\u0000') ? undefined : text);
+            let text = String(reader.result ?? '');
+            if (text.includes('\u0000')) {
+              // not text after all: on Desktop this becomes a path the agent can open; in a browser a
+              // path points at nothing, so the chip carries the reason instead of an empty attachment
+              done(WEB.attachNeedsBytes ? undefined : text);
+              if (WEB.attachNeedsBytes) {
+                setDroppedFiles((prev) =>
+                  prev.map((f) => (f.id === id ? { ...f, error: WEB_BINARY_NOTE } : f))
+                );
+                toastError({ title: `${file.name}: ${WEB_BINARY_NOTE}`,
+                             msg: `${file.type || 'unknown type'}, ${file.size} bytes` });
+              }
+              return;
+            }
+            if (droppedFile.truncateAt && text.length > droppedFile.truncateAt) {
+              // say it out loud rather than let the model believe it saw the whole file
+              text =
+                text.slice(0, droppedFile.truncateAt) +
+                `\n\n[truncated: first ${droppedFile.truncateAt} of ${file.size} bytes of ` +
+                `${file.name} reached the server; the file is on the user's machine, not on this host]`;
+            }
+            done(text);
           };
-          reader.onerror = () => done(undefined);
+          // an unreadable file is not an attachment either way, but only the web has no fallback path
+          reader.onerror = () => {
+            done(undefined);
+            if (WEB.attachNeedsBytes) {
+              setDroppedFiles((prev) =>
+                prev.map((f) => (f.id === id ? { ...f, error: WEB_BINARY_NOTE } : f))
+              );
+            }
+          };
           reader.onabort = () => activeReadersRef.current.delete(reader);
-          reader.readAsText(file);
+          // read the slice, not the whole file: a 200 MB log should not be held in memory to keep 512 KB
+          reader.readAsText(droppedFile.truncateAt ? file.slice(0, droppedFile.truncateAt) : file);
         }
 
         if (droppedFile.isImage && !droppedFile.error) {

@@ -25,11 +25,21 @@ Every arm states the evidence it looked at, and each can say NO:
   image-says-off-only   the Image chip reads just 'Off'; 'Disabled by admin' is a hover tooltip
   context-from-the-model  the counter denominator is the profile's context (262k on Flash), not
                         Desktop's 128000 fallback
-  extensions-page / extensions-catalogue-hidden
-                        the Extensions page is there with Default + Available sections, and the 'Add
-                        custom extension' / 'Browse extensions' buttons are not. Desktop only renders the
-                        'Default Extensions' heading when something is enabled (ExtensionList.tsx:74), so
-                        this is read AFTER a proven switch-on precondition.
+  extensions-single-list / extensions-single-list-count-matches / extensions-catalogue-hidden
+                        ONE 'Extensions (N)' section with every card, neither of Desktop's split headings,
+                        and the heading's N equals the cards in the DOM. (webFlags.singleExtensionList;
+                        staff asked for the split gone because toggling moved cards between sections.)
+  extensions-stay-in-place
+                        the DOM order of the cards is IDENTICAL before and after switching one off - the
+                        toggle changes state, it does not relocate the card. Card ids are
+                        `extension-<kebab-name>`, read from the DOM, not from my memory of the order.
+  attach-button-present / attach-text-shows-a-chip /
+  attach-text-content-reaches-the-model / attach-binary-refused-with-a-reason
+                        the paperclip exists and is clickable; CDP hands the real <input type=file> a
+                        real file so the product's own useFileDrop/FileReader path runs; a text file
+                        shows a chip WITHOUT leaking its content into the composer and its CONTENT
+                        reaches the model (the reply says a word that exists only inside the file);
+                        a .doc is refused with a stated reason instead of erroring mid-turn.
   extensions-switch-on / extensions-switch-persisted / extensions-back-on
                         flipping the Developer card's switch rewrites the config of the home the ACTIVE
                         profile's worker actually reads (?profile= on /gateway/debug-extensions - with one
@@ -49,6 +59,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -116,6 +127,23 @@ def js_page_facts():
                                 return f ? (f.innerText || '').replace(/\s+/g, ' ').slice(-160) : null; })(),
         has_default_extensions: (document.body.innerText || '').includes('Default Extensions'),
         has_available_extensions: (document.body.innerText || '').includes('Available Extensions'),
+        // the web build renders ONE stable list (webFlags.singleExtensionList); these are the card ids
+        // in DOM order, which is how 'do not move them around' is proved rather than eyeballed
+        ext_headings: Array.from(document.querySelectorAll('h2'))
+            .map((e) => (e.innerText || '').trim())
+            .filter((s) => /Extensions( \(\d+\))?$|Default Extensions|Available Extensions/.test(s)),
+        ext_cards: Array.from(document.querySelectorAll('[id^=extension-]'))
+            .map((e) => e.getAttribute('id')),
+        attach_button: (() => {
+            const b = document.querySelector('[data-testid=attach-file-button]');
+            const r = b ? b.getBoundingClientRect() : null;
+            return !!(b && r && r.width && r.height);
+        })(),
+        attach_input: !!document.querySelector('[data-testid=attach-file-input]'),
+        attachment_row: (() => {
+            const r = document.querySelector('[data-testid=attachment-row]');
+            return r ? (r.innerText || '').replace(/\s+/g, ' ').slice(0, 200) : null;
+        })(),
         has_add_custom: (document.body.innerText || '').includes('Add custom extension'),
         has_browse: (document.body.innerText || '').includes('Browse extensions'),
       });
@@ -276,10 +304,25 @@ class Cdp:
         except Exception:
             return None
 
-    def eval(self, expr, timeout=25):
-        r = self.send('Runtime.evaluate',
-                      {'expression': expr, 'returnByValue': True, 'awaitPromise': True}, timeout)
-        return (r.get('result') or {}).get('value')
+    def eval(self, expr, timeout=25, attempts=2):
+        """Runtime.evaluate with a retry.
+
+        Measured: while a long model turn was rendering, one evaluate exceeded 25s and the raised
+        TimeoutError took the arm (and before the guards, the whole run) down - the page was fine, the
+        CDP round trip was slow. A read-only evaluate is safe to ask twice, and 'it timed out twice' is a
+        different fact from 'it never answered', which is what the arm then reports.
+        """
+        last = None
+        for _ in range(max(1, attempts)):
+            try:
+                r = self.send('Runtime.evaluate',
+                              {'expression': expr, 'returnByValue': True, 'awaitPromise': True},
+                              timeout)
+                return (r.get('result') or {}).get('value')
+            except Exception as e:
+                last = e
+                time.sleep(2)
+        raise RuntimeError(f'eval timed out twice: {last!r}')
 
 
 JS_STATE = r"""(() => {
@@ -905,10 +948,16 @@ def main():
             """Click the card's switch until THAT HOME'S config file literally says what we asked for.
             The file is the authority; a switch that only moved on screen is the failure mode."""
             last = None
-            for _ in range(3):
+            for attempt in range(3):
                 state, last = developer_state()
                 if state is want:
                     return True, last
+                if attempt:
+                    # a stale list (we may have navigated while a turn was running) shows a switch that
+                    # no longer matches the file; re-open the page so the click lands on a real control
+                    print('  .. re-opening Extensions to get a live switch', flush=True)
+                    open_extensions()
+                    time.sleep(2.5)
                 s = dev_switch()
                 if not s.get('ok'):
                     return False, {'why': s.get('why'), 'read': last}
@@ -937,12 +986,38 @@ def main():
         ok_on_first, on_detail = set_developer(True)
         time.sleep(2.0)
         ex = json.loads(cdp.eval(js_page_facts()) or '{}')
-        note('extensions-page',
-             bool(ex.get('has_default_extensions')) and bool(ex.get('has_available_extensions')),
-             f'default={ex.get("has_default_extensions")} '
-             f'available={ex.get("has_available_extensions")} (home after ON={on_detail})')
-        note('extensions-switch-on', ok_on_first,
-             f'precondition (start was {start_state}): worker home after ON = {on_detail}')
+        # Shane: 'default and available is weord.. just put them all in same place.. dont move them
+        # around. and turn the on off with the toggle.' So the page must show ONE section with every card,
+        # and neither of Desktop's split headings may come back.
+        headings = ex.get('ext_headings') or []
+        single = [h for h in headings if re.match(r'^Extensions \(\d+\)$', h)]
+        note('extensions-single-list',
+             bool(single) and not ex.get('has_default_extensions')
+             and not ex.get('has_available_extensions'),
+             f'headings={headings} cards={len(ex.get("ext_cards") or [])} '
+             f'(default={ex.get("has_default_extensions")} available={ex.get("has_available_extensions")})')
+        count_in_heading = None
+        for h in single:
+            m = re.match(r'^Extensions \((\d+)\)$', h)
+            count_in_heading = int(m.group(1)) if m else None
+        note('extensions-single-list-count-matches',
+             count_in_heading is not None and count_in_heading == len(ex.get('ext_cards') or []),
+             f'heading says {count_in_heading}, DOM has {len(ex.get("ext_cards") or [])}')
+        # the toggle must change state WITHOUT relocating the card: same DOM order before and after
+        order_before = list(ex.get('ext_cards') or [])
+        ok_off_first, _ = set_developer(False)
+        time.sleep(1.5)
+        ex_after = json.loads(cdp.eval(js_page_facts()) or '{}')
+        order_after = list(ex_after.get('ext_cards') or [])
+        note('extensions-stay-in-place',
+             ok_off_first and bool(order_before) and order_before == order_after,
+             f'{len(order_before)} cards; order changed at '
+             f'{[i for i, (a, b) in enumerate(zip(order_before, order_after)) if a != b][:3]} '
+             f'(developer switched off in the home)')
+        ok_on_again, on_detail_again = set_developer(True)
+        note('extensions-switch-on', ok_on_first and ok_on_again,
+             f'precondition (start was {start_state}): home after ON = {on_detail}, and again after the '
+             f'stay-in-place toggle = {on_detail_again}')
 
         # the OFF is the first arm that must MOVE the file: assert it was not already off, or a page whose
         # switch does nothing still passes.
@@ -964,33 +1039,198 @@ def main():
             })()""".replace('%TXT%', json.dumps(
                 'Use your developer tool to run the shell command: echo '
                 f'{mark} and tell me what it printed.')))
+            # Poll for a completed turn. This arm timed out once at 150s (a real flake, not a product
+            # change: the same arm passed the run before), so the budget is generous and an inconclusive
+            # pass is retried once - 'None' is not an answer about the agent, only about my patience.
             tool_rows = None
-            deadline3 = time.time() + 150
-            while time.time() < deadline3:
-                time.sleep(3)
-                st3 = json.loads(cdp.eval(JS_STATE) or '{}')
-                rows = [r for r in (st3.get('tool_rows') or []) if EXT_OFF_MARK in r or mark in r]
-                busy = cdp.eval(r"""(() => /working on it|Running|Thinking/i.test(
-                            (document.body.innerText || '')))()""")
-                if rows:
-                    tool_rows = rows
-                    break
-                if busy is False and st3.get('body_chars', 0) > 60:
-                    tool_rows = []
-                    break
+            attempts = 0
+            while tool_rows is None and attempts < 2:
+                attempts += 1
+                if attempts > 1:
+                    print(f'  .. developer-OFF probe inconclusive, resending ({attempts})', flush=True)
+                    cdp.eval(r"""(async () => {
+                      if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+                      try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
+                      catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+                    })()""".replace('%TXT%', json.dumps(
+                        'Use your developer tool to run the shell command: echo '
+                        f'{mark} and tell me what it printed.')))
+                deadline3 = time.time() + 240
+                idle_seen = False
+                while time.time() < deadline3:
+                    time.sleep(3)
+                    st3 = json.loads(cdp.eval(JS_STATE) or '{}')
+                    rows = [r for r in (st3.get('tool_rows') or [])
+                            if EXT_OFF_MARK in r or mark in r]
+                    busy = cdp.eval(r"""(() => /working on it|Running a command|Thinking/i.test(
+                                (document.body.innerText || '')))()""")
+                    if rows:
+                        tool_rows = rows
+                        break
+                    if busy is False:
+                        idle_seen = True
+                        if st3.get('body_chars', 0) > 60:
+                            tool_rows = []
+                            break
+                if tool_rows is None:
+                    print(f'  .. attempt {attempts} idle_seen={idle_seen} without a conclusion',
+                          flush=True)
             note('extensions-change-the-agent', tool_rows == [],
-                 f'tool rows with developer OFF = {tool_rows}')
+                 f'tool rows with developer OFF = {tool_rows} (attempts={attempts})')
         else:
             note('extensions-change-the-agent', False, 'never got the switch off')
 
         # the switch only exists on the Extensions page, and the probe just navigated away to the hub:
-        # go back before asking for the third write.
+        # go back before asking for the third write - AFTER the turn settles. Clicking while a turn is
+        # still in flight is how this arm failed once (the switch's ACP call queued behind the prompt and
+        # the file never moved): a flaky instrument is a false accusation.
+        wait_idle('before returning to Extensions', 180)
         print('  .. back to Extensions:', open_extensions(), flush=True)
         time.sleep(3.0)
         pre_on_state, _pre_on_detail = developer_state()
         ok_on, state_on = set_developer(True)
         note('extensions-back-on', ok_on and pre_on_state is not True,
              f'developer enabled went {pre_on_state} -> {state_on}')
+
+        # ---- attach: the paperclip must be there, and a file's CONTENT must reach the model ---------
+        # Shane: '<- the attach button is missing. ( it errors when try to attach text or doc)'. Two
+        # separate claims, so two separate arms: the control exists and is clickable, and the two file
+        # kinds behave differently - text travels as its content, a binary the server can never open is
+        # refused with a reason instead of erroring mid-turn.
+        go_hub('the attach checks')
+        facts = json.loads(cdp.eval(js_page_facts()) or '{}')
+        note('attach-button-present', bool(facts.get('attach_button')) and bool(facts.get('attach_input')),
+             f'button={facts.get("attach_button")} hidden_input={facts.get("attach_input")}')
+
+        def set_attach_files(paths):
+            """Give the real <input type=file> a real file. React's onChange runs from this, so what
+            follows is the product's own code path (useFileDrop -> FileReader), not my simulation."""
+            try:
+                cdp.send('DOM.enable', {})
+                doc = cdp.send('DOM.getDocument', {})
+                q = cdp.send('DOM.querySelector',
+                             {'nodeId': (doc.get('root') or {}).get('nodeId'),
+                              'selector': '[data-testid=attach-file-input]'})
+                if not q.get('nodeId'):
+                    return 'input has no nodeId'
+                cdp.send('DOM.setFileInputFiles', {'files': paths, 'nodeId': q['nodeId']})
+                return f'set {len(paths)} file(s)'
+            except Exception as e:
+                return f'failed: {e!r}'
+
+        attach_dir = tempfile.mkdtemp(prefix='cowwebattach')
+        txt = os.path.join(attach_dir, 'maillog.txt')
+        MARK_ATTACH = f'PARROT-{int(time.time())}'
+        with open(txt, 'w', encoding='utf-8') as fh:
+            fh.write(f'Nov 30 10:00:00 dovecot imap-login: ip=203.0.113.9 {MARK_ATTACH}\n' * 40)
+        print('  ..', set_attach_files([txt]), flush=True)
+        time.sleep(3.0)
+        row = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('attachment_row') or ''
+        # the chip can be rendered by the attachment row OR by Desktop's chip layer behind the textarea
+        # (the hub does not always mount the row - measured with probe_attach.py), so look for the name
+        # in the leaves rather than insisting on one container. It must NOT have leaked the file's
+        # contents into the composer, which is what the marker is for.
+        # A chip, and NOT the toast: the first version of this arm 'passed' on the toast that lists the
+        # files Desktop threw away, because both render the file name. Exclude toast containers, and
+        # exclude any leaf carrying the file's CONTENT (the composer must show a label, not the log).
+        chip_leaves = json.loads(cdp.eval(r"""(() => {
+          const t=(e)=>(e.innerText||'').replace(/\s+/g,' ').trim();
+          const inToast=(e)=>!!e.closest('[data-sonner-toast],[role=status],[role=alert],[data-testid=toaster]');
+          return JSON.stringify(Array.from(document.querySelectorAll('div,span'))
+              .filter((e)=>!e.children.length && /maillog/.test(t(e)) && !inToast(e))
+              .map(t).slice(0,4));
+        })()""") or '[]')
+        # The attachment row is the authoritative surface ('maillog.txt 41 lines'). Loose leaves are a
+        # fallback only, and must not be the main test: the first version demanded a leaf, the row's label
+        # is nested inside a container, and the only leaves that matched were session titles left on the
+        # page from earlier chats - which would have made this arm pass on stale text.
+        token_in_composer = cdp.eval(r"""(() => {
+          const ta = document.querySelector('textarea');
+          return ta ? String(ta.value || '') : ''; })()""") or ''
+        note('attach-text-shows-a-chip',
+             ('maillog.txt' in row and MARK_ATTACH not in row)
+             or ('maillog.txt' in token_in_composer and MARK_ATTACH not in token_in_composer),
+             f'row={row[:110]!r} composer_token={token_in_composer[:60]!r} leaves={chip_leaves[:2]}')
+
+        # The content half. Order learned by being wrong twice: the seam route is the RELIABLE one
+        # (idle connection, one documented call) and pressing Enter on a page that already has a turn in
+        # flight produced `failed: [object Event]` and then CDP eval timeouts - my harness fighting a busy
+        # page, not a product defect. So: seam first with a long CDP budget (a first session/new on goose
+        # is genuinely slow, and 'it needs 90s' is not 'it never answers'), then Enter as the stronger
+        # confirmation if the seam did not answer. The PASS line always says which route proved it.
+        def marker_on_page(timeout, tag):
+            end = time.time() + timeout
+            while time.time() < end:
+                time.sleep(3)
+                try:
+                    if cdp.eval(r"""(() => [...document.querySelectorAll('div,p,span,pre')]
+                                      .filter((e) => !e.children.length)
+                                      .some((e) => (e.innerText || '').includes(%M%)))()"""
+                               .replace('%M%', json.dumps(MARK_ATTACH)), timeout=40, attempts=2):
+                        return True
+                except Exception as e:
+                    print(f'  .. {tag} poll raised {repr(e)[:90]}', flush=True)
+            return False
+
+        content = open(txt, encoding='utf-8').read()
+        got_marker = False
+        via = None
+        sent = None
+        # 1) the documented seam, on a page we have NOT already set a turn running on
+        wait_idle('before the attach seam route', 90)
+        via = 'webSubmit seam (product serializer)'
+        try:
+            sent = cdp.eval(r"""(async () => {
+              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+              try {
+                return 'started=' + String(await window.__gooseWebSend(
+                  'Say the single verification word contained in the attachment, and nothing else.',
+                  [], [{ id: 'proof-1', kind: 'text', label: 'maillog.txt',
+                         content: %CONTENT% }]));
+              } catch (e) { return 'failed: ' + String(e).slice(0, 140); }
+            })()""".replace('%CONTENT%', json.dumps(content[:4000])), timeout=120, attempts=1)
+            got_marker = marker_on_page(180, 'seam')
+        except Exception as e:
+            sent = f'seam raised {e!r}'
+        # 2) the strongest route, if the seam did not answer: press Enter in the composer. The attachment
+        # token is already in the textarea (the product put it there), so Enter goes through Desktop's own
+        # submit -> serializeForModel -> ACP. Measured that it does submit (route becomes
+        # #/pair?resumeSessionId=...); it is just not reliable to run second on a busy connection.
+        if not got_marker:
+            via = 'composer Enter'
+            try:
+                cdp.eval(r"""(() => { const ta=document.querySelector('textarea');
+                                      if (ta) ta.focus(); return 'focused'; })()""")
+                for typ in ('keyDown', 'keyUp'):
+                    cdp.send('Input.dispatchKeyEvent',
+                             {'type': typ, 'key': 'Enter', 'code': 'Enter',
+                              'windowsVirtualKeyCode': 13, 'nativeVirtualKeyCode': 13,
+                              'text': '\r', 'unmodifiedText': '\r'})
+                print('  .. Enter dispatched (route now %s)' % cdp.eval('(() => location.hash)()'),
+                      flush=True)
+                got_marker = marker_on_page(240, 'enter')
+            except Exception as e:
+                print(f'  .. Enter route raised {e!r}', flush=True)
+        note('attach-text-content-reaches-the-model', got_marker,
+             f'route={via} send={str(sent)[:90]!r} word from the file echoed back={got_marker}')
+
+        # a binary the server can never open must be refused with a reason, not blow up the turn
+        doc = os.path.join(attach_dir, 'report.doc')
+        with open(doc, 'wb') as fh:
+            fh.write(b'\xd0\xcf\x11\xe0' + b'\x00\x01\x02\x03' * 200)   # OLE header, NUL bytes inside
+        try:
+            print('  ..', set_attach_files([doc]), flush=True)
+            time.sleep(3.0)
+            row2 = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('attachment_row') or ''
+            body2 = cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
+            said_why = ('browser can only send' in row2) or ('browser can only send' in body2)
+            note('attach-binary-refused-with-a-reason', said_why,
+                 f'attachment row = {row2[:160]!r}')
+        except Exception as e:
+            note('attach-binary-refused-with-a-reason', False, f'probe raised {e!r}')
+        # clear the chips so the profile-switch arms start from an empty composer
+        cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
+                              if (i) i.value = ''; return 'cleared'; })()""")
 
         # ---- switching the model must change WHICH model answers (the 404 Shane hit) --------------
         # Each switch opens the chip, picks a profile, starts a NEW chat and reads the answer. The tell

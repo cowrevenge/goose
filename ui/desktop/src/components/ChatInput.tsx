@@ -1824,6 +1824,8 @@ export default function ChatInput({
       <input
         ref={fileInputRef}
         type="file"
+        // the browser control feeds a real file here with DOM.setFileInputFiles
+        data-testid="attach-file-input"
         onChange={handleFileInputChange}
         style={{ display: 'none' }}
         accept="*/*"
@@ -1971,6 +1973,9 @@ export default function ChatInput({
               <Button
                 type="button"
                 hidden={WEB.hideAttachments}
+                // the browser control clicks this and feeds the hidden input a real file
+                // (DOM.setFileInputFiles), so it needs a stable handle
+                data-testid="attach-file-button"
                 onClick={handleFileSelect}
                 disabled={isFilePickerOpen}
                 variant="ghost"

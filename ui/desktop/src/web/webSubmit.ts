@@ -15,13 +15,23 @@
 import { createSession } from '../sessions';
 import { AppEvents } from '../constants/events';
 import { getInitialWorkingDir } from '../utils/workingDir';
+import { serializeForModel, type ComposerAttachment } from '../components/composer/attachments';
 
 export async function webSendPrompt(
   msg: string,
   images: unknown[] = [],
-  workingDir?: string
+  workingDir?: string,
+  attachments?: ComposerAttachment[]
 ): Promise<string> {
-  const text = (msg || '').trim();
+  const typed = (msg || '').trim();
+  if (!typed && !(attachments || []).length) throw new Error('nothing to send');
+  // Desktop's own serializer, not a hand-built string: an attachment must reach the model exactly as
+  // typing it into the composer would (`<attachment name=...>content</attachment>` after the sentence).
+  // This is the seam the browser control uses to prove a file's CONTENT crosses to the worker - the
+  // controlled textarea cannot be driven headlessly (measured, see the note above), so the picker half
+  // is asserted separately by reading the chip row the file input produces.
+  const sends = attachments || [];
+  const text = sends.length ? serializeForModel(typed, sends).trim() : typed;
   if (!text) throw new Error('nothing to send');
   // goose validates that cwd is absolute (the hub uses window.appConfig.GOOSE_WORKING_DIR, which only
   // Electron's main sets). Our backend hands us the honest one - the per-user home on the box - via
@@ -55,6 +65,9 @@ export async function webSendPrompt(
 
 /** Installed by web.tsx so automation and deep links have one documented entry point. */
 export function installWebSubmit() {
-  (globalThis as Record<string, unknown>).__gooseWebSend = (msg: string, images?: unknown[]) =>
-    webSendPrompt(msg, images || []);
+  (globalThis as Record<string, unknown>).__gooseWebSend = (
+    msg: string,
+    images?: unknown[],
+    attachments?: ComposerAttachment[]
+  ) => webSendPrompt(msg, images || [], undefined, attachments);
 }

@@ -196,7 +196,7 @@ notice and Desktop's components, theme, CSS and icons stay theirs.
 | web build | `ui/desktop/vite.web.config.mts` | same `@tailwindcss/vite` plugin as Desktop's own renderer config, `outDir ../../cow/web/ui/desktop-dist`. `pnpm run build:web`. `deploy/install.sh` stages it and writes `GOOSE_WEB_UI=` into `/etc/default/goose-web`; backend serves `index-web.html` when it is present. |
 | transport | `src/web/preloadShim.ts` | replaces the Electron preload: the 35 `window.electron.*` methods the chat path uses (enumerated, not guessed - see `preload_contract.py`). `getAcpConnectionInfo()` returns **our gateway's** `/acp` URL for this user + profile; `createChatWindow()` routes to Desktop's own `#/pair` with the initial message. |
 | submit seam | `src/web/webSubmit.ts` | one documented entry (`window.__gooseWebSend`) that calls Desktop's own `createSession` + `AppEvents.ADD_ACTIVE_SESSION`, so the automation and the human drive the same code path. |
-| what a browser cannot use | `src/web/webFlags.ts` | the single list: Recipes, Skills, Apps, Scheduler, Extensions manager, working dir, git branch, voice, attachments, the provider model menu, image generation, and the Settings gates below. Every consumer is `!WEB.x && ...`, so **Desktop is unchanged**. |
+| what a browser cannot use | `src/web/webFlags.ts` | the single list: Recipes, Skills, Apps, Scheduler, Extensions manager, working dir, git branch, voice/dictation, image **generation**, the provider model menu, plus the Settings gates and `singleExtensionList` below. **Attachments are NOT in it** - the file picker works in a browser (the bytes travel), so it is kept and the per-file decision moved into `useFileDrop`; see the attach section. Every consumer is `!WEB.x && ...` or an explicit `WEB.x` branch, so **Desktop is unchanged**. |
 | model chip | `src/web/WebModelChip.tsx` | Desktop's own DropdownMenu, showing the server-composed `sg.gs/<model>` and listing what `/api/profiles` says is available (greyed with the reason when a host is down). Selecting POSTs `/api/profile`, drops the cached ACP info and re-dials, so the NEXT message uses that profile. |
 | thinking chip | `src/web/WebThinkingChip.tsx` | the control the web build lost when `ModelsBottomBar` (which owns Desktop's thinking picker) was replaced by our chip: same Brain icon, same classes, `Off/Low/Medium/High`, and it applies the level with Desktop's own `acpSetSessionThinkingEffort` (`session/set_config_option`, configId `thinking_effort`). Remembers **per profile**, because Desktop's single global preference is what let Flash show High while its hint said thinking off. |
 | context number | `src/web/webContextLimit.ts` | the composer's denominator and the worker's `GOOSE_CONTEXT_LIMIT` both come from `profiles.yaml` (30 s cache, invalidated on a profile change) instead of Desktop's 128k fallback. |
@@ -270,6 +270,46 @@ ever wrote `enabled: true`. `ExtensionItem` never reads the prop for the gear (`
 so hiding the catalogue needed `hideButtons` alone. `extensions-change-the-agent` now proves the
 behaviour, not the pixel: with Developer off, a fresh chat asked to run `echo <mark>` produces no tool
 card.
+
+**One list, not two.** Staff asked: `default and available is weord.. just put them all in same place..
+dont move them around. and turn the on off with the toggle.` Desktop splits the page into `Default
+Extensions` / `Available Extensions` and sorts each half, so **flipping a switch moves the card** and you
+lose your place. `WEB.singleExtensionList` renders one `Extensions (N)` section in the order the caller
+already gave (that sort is builtin/bundled/alphabetical and does not look at `enabled`), with the dot green
+when anything is on. `extensions-single-list`, `-count-matches` and `-stay-in-place` prove it from the DOM
+(card ids `extension-<name>` before and after a real switch), and the switch still writes `enabled` to the
+profile's own home.
+
+**Attach is back, and it says why when a file cannot travel.** `WEB.hideAttachments` was `IS_WEB` on the
+theory that a file picker is a machine-local surface; it isn't - `ChatInput` uses a plain
+`<input type=file>` and `useFileDrop` reads the bytes with `FileReader`, so the file's **content** travels
+and no local path is involved. Two things had to change to make it actually work:
+
+- Desktop's own `rejectUnsupportedFiles` gate was firing first. `web.tsx` sets
+  `GOOSE_EXTERNAL_BACKEND` from `/api/web-config` (measured `true` on the box), and that gate threw away
+  **every** non-image with a toast no staff member would parse - `Only images can be attached when
+  connected to an external backend`. That is the `it errors when try to attach text or doc` complaint. On
+  our build it is wrong: the browser has the bytes, so `WEB.attachNeedsBytes` skips the blanket rejection
+  and the decision is made **per file**.
+- A file that is neither image nor text cannot be sent at all, because the only thing the old code could
+  put in the message was a **path** - and a path is meaningless to a goose running on the sg.gs box. It was
+  sent anyway as `<attachment name="report.doc" />` with nothing to open, and the turn errored. Now it is
+  refused with the reason, in the chip **and** a toast (the row is not always mounted; measured):
+  `report.doc: A browser can only send the file itself. Attach text (txt, md, csv, log, json, code) or an
+  image - or paste the text in. application/msword, 804 bytes`.
+- A **text file over the 512 KB inline cap is still sent** - its head - with the truncation said inside the
+  attachment. Refusing a 40 MB dovecot log because it is big would break the job this GUI exists for; the
+  model is told it is partial rather than left to assume. The slice is read from the file, not held whole.
+
+Proved by `attach-button-present`, `attach-text-shows-a-chip` (a chip that is **not** the toast - the first
+version of that arm passed on the toast listing files Desktop had thrown away),
+`attach-text-content-reaches-the-model` (press Enter; the model replies with a word that exists only inside
+the file; if Enter cannot be driven headlessly it falls back to the product's own serializer through the
+documented seam and the PASS line says which route it used) and
+`attach-binary-refused-with-a-reason`. `probe_attach.py` is the instrument that found the real gate: it
+prints `appConfig`, every `input[type=file]`, the toast text and the row, for both a text and a binary file.
+Image **generation** stays off (that one really is a local StrataTray feature); attaching a picture works
+because it arrives as bytes.
 
 Voice/dictation is gone from the page **and** Settings (`WEB.hideDictation`, `WEB.hideVoiceSettings`);
 the Image chip renders just `Off` in Desktop's greyed style with `Disabled by admin` in the hover tooltip

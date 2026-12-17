@@ -14,6 +14,10 @@ const i18n = defineMessages({
     id: 'extensionList.availableExtensions',
     defaultMessage: 'Available Extensions ({count})',
   },
+  allExtensions: {
+    id: 'extensionList.allExtensions',
+    defaultMessage: 'Extensions ({count})',
+  },
   noExtensions: {
     id: 'extensionList.noExtensions',
     defaultMessage: 'No extensions available',
@@ -30,6 +34,9 @@ interface ExtensionListProps {
   onConfigure: (extension: FixedExtensionEntry) => void;
   isStatic?: boolean;
   disableConfiguration?: boolean;
+  /** Web build (webFlags.WEB.singleExtensionList): render everything in ONE section, in the order we
+   *  were given, so switching an extension never relocates its card. See that flag's comment. */
+  singleList?: boolean;
   searchTerm: string;
 }
 
@@ -39,6 +46,7 @@ export default function ExtensionList({
   onConfigure,
   isStatic,
   disableConfiguration: _disableConfiguration,
+  singleList = false,
   searchTerm,
 }: ExtensionListProps) {
   const matchesSearch = (extension: FixedExtensionEntry): boolean => {
@@ -68,6 +76,42 @@ export default function ExtensionList({
   const sortedDisabledExtensions = [...disabledExtensions].sort((a, b) =>
     getFriendlyTitle(a).localeCompare(getFriendlyTitle(b))
   );
+
+  // One section, stable order. `extensions` arrives already sorted by the caller (builtin, bundled,
+  // alphabetical) and that sort does NOT look at `enabled`, so a card keeps its position when the switch
+  // flips - which is the whole point of this branch. The dot is green when anything is on and grey when
+  // nothing is, mirroring Desktop's two headings without splitting the list.
+  if (singleList) {
+    const single = extensions.filter(matchesSearch);
+    const anyOn = single.some((ext) => ext.enabled);
+    return (
+      <div className="space-y-8">
+        {single.length > 0 ? (
+          <div>
+            <h2 className="text-lg font-medium text-text-primary mb-4 flex items-center gap-2">
+              <span className={`w-2 h-2 rounded-full ${anyOn ? 'bg-green-500' : 'bg-gray-400'}`}></span>
+              {intl.formatMessage(i18n.allExtensions, { count: single.length })}
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-2">
+              {single.map((extension) => (
+                <ExtensionItem
+                  key={extension.name}
+                  extension={extension}
+                  onToggle={onToggle}
+                  onConfigure={onConfigure}
+                  isStatic={isStatic}
+                />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="text-center text-text-secondary py-8">
+            {intl.formatMessage(i18n.noExtensions)}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-8">

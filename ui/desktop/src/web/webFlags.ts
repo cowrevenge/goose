@@ -28,9 +28,22 @@ export const WEB = {
   hideVoice: IS_WEB,
   /** Desktop's provider catalogue is meaningless for staff; our profiles replace it (WebModelChip). */
   hideModelMenu: IS_WEB,
-  /** The attach button opens the local file picker (directoryChooser) - nothing to pick in a browser. */
-  hideAttachments: IS_WEB,
-  /** Image generation talks to the local StrataTray on the user's box - not on a staff browser. */
+  /**
+   * Attachments: STAFF NEED THIS and a browser can do it honestly. This was hidden on the theory that a
+   * file picker is a machine-local surface; it isn't - `ChatInput` uses a plain `<input type=file>` and
+   * `useFileDrop` reads the chosen bytes with FileReader, so the file's CONTENT travels in the message
+   * and no local path is involved. What does not travel is a path, so the binary case is handled in
+   * useFileDrop behind WEB (a `.doc`/`.pdf` cannot be opened by a server that never saw the disk - the
+   * old code attached `path: ''` and the turn failed with an unhelpful error, which is what Shane hit).
+   * Images already work (dataUrl). See webFlags notes in useFileDrop.
+   */
+  hideAttachments: false,
+  /** True when the agent runs somewhere this browser cannot hand a PATH to (our box, not a local
+   *  goosed). useFileDrop uses it to refuse a file whose bytes it cannot inline - see that file. */
+  attachNeedsBytes: IS_WEB,
+  /** Image GENERATION is a different feature (it talks to the local StrataTray on the user's box), so
+   *  the Image chip stays off while the attach button is on. Attaching a picture still works: it comes
+   *  in as bytes through the same file input. */
   imageDisabled: IS_WEB,
   /**
    * Settings (see components/settings/SettingsView.tsx). Staff should still feel they are in Desktop,
@@ -54,6 +67,15 @@ export const WEB = {
    * catalogue page is Desktop's docs site. So the two buttons go, the toggles stay.
    */
   hideExtensionCatalog: IS_WEB,
+  /**
+   * ONE list, not 'Default Extensions' over 'Available Extensions'. Desktop splits by enabled and sorts
+   * each half, so flipping a switch MOVES the card to the other section - staff lose their place, and
+   * Shane's instruction was explicit: put them all in the same place, do not move them around, and let
+   * the toggle be the on/off. The order here is the order the server returned (builtin first, then
+   * bundled, then alphabetical - ExtensionsSection's own sort), and it does not depend on enabled, so a
+   * card sits still when you switch it. The switch itself is unchanged: it still writes `enabled`.
+   */
+  singleExtensionList: IS_WEB,
   /** The Extensions nav item / route stay visible on web even though the composer's extension picker
    *  (BottomMenuExtensionSelection) does not - a per-chat selector next to the model chip would compete
    *  with the Profiles chip, and staff set this once in Settings. */
