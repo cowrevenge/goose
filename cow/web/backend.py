@@ -921,9 +921,11 @@ MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024    # streamed, but never slurp a whole di
 # uploads are the only place a browser can fill our disk, so keep the pile bounded
 UPLOAD_KEEP_FILES = 300
 UPLOAD_KEEP_BYTES = 2 * 1024 * 1024 * 1024
-# goose's own state, never the user's work - the strip must not show a config tree
-FILE_SKIP_DIRS = {'config', 'data', '.git', 'node_modules', '__pycache__', '.venv', 'venv', '.cache',
-                  '.cargo', 'target'}
+# goose's own state, never the user's work - the strip must not show a config tree. 'state' and 'logs'
+# are measured noise: a real home on the box is full of goose's own state/logs/llm_request.*.jsonl and
+# per-day cli logs, which flooded the strip and buried the file the chat actually made.
+FILE_SKIP_DIRS = {'config', 'data', 'state', 'logs', '.git', 'node_modules', '__pycache__',
+                  '.venv', 'venv', '.cache', '.cargo', 'target'}
 # and not the files goose keeps at the TOP of a home either (they are provider state, not the user's work)
 FILE_SKIP_ROOT = {'config.yaml', 'config.yml', 'config.toml', 'sessions.db', 'sessions.db-wal',
                   'sessions.db-shm', 'goose.log'}

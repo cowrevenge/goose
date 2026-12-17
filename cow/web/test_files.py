@@ -102,12 +102,19 @@ def main():
     os.makedirs(statedir, exist_ok=True)
     with open(os.path.join(statedir, 'sessions.db'), 'w') as fh:
         fh.write('x' * 40)
+    # the noise a REAL home has: goose's own request logs under state/. If these show up, the strip
+    # buries the file the chat made (measured on the box: 90 llm_request.*.jsonl rows).
+    logdir = os.path.join(homes, user, 'state', 'logs')
+    os.makedirs(logdir, exist_ok=True)
+    with open(os.path.join(logdir, 'llm_request.0.jsonl'), 'w') as fh:
+        fh.write('{"secret":"prompt"}\n' * 30)
     with open(os.path.join(homes, user, 'config.yaml'), 'w') as fh:
         fh.write('model: secret\n' * 40)
     rows2 = backend.list_user_files(user)
     names2 = [r['name'] for r in rows2]
     note('list-hides-goose-state',
-         'sessions.db' not in names2 and 'config.yaml' not in names2,
+         'sessions.db' not in names2 and 'config.yaml' not in names2
+         and not any('llm_request' in n or n.endswith('.log') for n in names2),
          f'names={names2[:8]}')
     # a profile home is the agents' working directory, so its files must be listable too
     phome = backend.gateway.profile_home(user, 'Fast')
