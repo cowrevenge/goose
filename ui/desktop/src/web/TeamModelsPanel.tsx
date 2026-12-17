@@ -350,6 +350,12 @@ export function TeamModelsPanel() {
                     disabled={saving || !canEdit}
                     data-testid={`team-model-thinking-${r.name || i}`}
                     id={`team-model-thinking-${i}`}
+                    /* Desktop's own second Switch variant. The default one paints the track and the
+                       thumb with the SAME token (background-primary), so in the dark theme a checked
+                       switch is indistinguishable from an unchecked one - the arm read aria-checked
+                       true for Fast while the screenshot showed no visible thumb. 'mono' is Desktop's
+                       visible pair (white track / black thumb in dark), so staff can read the state. */
+                    variant="mono"
                   />
                   <label
                     htmlFor={`team-model-thinking-${i}`}
