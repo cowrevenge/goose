@@ -10,6 +10,35 @@ Decided 2026-12-17: our web UI runs on **Linux**, sits on **sg.gs** servers, and
 `goose-web serve` **refuses to start off Windows** (its per-user sandbox is MXC/AppContainer). Everything
 else below is ours.
 
+## LIVE on sggs-llm-webui (10.0.0.93) as of 2026-12-17
+
+Not a demo in WSL any more - this is the box, the fleet, and the staff URL.
+
+| what | where | how it was proven |
+|---|---|---|
+| backend + our page | `systemctl status goose-web`, listens `0.0.0.0:3280`, enabled at boot | `curl http://10.0.0.93/api/profiles` returns names/hints only: **no host, no model, no port, no vendor string** |
+| staff URL | `http://10.0.0.93/` via nginx (`deploy/nginx-goose-web.conf`) | `GET /` 200 (our 4,345 B page), `GET /acp` **404 at the edge too** |
+| per-user goose worker | `/opt/goose-web/bin/goose serve --host 127.0.0.1 --port <free>`, owner `goose-web` | `ps` shows loopback only; home `/srv/goose-web/homes/staff01/{config,data/sessions,state/logs}` |
+| no fleet credentials in the agent | `HOME=/var/lib/goose-web/empty` | that dir has **no `.ssh`** |
+| real model, real answer | profile Fast = `qwen4-35b-a3b` @ 10.58.1.2, Deep = `qwen3.8-27b` @ 10.58.1.1, Flash = `qwen3.8-flash-next` @ 10.24.1.1 | `python cow/web/prove_box_chat.py --base http://10.0.0.93:3280 --profile Fast` -> **VERDICT BOX CHAT WORKS** (11 arms, 22 events, marker `PINEAPPLE-REAL-731`, history restored from goose) |
+| staff page in a real browser | `python cow/web/prove_browser.py --mode ui --url http://10.0.0.93/ --user staff01` | **VERDICT BROWSER CHAT WORKS** (7 arms, 0 console errors) - screenshot shows real **tool cards** (`apps: list apps`, `extensionmanager: search available extensions`), a collapsed **Reasoning** block, markdown + fenced code + **copy** button, two auto-titled sessions |
+| box readiness | `bash cow/web/deploy/preflight.sh` (GOOSE=/opt/goose-web/bin/goose) | **VERDICT: this box can host goose-web**, rc=0, including the port row accepting our own running service |
+
+Reproduce from a Windows box with the repo at `C:\goose-src`:
+
+```
+python D:\Projects\Working\webapp\ship_box.py --sha <sha> --run 'sudo bash /home/opsadmin/goose-webui/cow/web/deploy/install.sh --force'
+python D:\Projects\Working\webapp\configure_box.py restart
+python cow\web\prove_box_chat.py --base http://10.0.0.93:3280 --profile Fast
+python cow\web\prove_browser.py --mode ui --url http://10.0.0.93/ --user staff01
+```
+
+Keycloak: realm `sggs` (access token 300 s, SSO idle 8 h, max 12 h), confidential client `goose-web`
+(redirect `http://10.0.0.93/*`), group `llm-users`, mapper `groups-claim` - created and **read back** by
+`python D:\Projects\Working\webapp\kc_admin.py` (10/10 PASS). Still to flip for SSO go-live: create staff
+users in `llm-users`, uncomment the `auth_request` block in the nginx file, and clear
+`GOOSE_WEB_DEV_USER` in `/etc/default/goose-web`.
+
 ## goose ships no Web UI (checked, not assumed)
 
 | Where I looked | Result |
