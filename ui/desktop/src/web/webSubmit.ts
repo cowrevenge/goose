@@ -42,11 +42,11 @@ export async function webSendPrompt(
 
   // Same view the hub switches to, with the same route state App.tsx PairRoute reads.
   try {
-    location.hash = '#/pair';
+    window.location.hash = '#/pair';
     const state = { ...((window.history && window.history.state) || {}), initialMessage,
                     resumeSessionId: session.id };
     window.history.replaceState(state, '');
-    window.dispatchEvent(new PopStateEvent('popstate', { state }));
+    window.dispatchEvent(new window.PopStateEvent('popstate', { state }));
   } catch (e) {
     console.warn('[web] navigation to the chat view failed', e);
   }

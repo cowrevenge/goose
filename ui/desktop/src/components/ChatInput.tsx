@@ -16,6 +16,8 @@ import { LoopToggle } from './bottom_menu/LoopToggle';
 import { ImageModelPicker } from './bottom_menu/ImageModelPicker';
 import { WEB } from '../web/webFlags';
 import { WebModelChip } from '../web/WebModelChip';
+import { WebThinkingChip } from '../web/WebThinkingChip';
+import { webProfileContextLimit } from '../web/webContextLimit';
 import { cn } from '../utils';
 import { useModelAndProvider } from './ModelAndProviderContext';
 import { acpGetProviderDetails } from '../acp/providers';
@@ -884,6 +886,16 @@ export default function ChatInput({
   // Load providers and get current model's token limit
   const loadProviderDetails = async () => {
     try {
+      // Web build: staff have no Desktop provider catalogue, so every resolution below would fall
+      // through to TOKEN_LIMIT_DEFAULT and the composer would read '0 / 128k' for a 262k model. Ask OUR
+      // backend for the context the profile's vLLM server was actually started with (cow/web/profiles.yaml).
+      if (WEB.contextFromProfiles) {
+        const profileLimit = await webProfileContextLimit();
+        if (profileLimit) {
+          setTokenLimit(profileLimit);
+          return;
+        }
+      }
       if (sessionId) {
         setTokenLimit(0);
         return;
@@ -942,6 +954,16 @@ export default function ChatInput({
     loadProviderDetails();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveModel, effectiveProvider, configModel, configProvider, sessionId]);
+
+  // The profile chip switching models also changes the context window (each profile is a different
+  // vLLM server), so re-read the limit when it says it switched.
+  useEffect(() => {
+    if (!WEB.contextFromProfiles) return;
+    const onProfile = () => void loadProviderDetails();
+    window.addEventListener('cowweb:profile-changed', onProfile);
+    return () => window.removeEventListener('cowweb:profile-changed', onProfile);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (contextLimit === undefined) {
@@ -1902,7 +1924,15 @@ export default function ChatInput({
           {/* Row 1: model selector (with the thinking picker) - on the web build our profiles replace
               Desktop's provider catalogue (WebModelChip), styled with the same dropdown primitives. */}
           {WEB.hideModelMenu ? (
-            <WebModelChip disabled={isSubmissionBusy || queueProcessingBlocked} />
+            <>
+              <WebModelChip disabled={isSubmissionBusy || queueProcessingBlocked} />
+              {/* Desktop keeps the thinking picker inside the bar we replaced, so the web build would
+                  have lost it with the provider menu. Same control, same seams, next to the chip. */}
+              <WebThinkingChip
+                sessionId={sessionId}
+                disabled={isSubmissionBusy || queueProcessingBlocked}
+              />
+            </>
           ) : (
             <Tooltip>
               <div>
@@ -2025,8 +2055,10 @@ export default function ChatInput({
             />
           )}
 
-          {/* Right: mic — ghost icon, no background when idle */}
-          {dictationProvider && (
+          {/* Right: mic — ghost icon, no background when idle.
+              Web: dictation records on THIS machine and transcribes with a locally-held provider key;
+              a staff tab has neither, so the button is not rendered at all (WEB.hideDictation). */}
+          {!WEB.hideDictation && dictationProvider && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button

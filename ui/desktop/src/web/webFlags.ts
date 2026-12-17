@@ -47,4 +47,24 @@ export const WEB = {
   hideAppSettings: IS_WEB,
   blankAuthSettings: IS_WEB,
   useTeamModels: IS_WEB,
+  /**
+   * Extensions: staff DO need this page - which tools their agent has is the whole job (shell, files,
+   * memory) - so the nav item, the route and the two toggle sections stay. What a browser cannot do is
+   * add an MCP server of its own: that means a command line on the machine running goose, and the
+   * catalogue page is Desktop's docs site. So the two buttons go, the toggles stay.
+   */
+  hideExtensionCatalog: IS_WEB,
+  /** The Extensions nav item / route stay visible on web even though the composer's extension picker
+   *  (BottomMenuExtensionSelection) does not - a per-chat selector next to the model chip would compete
+   *  with the Profiles chip, and staff set this once in Settings. */
+  keepExtensionsNav: IS_WEB,
+  /** Dictation (the composer mic) records on THIS machine and transcribes through a provider key held
+   *  locally; live voice needs a local audio pipeline. Neither exists in a staff browser tab, so the
+   *  mic is not shown at all - not greyed. */
+  hideDictation: IS_WEB,
+  hideVoiceSettings: IS_WEB,
+  /** Desktop shows `0 / 128k` because 128000 is its fallback when no provider metadata resolves a
+   *  context. Staff have no Desktop provider: the number has to come from OUR profile (the context the
+   *  vLLM server was actually started with) or from the worker's own usage report. */
+  contextFromProfiles: IS_WEB,
 } as const;

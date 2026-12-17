@@ -1,5 +1,6 @@
 import { ModeSection } from '../mode/ModeSection';
 import { DictationSettings } from '../dictation/DictationSettings';
+import { WEB } from '../../../web/webFlags';
 import { SecurityToggle } from '../security/SecurityToggle';
 import { ResponseStylesSection } from '../response_styles/ResponseStylesSection';
 import { ShowThinkingSetting } from '../response_styles/ShowThinkingSetting';
@@ -52,8 +53,11 @@ export default function ChatSettingsSection() {
 
       <Card className="pb-2 rounded-lg">
         <CardContent className="px-2">
-          <LiveVoiceSettings />
-          <DictationSettings />
+          {/* web: live voice and dictation both record on THIS machine and transcribe with a key held
+              locally - a staff browser tab has neither, so the settings are not offered either
+              (WEB.hideVoiceSettings). Spellcheck is the browser's own and stays. */}
+          {!WEB.hideVoiceSettings && <LiveVoiceSettings />}
+          {!WEB.hideVoiceSettings && <DictationSettings />}
           <SpellcheckToggle />
         </CardContent>
       </Card>

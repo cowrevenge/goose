@@ -43,7 +43,7 @@ export const NAV_ITEMS: NavItem[] = ALL_NAV_ITEMS.filter(
       (item.id === 'skills' && WEB.hideSkills) ||
       (item.id === 'apps' && WEB.hideApps) ||
       (item.id === 'scheduler' && WEB.hideScheduler) ||
-      (item.id === 'extensions' && WEB.hideExtensionManager)
+      (item.id === 'extensions' && WEB.hideExtensionManager && !WEB.keepExtensionsNav)
     ),
 );
 

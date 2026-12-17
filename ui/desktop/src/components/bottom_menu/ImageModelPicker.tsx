@@ -9,6 +9,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/Tooltip';
 
 const i18n = defineMessages({
   image: { id: 'imageModelPicker.image', defaultMessage: 'Image' },
@@ -127,21 +128,26 @@ export function ImageModelPicker({ isLoading }: ImageModelPickerProps) {
       : shortImageModelName(current as string);
 
   if (WEB.imageDisabled) {
-    // Same chip, same classes, same place in the bar as Desktop - inert, greyed, and honest about why.
+    // Same chip, same classes, same place in the bar as Desktop - inert and greyed. It says just 'Off'
+    // (what it IS); the reason is a hover tooltip, because a permanent 'Disabled by admin' next to every
+    // control is what makes a tool look broken rather than configured.
     return (
-      <span
-        data-testid="image-model-picker"
-        data-disabled-by-admin="true"
-        aria-disabled="true"
-        title={intl.formatMessage(i18n.disabledByAdmin)}
-        className="flex items-center text-text-primary/35 cursor-not-allowed select-none"
-      >
-        <ImageIcon className="mr-1 h-4 w-4 flex-shrink-0" />
-        <span className="text-xs">{intl.formatMessage(i18n.off)}</span>
-        <span className="ml-1 text-[10px] text-text-secondary">
-          {intl.formatMessage(i18n.disabledByAdmin)}
-        </span>
-      </span>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span
+            data-testid="image-model-picker"
+            data-disabled-by-admin="true"
+            aria-disabled="true"
+            className="flex items-center text-text-primary/35 cursor-not-allowed select-none"
+          >
+            <ImageIcon className="mr-1 h-4 w-4 flex-shrink-0" />
+            <span className="text-xs">{intl.formatMessage(i18n.off)}</span>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="top">
+          <p>{intl.formatMessage(i18n.disabledByAdmin)}</p>
+        </TooltipContent>
+      </Tooltip>
     );
   }
 

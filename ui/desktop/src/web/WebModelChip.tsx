@@ -22,6 +22,7 @@ import {
 } from '../components/ui/dropdown-menu';
 import { reconnectAcpAfterSystemResume } from '../acp/acpConnection';
 import { cn } from '../utils';
+import { invalidateWebProfileContext } from './webContextLimit';
 
 interface ProfileEntry {
   name: string;
@@ -30,6 +31,9 @@ interface ProfileEntry {
   reason?: string | null;
   label?: string;
   active?: boolean;
+  /** tokens; what the profile's vLLM server was started with. Read by the composer's counter
+   *  (webContextLimit.ts) - a count, not an endpoint, so it is allowed on this endpoint. */
+  context?: number;
 }
 
 export function WebModelChip({ disabled }: { disabled?: boolean }) {
@@ -77,6 +81,9 @@ export function WebModelChip({ disabled }: { disabled?: boolean }) {
         return;
       }
       setActive(name);
+      // The context window belongs to the model we just switched to, so the counter must re-read it.
+      invalidateWebProfileContext();
+      window.dispatchEvent(new CustomEvent('cowweb:profile-changed', { detail: { profile: name } }));
       // The socket carries the profile (gateway starts one worker per user+profile), so re-dial it.
       const shim = (window as unknown as {
         electron?: { __resetAcpConnectionInfo?: () => void };

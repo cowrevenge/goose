@@ -784,6 +784,10 @@ class Handler(BaseHTTPRequestHandler):
                 reason = None if ok else str(detail or '').replace(str(p.get('host', '')), 'endpoint')[:120]
                 out.append({'name': p['name'], 'hint': p.get('hint', ''), 'available': ok,
                             'reason': reason,
+                            # a token COUNT, not an endpoint: it is what the composer's counter shows
+                            # instead of Desktop's 128k fallback (src/web/webContextLimit.ts), and it is
+                            # the GOOSE_CONTEXT_LIMIT we hand the worker.
+                            'context': int(p['context']) if p.get('context') else None,
                             'thinking_default': 'off' if str(p.get('thinking', 'on')).lower()
                             in ('off', 'false', 'no', '0') else 'on',
                             # what the composer chip shows. Server-composed from the model we chose, so

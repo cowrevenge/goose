@@ -1,5 +1,6 @@
 import { View, ViewOptions } from '../../utils/navigationUtils';
 import ExtensionsSection from '../settings/extensions/ExtensionsSection';
+import { WEB } from '../../web/webFlags';
 import type { ExtensionConfig } from '../../types/extensions';
 import { MainPanelLayout } from '../Layout/MainPanelLayout';
 import { Button } from '../ui/button';
@@ -142,25 +143,29 @@ export default function ExtensionsView({
               {intl.formatMessage(i18n.defaultNote)}
             </p>
 
-            {/* Action Buttons */}
-            <div className="flex gap-4 mb-8">
-              <Button
-                className="flex items-center gap-2 justify-center"
-                variant="default"
-                onClick={() => setIsAddModalOpen(true)}
-              >
-                <Plus className="h-4 w-4" />
-                {intl.formatMessage(i18n.addCustomExtension)}
-              </Button>
-              <Button
-                className="flex items-center gap-2 justify-center"
-                variant="secondary"
-                onClick={() => window.open('https://goose-docs.ai/v1/extensions/', '_blank')}
-              >
-                <GPSIcon size={12} />
-                {intl.formatMessage(i18n.browseExtensions)}
-              </Button>
-            </div>
+            {/* Action Buttons - web: staff do not add their own MCP servers from a browser tab (that is
+                a command line on the box running goose) and 'Browse' is a docs site, so only the two
+                toggle sections below are shown. WEB.hideExtensionCatalog. */}
+            {!WEB.hideExtensionCatalog && (
+              <div className="flex gap-4 mb-8">
+                <Button
+                  className="flex items-center gap-2 justify-center"
+                  variant="default"
+                  onClick={() => setIsAddModalOpen(true)}
+                >
+                  <Plus className="h-4 w-4" />
+                  {intl.formatMessage(i18n.addCustomExtension)}
+                </Button>
+                <Button
+                  className="flex items-center gap-2 justify-center"
+                  variant="secondary"
+                  onClick={() => window.open('https://goose-docs.ai/v1/extensions/', '_blank')}
+                >
+                  <GPSIcon size={12} />
+                  {intl.formatMessage(i18n.browseExtensions)}
+                </Button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -174,6 +179,7 @@ export default function ExtensionsView({
               deepLinkConfig={viewOptions.deepLinkConfig}
               showEnvVars={viewOptions.showEnvVars}
               hideButtons={true}
+              disableConfiguration={WEB.hideExtensionCatalog || undefined}
               searchTerm={searchTerm}
               onModalClose={(extensionName: string) => {
                 scrollToExtension(extensionName);

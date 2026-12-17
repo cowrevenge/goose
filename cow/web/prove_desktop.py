@@ -14,6 +14,24 @@ Every arm states the evidence it looked at, and each can say NO:
   settings-save-persisted  editing a hint in the panel and clicking Save changes the file the gateway
                         reads (confirmed by asking /api/admin/profiles, then restored)
   settings-auth-blank   Auth shows none of Desktop's local 'Provider Credentials' surface
+  thinking-chip-present / thinking-menu-opens / thinking-reaches-the-worker /
+  thinking-sent-with-each-token
+                        the chip is Desktop's own control (Off/Low/Medium/High), it sends ACP
+                        session/set_config_option configId=thinking_effort (the gateway that forwarded
+                        it says so), and the next prompt carries enable_thinking for that level even on a
+                        profile whose default is thinking off
+  loop-toggle-present   the composer's Loop control is there in a chat (staff switch it like Desktop)
+  dictation-not-shown   no mic / voice / dictation button anywhere outside the composer
+  image-says-off-only   the Image chip reads just 'Off'; 'Disabled by admin' is a hover tooltip
+  context-from-the-model  the counter denominator is the profile's context (262k on Flash), not
+                        Desktop's 128000 fallback
+  extensions-page / extensions-catalogue-hidden
+                        the Extensions page is there with Default + Available sections, and the 'Add
+                        custom extension' / 'Browse extensions' buttons are not
+  extensions-switch-persisted / extensions-change-the-agent / extensions-back-on
+                        flipping the Developer card's switch rewrites that user's own goose config
+                        (the gateway reads the file the worker uses), the next turn produces NO tool
+                        card, and switching it back on restores it
 """
 import argparse
 import base64
@@ -28,7 +46,62 @@ import urllib.request
 
 REPLY_TOKEN = 'ZEPHYR77'          # the prompt never contains this string, so any hit is agent-produced
 CMD_MARK = 'TOOLPROOF-42'
-HIDDEN = ['Recipes', 'Skills', 'Apps', 'Scheduler', 'Extensions']
+EXT_OFF_MARK = 'EXTOFF'            # used with the developer extension switched OFF
+# Machine-local surfaces a staff browser must not offer. 'Extensions' is deliberately NOT here: staff
+# choose which tools their agent has (that is the job), they just do not add MCP servers from a tab -
+# asserted separately below as has_add_custom / has_browse being false.
+HIDDEN = ['Recipes', 'Skills', 'Apps', 'Scheduler']
+
+
+JS_EXTENSIONS = r"""(() => {
+  const norm = (e) => (e.innerText || '').trim();
+  // the card whose heading is exactly this extension's name, then the switch nearest it
+  const label = %NAME%;
+  const leaf = [...document.querySelectorAll('h1,h2,h3,h4,h5,p,span,div')]
+      .filter((e) => e.children.length === 0 && norm(e) === label).pop();
+  if (!leaf) return JSON.stringify({ ok: false, why: 'no card labelled ' + label });
+  let n = leaf, sw = null;
+  for (let i = 0; i < 7 && n; i++) { sw = n.querySelector('[role=switch]'); if (sw) break; n = n.parentElement; }
+  if (!sw) return JSON.stringify({ ok: false, why: 'no switch near the label' });
+  const b = sw.getBoundingClientRect();
+  return JSON.stringify({ ok: true, checked: sw.getAttribute('aria-checked'),
+                          x: b.x + b.width / 2, y: b.y + b.height / 2 });
+})()"""
+
+
+def js_page_facts():
+    """What the page says about the controls Shane asked for, read from the DOM."""
+    return r"""(() => {
+      const t = (e) => (e.innerText || e.value || '').trim();
+      const norm = (e) => ((e.getAttribute('aria-label') || e.title || e.innerText ||
+                            e.getAttribute('data-testid') || e.type || '') + '').toLowerCase();
+      const inComposer = (e) => !!e.closest('form');
+      const buttons = Array.from(document.querySelectorAll('button,[role=button]')).map(t).filter(Boolean);
+      const img = document.querySelector('[data-testid=image-model-picker]');
+      const think = document.querySelector('[data-testid=thinking-picker]');
+      const loop = Array.from(document.querySelectorAll('button,[role=button],[role=switch]'))
+          .find((e) => /loop/i.test(t(e)));
+      const mic = Array.from(document.querySelectorAll('button,[role=button]'))
+          .filter((e) => !inComposer(e))
+          .filter((e) => /voice|dictation|microphone/.test(norm(e))
+                      || (e.querySelector && e.querySelector('svg[lucide=microphone]')));
+      const counter = ((document.body.innerText || '').match(/\d+\s*\/\s*\d+[km]?/i) || [null])[0];
+      return JSON.stringify({
+        buttons,
+        image_text: img ? t(img) : null,
+        image_disabled: !!(img && img.getAttribute('data-disabled-by-admin') === 'true'),
+        thinking_chip: think ? t(think) : null,
+        thinking_items: Array.from(document.querySelectorAll('[data-testid^=web-thinking-]'))
+            .map((e) => e.getAttribute('data-testid')),
+        loop_text: loop ? t(loop).slice(0, 40) : null,
+        mic_buttons: mic.map((e) => norm(e)).slice(0, 5),
+        token_counter: counter,
+        has_default_extensions: (document.body.innerText || '').includes('Default Extensions'),
+        has_available_extensions: (document.body.innerText || '').includes('Available Extensions'),
+        has_add_custom: (document.body.innerText || '').includes('Add custom extension'),
+        has_browse: (document.body.innerText || '').includes('Browse extensions'),
+      });
+    })()"""
 
 
 def api_json(base, path, user=None, method='GET', body=None, timeout=25):
@@ -545,6 +618,162 @@ def main():
             note('settings-app-agent-gone',
                  not (gone & atabs) and need.issubset(atabs),
                  f'tabs={after.get("tabs")}')
+
+        # ---- the four things Shane asked for, read off the chat page ---------------------------
+        facts = json.loads(cdp.eval(js_page_facts()) or '{}')
+        note('thinking-chip-present',
+             str(facts.get('thinking_chip') or '') in ('Off', 'Low', 'Medium', 'High'),
+             f'chip={facts.get("thinking_chip")!r}')
+        note('loop-toggle-present',
+             bool(facts.get('loop_text')) and 'loop' in str(facts.get('loop_text')).lower(),
+             f'loop={facts.get("loop_text")!r}')
+        note('dictation-not-shown', not facts.get('mic_buttons'),
+             f'mic buttons={facts.get("mic_buttons")}')
+        note('image-says-off-only',
+             bool(facts.get('image_disabled')) and str(facts.get('image_text') or '').strip() == 'Off',
+             f'chip text={facts.get("image_text")!r}')
+        # the composer's context number must be OUR profile's, not Desktop's 128k fallback. Flash is the
+        # profile this control selects, and profiles.yaml says 262144 -> the counter reads 262k.
+        note('context-from-the-model',
+             bool(facts.get('token_counter')) and '128k' not in facts['token_counter']
+             and '262k' in facts['token_counter'],
+             f'counter={facts.get("token_counter")} (Flash context is 262144)')
+
+        # ---- the thinking chip must change what the worker is sent ------------------------------
+        picked = cdp_click(cdp, '[data-testid=thinking-picker]', 'open thinking')
+        print(f'  .. {picked}', flush=True)
+        time.sleep(1.2)
+        opened = json.loads(cdp.eval(js_page_facts()) or '{}')
+        note('thinking-menu-opens', {'web-thinking-high', 'web-thinking-low'}
+             .issubset(set(opened.get('thinking_items') or [])), f'items={opened.get("thinking_items")}')
+        cdp_click(cdp, '[data-testid=web-thinking-high]', 'choose High')
+        # prove it crossed the boundary: the gateway is the process that forwards to the worker, and it
+        # records the ACP methods it saw (never the prompt text).
+        effort_seen = None
+        for _ in range(10):
+            time.sleep(1.0)
+            try:
+                rpc = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
+            except Exception as e:
+                rpc = []
+                print(f'  .. debug-rpc unavailable: {e!r}', flush=True)
+                break
+            mine = [r for r in rpc if r.get('user') == 'staff01'
+                    and r.get('config_id') == 'thinking_effort']
+            if mine and mine[-1].get('value') == 'high':
+                effort_seen = mine[-1]
+                break
+        note('thinking-reaches-the-worker', bool(effort_seen), f'last={effort_seen}')
+        # and it must be SENT WITH THE TURN: choosing High on a profile whose default is thinking off
+        # (Flash) has to flip enable_thinking on the next prompt, or the control is a decoration.
+        hook2 = cdp.eval(r"""(async () => {
+          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+          try { return 'started=' + String(await window.__gooseWebSend('Reply with the word BANANA41 only.', [])); }
+          catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+        })()""")
+        print(f'  .. turn after choosing High: {hook2}', flush=True)
+        stamp_after = None
+        deadline2 = time.time() + 120
+        while time.time() < deadline2:
+            time.sleep(2)
+            try:
+                stamps2 = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-thinking', timeout=10))
+            except Exception:
+                break
+            mine2 = [s for s in stamps2 if s.get('user') == 'staff01']
+            if mine2 and mine2[-1].get('effort') == 'high':
+                stamp_after = mine2[-1]
+                break
+        note('thinking-sent-with-each-token',
+             bool(stamp_after) and stamp_after.get('enable_thinking') is True,
+             f'stamp={stamp_after}')
+
+        # ---- Extensions: the page, the switches, and whether they change the agent ---------------
+        print('  .. opening Extensions:', cdp.eval(r"""(() => {
+          const t=(e)=>(e.innerText||'').trim();
+          const b=Array.from(document.querySelectorAll('button,[role=button],a')).find(x=>/^extensions$/i.test(t(x)));
+          if(!b) return 'no Extensions nav item';
+          b.click(); return 'clicked';
+        })()"""), flush=True)
+        time.sleep(3.0)
+        ex = json.loads(cdp.eval(js_page_facts()) or '{}')
+        note('extensions-page',
+             ex.get('has_default_extensions') and ex.get('has_available_extensions'),
+             f'default={ex.get("has_default_extensions")} available={ex.get("has_available_extensions")}')
+        note('extensions-catalogue-hidden',
+             not ex.get('has_add_custom') and not ex.get('has_browse'),
+             f'add_custom={ex.get("has_add_custom")} browse={ex.get("has_browse")}')
+
+        def dev_switch():
+            return json.loads(cdp.eval(JS_EXTENSIONS.replace('%NAME%', json.dumps('Developer'))) or '{}')
+
+        def api_extensions():
+            try:
+                return json.load(urllib.request.urlopen(
+                    f'{a.gateway}/gateway/debug-extensions?user=staff01', timeout=10))
+            except Exception as e:
+                print(f'  .. debug-extensions unavailable: {e!r}', flush=True)
+                return {}
+
+        def developer_enabled():
+            return (api_extensions().get('extensions') or {}).get('developer', {}).get('enabled')
+
+        def set_developer(want):
+            """Click the card's switch until the WORKER HOME says what we asked for. The server file is
+            the authority - the page could show a switch that never wrote anything."""
+            for _ in range(3):
+                if bool(developer_enabled()) is want:
+                    return True, developer_enabled()
+                s = dev_switch()
+                if not s.get('ok'):
+                    return False, s.get('why')
+                for mtype in ('mousePressed', 'mouseReleased'):
+                    cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': s['x'], 'y': s['y'],
+                                                          'button': 'left', 'clickCount': 1})
+                for _ in range(15):
+                    time.sleep(1.0)
+                    if bool(developer_enabled()) is want:
+                        return True, developer_enabled()
+            return False, developer_enabled()
+
+        print(f'  .. server says developer enabled={developer_enabled()} '
+              f'(config exists={api_extensions().get("exists")})', flush=True)
+        ok_off, state_off = set_developer(False)
+        note('extensions-switch-persisted', ok_off,
+             f'developer enabled in the worker home after the switch = {state_off}')
+
+        if ok_off:
+            # the behavioural half: with the tool gone, the same request must not produce a card.
+            # A NEW chat is started, so no tool row from the earlier turn can satisfy this by mistake.
+            mark = f'{EXT_OFF_MARK}-{int(time.time())}'
+            cdp.eval(r"""(async () => {
+              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+              try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
+              catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+            })()""".replace('%TXT%', json.dumps(
+                'Use your developer tool to run the shell command: echo '
+                f'{mark} and tell me what it printed.')))
+            tool_rows = None
+            deadline3 = time.time() + 150
+            while time.time() < deadline3:
+                time.sleep(3)
+                st3 = json.loads(cdp.eval(JS_STATE) or '{}')
+                rows = [r for r in (st3.get('tool_rows') or []) if EXT_OFF_MARK in r or mark in r]
+                busy = cdp.eval(r"""(() => /working on it|Running|Thinking/i.test(
+                            (document.body.innerText || '')))()""")
+                if rows:
+                    tool_rows = rows
+                    break
+                if busy is False and st3.get('body_chars', 0) > 60:
+                    tool_rows = []
+                    break
+            note('extensions-change-the-agent', tool_rows == [],
+                 f'tool rows with developer OFF = {tool_rows}')
+        else:
+            note('extensions-change-the-agent', False, 'never got the switch off')
+
+        ok_on, state_on = set_developer(True)
+        note('extensions-back-on', ok_on, f'developer enabled now = {state_on}')
 
         shot = cdp.send('Page.captureScreenshot', {'format': 'png'})
         with open(a.out, 'wb') as fh:

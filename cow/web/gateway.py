@@ -58,6 +58,8 @@ STRIP_ALWAYS = {'cookie', 'x-auth-request-user', 'x-forwarded-user', 'x-remote-u
 WORKERS = {}                  # user -> dict(proc, port, key, home, started)
 LAST_FORWARD = []              # what we actually sent to a worker - see /gateway/debug-forwarded
 THINK_STAMPS = []              # the last enable_thinking decisions - see /gateway/debug-thinking
+RPC_STAMPS = []                # the last ACP methods the browser asked the worker for - /gateway/debug-rpc
+SESSION_EFFORT = {}            # (user, sessionId) -> thinking_effort the human picked by hand
 LOCK = threading.Lock()
 STATE = {'goose': '', 'homes': '', 'public_origin': '', 'static': '', 'extra_env': {},
          'profiles': {}, 'thinking': {}, 'pids': [],
@@ -352,6 +354,13 @@ def stamp_thinking(user, method, path, body):
     return json.dumps(msg).encode(), kwargs['enable_thinking']
 
 
+def _brief(v, limit=80):
+    """A value from an ACP frame, safe to keep in a ring buffer: short, never a prompt."""
+    if isinstance(v, (dict, list)):
+        return json.dumps(v, default=str)[:limit]
+    return str(v)[:limit]
+
+
 def _ws_take_frame(buf):
     """One complete client->server WebSocket frame from the front of buf, or None if incomplete.
 
@@ -420,26 +429,54 @@ def ws_stamp_stream(user, profile, buf):
         new = None
         try:
             msg = json.loads(payload)
-            if isinstance(msg, dict) and str(msg.get('method', '')).endswith('session/prompt'):
-                params = msg.get('params')
-                if isinstance(params, dict):
-                    meta = params.get('_meta')
-                    if not isinstance(meta, dict):
-                        meta = {}
-                        params['_meta'] = meta
-                    kwargs = meta.get('chat_template_kwargs')
-                    if not isinstance(kwargs, dict):
-                        kwargs = {}
-                        meta['chat_template_kwargs'] = kwargs
-                    if 'enable_thinking' not in kwargs:
-                        kwargs['enable_thinking'] = bool(STATE['thinking'].get(profile, True))
+            method = str(msg.get('method', '')) if isinstance(msg, dict) else ''
+            params = msg.get('params') if isinstance(msg, dict) else None
+            # Record what the browser actually asked the worker for. This is how the control proves the
+            # thinking chip, the Loop toggle and an Extensions switch really crossed the boundary - not
+            # that they rendered. Names only plus the two fields we act on; never the prompt text.
+            if method and isinstance(params, dict):
+                interesting = (method.endswith('session/set_config_option')
+                               or 'xtension' in method or 'grind' in method.lower())
+                if interesting:
                     with LOCK:
-                        THINK_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
-                                             'enable_thinking': kwargs['enable_thinking'],
-                                             'via': 'websocket', 'prompt_id': msg.get('id')})
-                    log(f'thinking stamped (ws) user={user} profile={profile} '
-                        f'enable_thinking={kwargs["enable_thinking"]}')
-                    new = json.dumps(msg).encode()
+                        RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
+                                           'method': method,
+                                           'session_id': params.get('sessionId'),
+                                           'config_id': params.get('configId'),
+                                           'value': _brief(params.get('value'))})
+                    log(f'rpc seen user={user} profile={profile} method={method} '
+                        f'config={params.get("configId")} value={_brief(params.get("value"))}')
+                # A thinking level the staff member chose BY HAND outranks the profile default: it is the
+                # same control Desktop has, and 'thinking: off' on a profile must not silently win after
+                # the human picked High. (profiles.yaml still decides when nobody touched the chip.)
+                if method.endswith('session/set_config_option') and params.get('configId') == 'thinking_effort':
+                    eff = str(params.get('value') or '').strip().lower()
+                    sid = params.get('sessionId')
+                    if sid and eff in ('off', 'none', 'low', 'medium', 'high', 'max', 'xhigh'):
+                        with LOCK:
+                            SESSION_EFFORT[(user, sid)] = 'off' if eff in ('off', 'none') else eff
+            if method.endswith('session/prompt') and isinstance(params, dict):
+                meta = params.get('_meta')
+                if not isinstance(meta, dict):
+                    meta = {}
+                    params['_meta'] = meta
+                kwargs = meta.get('chat_template_kwargs')
+                if not isinstance(kwargs, dict):
+                    kwargs = {}
+                    meta['chat_template_kwargs'] = kwargs
+                if 'enable_thinking' not in kwargs:
+                    with LOCK:
+                        chosen = SESSION_EFFORT.get((user, params.get('sessionId')))
+                    kwargs['enable_thinking'] = (chosen != 'off') if chosen \
+                        else bool(STATE['thinking'].get(profile, True))
+                with LOCK:
+                    THINK_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
+                                         'enable_thinking': kwargs['enable_thinking'],
+                                         'effort': SESSION_EFFORT.get((user, params.get('sessionId'))),
+                                         'via': 'websocket', 'prompt_id': msg.get('id')})
+                log(f'thinking stamped (ws) user={user} profile={profile} '
+                    f'enable_thinking={kwargs["enable_thinking"]}')
+                new = json.dumps(msg).encode()
         except Exception:
             new = None
         out += _ws_encode(new, opcode) if new is not None else bytes(buf[:consumed])
@@ -494,7 +531,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- routes ----
     def do_GET(self):
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+        q = parse_qs(parsed.query)          # /gateway/debug-extensions?user=... reads this
         if self._is_ws() and path.startswith('/acp'):
             return self.do_websocket()
         if path in ('/healthz', '/gateway/healthz'):
@@ -511,6 +550,31 @@ class Handler(BaseHTTPRequestHandler):
             # Loopback-only in practice: it names users. This is how the thinking stamp is proved
             # without reading the journal - the proof asks the same process that made the decision.
             return self._send(200, json.dumps(THINK_STAMPS[-20:], indent=2))
+        if path == '/gateway/debug-rpc':
+            # What the browser actually asked the worker for (thinking_effort, an extension switch, a
+            # loop). The control asserts on this instead of trusting that a rendered button works.
+            return self._send(200, json.dumps(RPC_STAMPS[-40:], indent=2))
+        if path == '/gateway/debug-extensions':
+            # Server-side truth for an Extensions switch: goose persists enabled/disabled in the user's
+            # own home (config/config.yaml), which is the file the worker reads. ?user= is validated the
+            # same way the worker pool validates it, so this cannot be pointed at an arbitrary path.
+            who = (q.get('user') or [''])[0]
+            if not safe_user(who):
+                return self._send(400, json.dumps({'error': f'bad user {who!r}'}))
+            cfg = os.path.join(STATE['homes'], who, 'config', 'config.yaml')
+            if not os.path.exists(cfg):
+                return self._send(200, json.dumps({'user': who, 'config': cfg, 'exists': False}))
+            try:
+                import yaml
+                data = yaml.safe_load(open(cfg, encoding='utf-8')) or {}
+            except Exception as e:
+                return self._send(500, json.dumps({'error': repr(e)[:160]}))
+            ext = data.get('extensions') or {}
+            return self._send(200, json.dumps({
+                'user': who, 'exists': True, 'path': cfg,
+                'extensions': {k: {'enabled': bool((v or {}).get('enabled')),
+                                   'type': (v or {}).get('type')}
+                               for k, v in ext.items() if isinstance(v, dict)}}, indent=2))
         if path == '/cow-config.js':
             # Pre-configure ACP UI so staff see a chat box, not a settings page. The schema is the
             # web host's own: acp-ui/src/lib/host/index.ts keeps {agents:{name:{transport,url,headers}}}

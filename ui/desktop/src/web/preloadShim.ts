@@ -121,7 +121,13 @@ export function buildElectronShim(): Record<string, unknown> {
     },
     off: (event: string, fn?: Listener) => {
       const set = listeners.get(event);
-      if (set) (fn ? set.delete(fn) : set.clear());
+      if (set) {
+        if (fn) {
+          set.delete(fn);
+        } else {
+          set.clear();
+        }
+      }
       return true;
     },
     emit: (event: string, ...args: unknown[]) => emit(event, ...args),
@@ -163,12 +169,12 @@ export function buildElectronShim(): Record<string, unknown> {
             ? { msg: q.msg, images: Array.isArray(q.images) ? q.images : [] }
             : undefined;
       try {
-        location.hash = '#/pair';
+        window.location.hash = '#/pair';
         const state = { ...((window.history && window.history.state) || {}) };
         if (initialMessage) state.initialMessage = initialMessage;
         if (options?.dir) state.workingDir = options.dir;
         window.history.replaceState(state, '');
-        window.dispatchEvent(new PopStateEvent('popstate', { state }));
+        window.dispatchEvent(new window.PopStateEvent('popstate', { state }));
       } catch (e) {
         console.warn('[web preload] createChatWindow navigation failed', e);
       }
@@ -180,11 +186,11 @@ export function buildElectronShim(): Record<string, unknown> {
       return true;
     },
     reloadApp: async () => {
-      location.reload();
+      window.location.reload();
       return true;
     },
     refreshApp: async () => {
-      location.reload();
+      window.location.reload();
       return true;
     },
 
