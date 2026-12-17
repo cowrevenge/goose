@@ -488,10 +488,14 @@ def ensure_session(user, profile_name, cwd=None, mode=None):
     if not ok:
         # The brief: grey it out, never silently use a different model. So this is an error the UI shows.
         raise RuntimeError(f'profile {p["name"]} is down ({detail}); pick another')
-    env = dict(CONFIG['worker_env'])
-    env.update({'OPENAI_HOST': p['host'], 'GOOSE_MODEL': p['model']})
-    w = gateway.worker_for(user, env_extra=env, key=worker_key(user, p['name']))
-    root = os.path.join(CONFIG['homes'], user)
+    # ONE home per profile on this path too. Until now this second spawn site (POST /api/sessions + jobs,
+    # used by our own page and by prove_backend) called gateway.worker_for with the SHARED homes/<user>
+    # root and no GOOSE_CONTEXT_LIMIT - precisely the shape that produced 'the model qwen3.8-flash-next
+    # does not exist' on the other path, because goose persists the provider AND the model in its home.
+    # Ask the gateway's own per-profile builder instead of restating its rules here, so profiles.yaml
+    # stays the single place host, model and context are decided (and both paths share one worker).
+    w, _used = gateway.worker_for_profile(user, p['name'])
+    root = gateway.profile_home(user, p['name'])
     os.makedirs(root, exist_ok=True)
     job = {'user': user, 'profile': p['name']}
 
