@@ -252,9 +252,12 @@ def _gateway_origin():
     acp = (CONFIG.get('acp_url') or '').strip()
     if not acp:
         return ''
-    scheme = 'https' if acp.startswith(('wss://', 'https://')) else 'http'
-    rest = re.sub(r'^(wss?|https?)://', '', acp)
-    return f'{scheme}://{rest.split("/")[0]}'
+    port = re.sub(r'^(wss?|https?)://', '', acp).split('/')[0].split(':')[-1]
+    # 127.0.0.1, deliberately, not the host in GOOSE_WEB_ACP_URL: that one is the PUBLIC url the browser
+    # dials (http://10.0.0.93:3281), and dialling it from here returns with peer 10.0.0.93 - which the
+    # gateway's loopback-only guard then rejects (measured: POST /gateway/internal/drop 403). The two
+    # services are co-located by design (one systemd unit each on this box), so talk over the loopback.
+    return f'http://127.0.0.1:{port}' if port.isdigit() else ''
 
 
 def ask_gateway_drop(profile):
@@ -585,6 +588,7 @@ def ensure_session(user, profile_name, cwd=None, mode=None):
     except Exception as e:
         raise RuntimeError(f'ACP initialize with the worker failed: {e}')
     r = acp.request('session/new', {'cwd': cwd or root, 'mcpServers': []}, timeout=240)
+    # (a session that outlives its worker re-dials it in redial_session, below)
     if 'error' in r:
         raise RuntimeError(f'session/new failed: {r["error"]}')
     sid = r['result']['sessionId']
@@ -600,6 +604,67 @@ def ensure_session(user, profile_name, cwd=None, mode=None):
                         'acp': acp, 'cwd': cwd or root, 'jobs': [], 'updated': time.time()}
     log(f'session {sid} user={user} profile={p["name"]} worker={w["port"]}')
     return sid
+
+
+def redial_session(user, sid):
+    """Give a session a live worker, or hand back the one it already has.
+
+    A session holds an Acp bound to ONE worker's port. An admin edit in Settings > Models (or a crash)
+    removes that process, and until now every later message in that session died with
+    `Ran into this error: Request failed ... Connection refused` until the user happened to start a new
+    chat. Ask the gateway for the profile's worker again - it returns the cached one, or starts a fresh
+    process carrying the CURRENT host/model/context - and rebuild the client only when it is a different
+    worker. The conversation itself is safe: goose owns the session store on that home, so we re-attach
+    with session/load rather than create a second one.
+    """
+    s = SESSIONS_DB.get(sid)
+    if not s:
+        return None
+    try:
+        w, _used = gateway.worker_for_profile(user, s['profile'])
+    except Exception as e:
+        log(f'WARNING: could not re-resolve a worker for session {sid} ({e!r}); keeping the old client')
+        return s.get('acp')
+    acp_old = s.get('acp')
+    if acp_old is not None and getattr(acp_old, 'port', None) == w['port'] \
+            and getattr(acp_old, 'key', None) == w['key']:
+        return acp_old
+
+    def on_update(sid2, upd):
+        s2 = SESSIONS_DB.get(sid2)
+        if not s2:
+            return
+        s2['updated'] = time.time()
+        for jid in list(s2['jobs']):
+            add_event(jid, upd, sid2)
+
+    def on_permission(sid2, rid, params):
+        s2 = SESSIONS_DB.get(sid2)
+        if not s2:
+            return
+        for jid in list(s2['jobs']):
+            add_event(jid, {'sessionUpdate': 'permission_request', 'requestId': rid,
+                            'toolCall': params.get('toolCall'),
+                            'options': params.get('options') or []}, sid2)
+        log(f'permission requested session={sid2} rpc={rid} - waiting for a human')
+
+    acp = Acp(w['port'], w['key'], on_update=on_update, on_permission=on_permission)
+    try:
+        acp.initialize({'protocolVersion': 1,
+                        'clientCapabilities': {'fs': {'readTextFile': False,
+                                                      'writeTextFile': False}}})
+        acp.set_session(sid)
+        load = acp.request('session/load', {'sessionId': sid, 'cwd': s.get('cwd'),
+                                            'mcpServers': []}, timeout=240)
+        if 'error' in load:
+            log(f'session/load {sid} on the new worker answered {str(load["error"])[:120]}; '
+                f'continuing with what the client still holds')
+    except Exception as e:
+        log(f'WARNING: redial of session {sid} failed ({e!r}); keeping the old client')
+        return acp_old
+    s['acp'] = acp
+    log(f'session {sid} re-dialled worker={w["port"]} (profile {s["profile"]})')
+    return acp
 
 
 def add_event(job_id, update, sid):
@@ -660,7 +725,9 @@ def start_prompt(user, sid, text):
     USER_JOBS[user].append(JOBS[job_id])
 
     def run():
-        acp = s['acp']
+        # Re-dial first: an admin edit or a dead worker must not turn this session into a permanent
+        # 'Connection refused' for the user. Returns the same client when nothing changed.
+        acp = redial_session(user, sid) or s['acp']
         prof = profile_by_name(s['profile']) or {}
         params = {'sessionId': sid, 'prompt': [{'type': 'text', 'text': text}]}
         if prof.get('thinking') == 'off':

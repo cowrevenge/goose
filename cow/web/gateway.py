@@ -156,19 +156,45 @@ def env_snapshot(name=None):
     return dict(profiles.get(name) or {})
 
 
+def stop_worker(w, grace=3.0):
+    """Really stop a worker. `proc.terminate()` alone was not enough: measured on the box, after
+    'dropped 1 worker(s) of edited profile Flash' the goose process kept answering its port at the OLD
+    GOOSE_CONTEXT_LIMIT, so the edit never took effect and prove_compaction's process-table arm stayed
+    red. SIGTERM, wait, then SIGKILL - and only then believe it."""
+    proc = w.get('proc')
+    if proc is None:
+        return True
+    try:
+        if proc.poll() is not None:
+            return True
+        proc.terminate()
+        try:
+            proc.wait(timeout=grace)
+            return True
+        except Exception:
+            proc.kill()
+            try:
+                proc.wait(timeout=grace)
+            except Exception:
+                pass
+            return proc.poll() is not None
+    except Exception as e:
+        log(f'WARNING: could not stop worker cleanly ({e!r})')
+        return False
+
+
 def invalidate_profile(name):
-    """Drop cached workers of one profile (their model env is fixed at exec). Returns how many."""
-    dropped = []
+    """Drop cached workers of one profile (their model env is fixed at exec). Returns how many are
+    actually gone - a worker that survives the kill is reported, not assumed."""
+    dropped, stuck = [], []
     with LOCK:
         for k in [k for k in WORKERS if k.endswith('+' + str(name))]:
             w = WORKERS.pop(k)
-            try:
-                w['proc'].terminate()
-            except Exception:
-                pass
-            dropped.append(k)
+            (dropped if stop_worker(w) else stuck).append(k)
     if dropped:
         log(f'dropped {len(dropped)} worker(s) of edited profile {name}')
+    if stuck:
+        log(f'WARNING: {len(stuck)} worker(s) of {name} ignored terminate and kill: {stuck}')
     return len(dropped)
 
 
