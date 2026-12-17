@@ -258,6 +258,7 @@ class Acp:
 # ---------------------------------------------------------------- sessions + jobs
 
 SESSIONS_DB = {}     # session_id -> {'user','profile','title','acp','cwd','updated'}
+USER_PREF = {}       # user   -> profile name, the model chip's choice, applied to the NEXT message
 
 
 def reap_finished_jobs():
@@ -566,6 +567,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         path, q = u.path, urllib.parse.parse_qs(u.query)
+        if path == '/api/web-config':
+            # What the browser build of Desktop needs to boot. Nothing here may name a model server
+            # or a secret - the ACP URL is the gateway's origin, chosen by us, not by the client.
+            user = current_user(self)
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            return self._send(200, json.dumps({'apiBase': '', 'user': user}))
+        if path == '/api/acp-info':
+            # Desktop's renderer calls window.electron.getAcpConnectionInfo() and dials this URL
+            # (acp/acpConnection.ts:142). It is our gateway's socket, keyed to THIS user and their
+            # chosen profile, so the browser never addresses a worker or a model server itself.
+            user = current_user(self)
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            if not CONFIG.get('acp_url'):
+                return self._send(503, json.dumps({'error': 'no --acp-url configured'}))
+            prof = USER_PREF.get(user) or CONFIG.get('default') or ''
+            sep = '&' if '?' in CONFIG['acp_url'] else '?'
+            url = f'{CONFIG["acp_url"]}{sep}as={urllib.parse.quote(user)}&profile={urllib.parse.quote(prof)}'
+            return self._send(200, json.dumps({'acpUrl': url, 'profile': prof}))
         if path == '/api/profiles':
             # Names and hints only. host/model never leave this process - that is the brief's rule and
             # prove_backend.py asserts on it.
@@ -632,12 +653,28 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         user = current_user(self)
+        if path == '/api/profile':
+            # The composer's model chip switching profiles. Applied from the NEXT message on: an
+            # in-flight job keeps the model it started with (the brief's long-run rule).
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            b = self._json_body()
+            name = (b.get('profile') or '').strip()
+            if not profile_by_name(name):
+                return self._send(400, json.dumps({'error': f'no such profile: {name!r}'}))
+            ok, why = probe_health(profile_by_name(name))
+            if not ok:
+                return self._send(503, json.dumps({'error': f'{name} is not reachable: {why}'}))
+            USER_PREF[user] = name
+            log(f'{user} switched model to {name} (applies from the next message)')
+            return self._send(200, json.dumps({'profile': name, 'applies': 'next message'}))
         if path == '/api/sessions':
             if not user:
                 return self._send(401, '{"error":"sign in"}')
             b = self._json_body()
             try:
-                sid = ensure_session(user, b.get('profile'), b.get('cwd'), b.get('mode'))
+                sid = ensure_session(user, b.get('profile') or USER_PREF.get(user),
+                                     b.get('cwd'), b.get('mode'))
             except Exception as e:
                 return self._send(503, json.dumps({'error': str(e)[:300]}))
             return self._send(200, json.dumps({'session_id': sid}))
@@ -724,10 +761,21 @@ class Handler(BaseHTTPRequestHandler):
             log(f'client detached from job {job_id} at seq {i}; job still running')
 
     # ---- the page ----
+    # The browser build of Goose Desktop is built by ui/desktop/vite.web.config.mts and its entry is
+    # index-web.html (vite names the output after the input). Serve either name so the same backend
+    # can host our simple page or the Desktop build.
+    INDEX_NAMES = ('index.html', 'index-web.html')
+    MIME = {'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
+            '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml',
+            '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+            '.webp': 'image/webp', '.ttf': 'font/ttf', '.woff': 'font/woff', '.woff2': 'font/woff2',
+            '.ico': 'image/x-icon', '.map': 'application/json'}
+
     def serve_ui(self, path):
         root = CONFIG['ui']
         if path in ('/', ''):
-            path = '/index.html'
+            found = find_index(root)
+            path = '/' + os.path.basename(found) if found else '/index.html'
         if path.startswith('/acp'):
             # The brief's rule, enforced: no ACP route on this server. The dev proxy in gateway.py still
             # has it, and prove_backend.py asserts this one answers 404.
@@ -737,16 +785,30 @@ class Handler(BaseHTTPRequestHandler):
         full = os.path.join(root, rel)
         if not root or not os.path.isfile(full) or \
            not os.path.abspath(full).startswith(os.path.abspath(root)):
-            full = os.path.join(root, 'index.html')
-            if not os.path.isfile(full):
+            # SPA fallback: an unknown path is a route, not a missing file, so answer with the app.
+            full = find_index(root)
+            if not full:
                 return self._send(404, '{"error":"no ui dir - pass --ui"}')
-        ctype = ('text/html' if full.endswith('.html') else
-                 'text/javascript' if full.endswith('.js') else
-                 'text/css' if full.endswith('.css') else 'application/octet-stream')
+        ext = os.path.splitext(full)[1].lower()
+        ctype = self.MIME.get(ext, 'application/octet-stream')
         # A stale app.js after a deploy is a support ticket: the page looks old only for some people.
         # no-cache (not no-store) still allows a 304 when we add ETags later.
         return self._send(200, open(full, 'rb').read(), ctype,
                           extra={'Cache-Control': 'no-cache'})
+
+
+def find_index(root):
+    """Which index file to serve: our simple page, or the Goose Desktop browser build.
+
+    Module level (not a Handler method) so startup_checks can call it before any request exists.
+    """
+    if not root:
+        return None
+    for name in Handler.INDEX_NAMES:
+        f = os.path.join(root, name)
+        if os.path.isfile(f):
+            return f
+    return None
 
 
 def startup_checks(a):
@@ -800,6 +862,10 @@ def main():
     ap.add_argument('--require-group', default=env_default('GOOSE_WEB_REQUIRE_GROUP', 'llm-users'))
     ap.add_argument('--trusted-lb', default=env_default('GOOSE_WEB_TRUSTED_LB', ''),
                     help='comma list of LB IPs allowed to set X-Forwarded-*')
+    # The browser build of Goose Desktop dials THIS url for ACP (our gateway), because the brief keeps
+    # the ACP socket off this server. Left empty, the Desktop build shows a sign-in page with no chat.
+    ap.add_argument('--acp-url', default=env_default('GOOSE_WEB_ACP_URL', ''),
+                    help='ws(s) URL the browser uses for ACP, e.g. ws://10.0.0.93:3281/acp')
     a = ap.parse_args()
 
     data = load_profiles(a.profiles)
@@ -807,7 +873,7 @@ def main():
                    'worker_env': data.get('worker_env') or {},
                    'limits': data.get('limits') or {},
                    'ui': a.ui, 'homes': a.homes, 'oidc': a.oidc, 'issuer': a.issuer,
-                   'client_id': a.client_id, 'dev_user': a.dev_user})
+                   'client_id': a.client_id, 'dev_user': a.dev_user, 'acp_url': a.acp_url})
     gateway.STATE['goose'] = a.goose
     gateway.STATE['homes'] = a.homes
     startup_checks(a)
@@ -827,6 +893,18 @@ def main():
         log(f'profile {p["name"]:<8} {p["host"]} -> {"reachable" if ok else why}')
         if not ok:
             log(f'  model for {p["name"]} could not be confirmed: {why}')
+
+    # The Desktop browser build needs an ACP url to dial; without it the page renders and cannot chat,
+    # so say which of the two we are serving and whether the socket is wired.
+    idx = find_index(a.ui)
+    log(f'ui: {idx if idx else "(none - pass --ui)"}')
+    if idx and os.path.basename(idx) == 'index-web.html':
+        log('ui is the Goose Desktop browser build'
+            f' (acp url: {a.acp_url or "NOT SET - the page will not be able to chat"})')
+        if not a.acp_url:
+            log('  set GOOSE_WEB_ACP_URL=ws://<this box>:3281/acp in /etc/default/goose-web')
+    elif a.acp_url:
+        log(f'acp url configured but the simple page is served: {a.acp_url}')
 
     # GOOSE_WEB_BIND is a CIDR (10.0.0.0/24) to say 'this box is LAN-only' - we cannot bind a CIDR, so
     # it guards dev mode above and we bind all interfaces here. Name an ADDRESS to pin the socket.

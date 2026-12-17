@@ -12,6 +12,8 @@
   "scripts": {
     "postinstall": "pnpm run build-goose-acp-client",
     "typecheck": "tsc --noEmit",
+    "build:web": "vite build --config vite.web.config.mts",
+    "dev:web": "vite --config vite.web.config.mts",
     "build-goose-acp-client": "pnpm --filter @aaif/goose-acp-client run build && pnpm run clean-vite-cache",
     "clean-vite-cache": "node scripts/clean-vite-cache.js",
     "start-gui": "pnpm run build-goose-acp-client && pnpm run i18n:compile && electron-forge start",

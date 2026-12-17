@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- Browser entry for the Goose team GUI. Same theme bootstrap as Desktop's index.html so dark mode
+     is applied before first paint (no white flash), and the same stylesheet + renderer entry pattern.
+     CSP is relaxed versus Desktop on purpose: this page talks to our backend and to a websocket on
+     the LAN box, and it is served by backend.py which is the only thing the browser may reach. -->
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Goose</title>
+    <script>
+      (function () {
+        function initializeTheme() {
+          try {
+            if (window.localStorage) {
+              const useSystemTheme = localStorage.getItem('use_system_theme') === 'true';
+              const systemPrefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+              const savedTheme = localStorage.getItem('theme');
+              const isDark = useSystemTheme
+                ? systemPrefersDark
+                : savedTheme
+                  ? savedTheme === 'dark'
+                  : systemPrefersDark;
+              if (isDark) {
+                document.documentElement.classList.add('dark');
+                document.documentElement.style.colorScheme = 'dark';
+              } else {
+                document.documentElement.classList.remove('dark');
+                document.documentElement.style.colorScheme = 'light';
+              }
+            }
+          } catch (e) {
+            console.warn('theme bootstrap failed, defaulting to dark', e);
+            document.documentElement.classList.add('dark');
+          }
+        }
+        initializeTheme();
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', function () {
+            setTimeout(initializeTheme, 50);
+          });
+        }
+      })();
+    </script>
+    <link href="./src/styles/main.css" rel="stylesheet" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/web/web.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,67 @@
+/**
+ * Browser entry for the Goose team GUI.
+ *
+ * Deliberately almost identical to ../renderer.tsx (Desktop's own entry): same IntlProvider, same
+ * ConfigProvider, same ErrorBoundary, same applyThemeTokens() before first paint, same lazy App.
+ * The two differences are the seams we agreed on - install the preload shim BEFORE the app imports
+ * anything that touches window.electron, and fetch the web config (which our backend owns) first.
+ */
+import React, { Suspense, lazy } from 'react';
+import ReactDOM from 'react-dom/client';
+import { IntlProvider } from 'react-intl';
+import { ConfigProvider } from '../components/ConfigContext';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import SuspenseLoader from '../suspense-loader';
+import { applyThemeTokens } from '../theme/theme-tokens';
+import { currentLocale, currentMessageLocale, loadMessages } from '../i18n';
+import { installElectronShim } from './preloadShim';
+
+// Before anything reads window.electron (theme tokens call getSetting).
+installElectronShim();
+
+interface Boot {
+  apiBase: string;
+  user: string;
+  displayName?: string;
+}
+
+async function boot(): Promise<Boot> {
+  try {
+    const res = await fetch('/api/web-config', { credentials: 'same-origin' });
+    if (res.ok) return (await res.json()) as Boot;
+  } catch (e) {
+    console.warn('[web] /api/web-config unavailable, defaulting to same origin', e);
+  }
+  return { apiBase: '', user: 'staff' };
+}
+
+const App = lazy(() => import('../App'));
+
+// Force dark: the team box is a dark tool and Desktop's own tokens drive the palette.
+try {
+  if (!localStorage.getItem('theme')) localStorage.setItem('theme', 'dark');
+} catch {
+  /* no storage */
+}
+
+(async () => {
+  const cfg = await boot();
+  (globalThis as Record<string, unknown>).__GOOSE_WEB_CONFIG__ = cfg;
+
+  // Show who is signed in, in Desktop's own sidebar style, using the identity the server decided.
+  const messages = await loadMessages(currentMessageLocale);
+
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <IntlProvider locale={currentLocale} defaultLocale="en" messages={messages}>
+        <Suspense fallback={SuspenseLoader()}>
+          <ConfigProvider>
+            <ErrorBoundary>
+              <App />
+            </ErrorBoundary>
+          </ConfigProvider>
+        </Suspense>
+      </IntlProvider>
+    </React.StrictMode>
+  );
+})();

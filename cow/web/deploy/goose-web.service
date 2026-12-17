@@ -30,11 +30,11 @@ EnvironmentFile=-/etc/default/goose-web
 # No ${VAR:-default} or ${VAR:+word} here: systemd 255 on the box passes those through LITERALLY
 # (backend.py: error: argument --port: invalid int value: '${GOOSE_WEB_PORT:-3280}'). Every optional
 # setting is therefore read from the environment by backend.py itself (env_default), and this line
-# carries only the fixed paths that belong to the unit.
+# carries only the fixed paths that belong to the unit. --ui comes from GOOSE_WEB_UI because that is
+# what decides whether staff get the simple page or the Goose Desktop browser build.
 ExecStart=/usr/bin/python3 /opt/goose-web/backend.py \
     --homes /srv/goose-web/homes \
-    --profiles /etc/goose-web/profiles.yaml \
-    --ui /opt/goose-web/ui
+    --profiles /etc/goose-web/profiles.yaml
 Restart=always
 RestartSec=3
 TimeoutStopSec=20

@@ -48,6 +48,25 @@ install -m 0755 "$SRC/deploy/preflight.sh" "$OPT/deploy/"
 install -m 0644 "$SRC/README.md" "$OPT/" 2>/dev/null || true
 install -m 0644 "$SRC/BRIEF.md" "$OPT/" 2>/dev/null || true
 
+say 'Goose Desktop browser build (what staff actually see)'
+# Built on the dev box by cow/web/build_web_ui.py (ui/desktop/vite.web.config.mts) and shipped beside the
+# code; it is a build artifact, so it is not in git. backend.py serves index-web.html from here when the
+# directory exists and GOOSE_WEB_UI points at it, and falls back to our simple page when it does not.
+if [ -d "$SRC/ui/desktop-dist" ]; then
+  rm -rf "$OPT/ui/desktop-dist"
+  mkdir -p "$OPT/ui/desktop-dist"
+  cp -a "$SRC/ui/desktop-dist/." "$OPT/ui/desktop-dist/"
+  n=$(find "$OPT/ui/desktop-dist" -type f | wc -l)
+  echo "  staged $n file(s) in $OPT/ui/desktop-dist (entry: $(ls "$OPT/ui/desktop-dist" | grep -E '^index' | head -1))"
+  grep -q '^GOOSE_WEB_UI=' /etc/default/goose-web 2>/dev/null || \
+    echo 'GOOSE_WEB_UI=/opt/goose-web/ui/desktop-dist' >> /etc/default/goose-web
+  sed -i 's|^GOOSE_WEB_UI=.*|GOOSE_WEB_UI=/opt/goose-web/ui/desktop-dist|' /etc/default/goose-web
+  echo "  GOOSE_WEB_UI=/opt/goose-web/ui/desktop-dist (backend.py --ui comes from the environment file)"
+else
+  echo "  not present: $SRC/ui/desktop-dist - staff get the simple page until it is shipped."
+  echo "  on the dev box: python cow/web/build_web_ui.py, then ship cow/web (the dist directory)."
+fi
+
 say 'goose binary (the one the workers run)'
 install -d -m 0755 "$OPT/bin"
 if [ -n "${GOOSE_TGZ:-}" ] && [ -f "${GOOSE_TGZ}" ]; then
@@ -117,6 +136,15 @@ say 'systemd unit'
 install -m 0644 "$SRC/deploy/goose-web.service" /etc/systemd/system/goose-web.service
 systemctl daemon-reload
 systemctl enable goose-web >/dev/null 2>&1 && echo '  enabled (not started)'
+# The ACP gateway only matters when staff get the Desktop build (that build dials a WebSocket); with the
+# simple page there is no socket to serve, so an uninstalled unit cannot confuse anyone.
+if [ -d "$OPT/ui/desktop-dist" ] && [ -f "$SRC/deploy/goose-web-gateway.service" ]; then
+  install -m 0644 "$SRC/deploy/goose-web-gateway.service" /etc/systemd/system/goose-web-gateway.service
+  systemctl daemon-reload
+  systemctl enable goose-web-gateway >/dev/null 2>&1 && echo '  goose-web-gateway enabled (not started)'
+  grep -q '^GOOSE_WEB_ACP_URL=' /etc/default/goose-web 2>/dev/null || \
+    echo 'GOOSE_WEB_ACP_URL=ws://10.0.0.93:3281/acp' >> /etc/default/goose-web
+fi
 
 say 'ownership'
 chown -R "$USER_NAME:$USER_NAME" "$STATE" /var/lib/goose-web

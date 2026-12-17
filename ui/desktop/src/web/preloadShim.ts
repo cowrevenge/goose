@@ -1,0 +1,217 @@
+/**
+ * The browser-side replacement for Goose Desktop's Electron preload.
+ *
+ * Desktop's renderer talks to the machine through `window.electron` (see preload.ts) and opens its
+ * ACP connection with `window.electron.getAcpConnectionInfo()` (acp/acpConnection.ts:142 ->
+ * createWebSocketStream(backend.acpUrl)). Those are the ONLY transport seams: give them a working
+ * browser implementation and every Desktop component - message stream, Thought block, collapsed
+ * tool rows, the failed-calls chip, the composer bar - renders unchanged.
+ *
+ * Rules this file follows:
+ *  - machine-local calls return empty/no-op, never throw (an unimplemented method that throws takes
+ *    the chat down; an unknown method is answered by the Proxy fallback below and logged)
+ *  - nothing here may learn a vLLM host or a goose secret: the ACP URL comes from OUR backend
+ *    (`/api/acp-info`), which is also where identity is checked
+ *  - settings live in localStorage, so 'show thinking' and theme behave as in Desktop
+ */
+import { WEB } from './webFlags';
+
+export interface WebConfig {
+  /** base URL of our backend, same origin as the page by default */
+  apiBase: string;
+  /** identity shown in the UI (dev mode or SSO header sets this server-side) */
+  user: string;
+}
+
+const SETTINGS_KEY = 'goose.web.settings';
+const CONFIG_KEY = '__GOOSE_WEB_CONFIG__';
+
+type Listener = (...args: unknown[]) => void;
+const listeners = new Map<string, Set<Listener>>();
+
+function readStore(): Record<string, unknown> {
+  try {
+    return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+function writeStore(s: Record<string, unknown>) {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+  } catch {
+    /* private mode: settings just do not persist */
+  }
+}
+
+function emit(event: string, ...args: unknown[]) {
+  const set = listeners.get(event);
+  if (!set) return;
+  for (const fn of set) {
+    try {
+      fn(...args);
+    } catch (e) {
+      console.warn('[web preload] listener threw for', event, e);
+    }
+  }
+}
+
+// Defaults that make the chat surface behave like Desktop without a settings store behind it.
+const DEFAULTS: Record<string, unknown> = {
+  showThinking: 'always',
+  costTrackingEnabled: false,
+  use_system_theme: false,
+  theme: 'dark',
+  developerMode: false,
+};
+
+function webConfig(): WebConfig {
+  const c = (globalThis as Record<string, unknown>)[CONFIG_KEY] as Partial<WebConfig> | undefined;
+  return { apiBase: c?.apiBase || '', user: c?.user || 'staff' };
+}
+
+async function acpConnectionInfo() {
+  // Our backend decides the socket URL (and therefore which worker, per user + profile). The browser
+  // never learns a host, a port of a model server, or a goose secret.
+  const { apiBase } = webConfig();
+  const res = await fetch(`${apiBase}/api/acp-info`, { credentials: 'same-origin' });
+  if (!res.ok) throw new Error(`acp-info ${res.status}`);
+  const info = (await res.json()) as { acpUrl?: string; profile?: string };
+  if (!info.acpUrl) throw new Error('acp-info returned no acpUrl');
+  return { acpUrl: info.acpUrl, isManagedBackend: false, profile: info.profile };
+}
+
+let cachedInfo: Awaited<ReturnType<typeof acpConnectionInfo>> | null = null;
+
+/** The preload object. Every method here exists because the chat path calls it - see
+ *  webapp/preload_contract.txt for who calls what. */
+export function buildElectronShim(): Record<string, unknown> {
+  const api: Record<string, unknown> = {
+    // --- transport seam ---------------------------------------------------------------
+    getAcpConnectionInfo: async () => {
+      if (!cachedInfo) cachedInfo = await acpConnectionInfo();
+      return cachedInfo;
+    },
+    /** the web build asks for this after a profile switch so the socket re-dials */
+    __resetAcpConnectionInfo: () => {
+      cachedInfo = null;
+    },
+
+    // --- settings (Desktop reads these through the preload) ----------------------------
+    getSetting: async (key: string) => {
+      const s = readStore();
+      return key in s ? s[key] : DEFAULTS[key] ?? null;
+    },
+    setSetting: async (key: string, value: unknown) => {
+      const s = readStore();
+      s[key] = value;
+      writeStore(s);
+      emit('setting-changed', key, value);
+      return true;
+    },
+
+    // --- events (AppEvents.SHOW_THINKING_CHANGED and friends) -------------------------
+    on: (event: string, fn: Listener) => {
+      if (!listeners.has(event)) listeners.set(event, new Set());
+      listeners.get(event)!.add(fn);
+      return () => api.off as unknown;
+    },
+    off: (event: string, fn?: Listener) => {
+      const set = listeners.get(event);
+      if (set) (fn ? set.delete(fn) : set.clear());
+      return true;
+    },
+    emit: (event: string, ...args: unknown[]) => emit(event, ...args),
+
+    // --- platform: drives the shortcut labels (Ctrl vs Cmd) ---------------------------
+    platform: /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? 'darwin' : 'linux',
+
+    // --- machine-local: answer empty, never throw (these UIs are hidden on web anyway) -
+    directoryChooser: async () => null,
+    listFiles: async () => ({ files: [], hasMore: false }),
+    listRecentDirs: async () => [],
+    addRecentDir: async () => undefined,
+    openDirectoryInExplorer: async () => true,
+    getGitBranchInfo: async () => ({ hasGit: false, branch: null, worktreeRoot: null }),
+    listGitBranches: async () => [],
+    switchGitBranch: async () => ({ success: false, error: 'not available in the web build' }),
+    listGitWorktreeDirs: async () => [],
+    getPathForFile: (_f: unknown) => '',
+    getIsFullScreen: async () => false,
+    isAnyWindowFocused: async () => true,
+    showMessageBox: async () => ({ response: 0 }),
+    showNotification: async (opts: { title?: string; body?: string }) => {
+      // Desktop raises an OS notification; a browser tab has no tray, so the in-page toast does it.
+      console.info('[goose]', opts?.title, opts?.body);
+      return true;
+    },
+
+    // --- windows: a browser has one document; 'new chat' is the web equivalent ---------
+    createChatWindow: async (opts?: { url?: string; cwd?: string }) => {
+      emit('web:new-chat', opts || {});
+      return true;
+    },
+    closeWindow: async () => {
+      emit('web:close-view');
+      return true;
+    },
+    reloadApp: async () => {
+      location.reload();
+      return true;
+    },
+    refreshApp: async () => {
+      location.reload();
+      return true;
+    },
+
+    // --- things the extension manager asks for (hidden on web, answered anyway) --------
+    getAllowedExtensions: async () => [],
+    getConfig: async (key: string) => (await api.getSetting as (k: string) => unknown)(key),
+
+    launchApp: async () => ({ success: false, error: 'Apps are disabled in the web build' }),
+    closeApp: async () => ({ success: false }),
+
+    selectImportSessionFile: async () => null,
+
+    openExternal: async (url: string) => {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return true;
+    },
+
+    logInfo: (...a: unknown[]) => console.info('[goose-desktop]', ...a),
+    logError: (...a: unknown[]) => console.error('[goose-desktop]', ...a),
+
+    broadcastThemeChange: async (theme: string) => emit('theme-changed', theme),
+  };
+
+  if (WEB.hideExtensionManager) {
+    // the extension selector asks for these; an empty answer keeps the control quiet rather than dead
+    api.getExtensions = async () => [];
+    api.getSessionExtensions = async () => [];
+  }
+
+  // Fallback: an unknown method logs once and resolves undefined instead of throwing. Without this a
+  // single missed preload method takes the whole chat down at runtime.
+  const seen = new Set<string>();
+  return new Proxy(api, {
+    get(target, prop: string) {
+      if (prop in target) return (target as Record<string, unknown>)[prop];
+      if (typeof prop === 'string' && !prop.startsWith('then')) {
+        if (!seen.has(prop)) {
+          seen.add(prop);
+          console.warn(`[web preload] unhandled window.electron.${prop}() - returning undefined`);
+        }
+        return async () => undefined;
+      }
+      return undefined;
+    },
+  });
+}
+
+export function installElectronShim() {
+  const g = globalThis as unknown as { electron?: unknown; __GOOSE_WEB__?: boolean };
+  g.__GOOSE_WEB__ = true;
+  if (!g.electron) g.electron = buildElectronShim();
+  return g.electron;
+}

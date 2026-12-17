@@ -1,0 +1,51 @@
+# goose-web-gateway - the ACP socket for the Goose Desktop browser build.
+#
+# Why a second service: the brief's rule is that a browser may not reach goose directly, so backend.py
+# answers /api/* only and deliberately 404s /acp (prove_backend.py asserts it). Goose Desktop's renderer
+# speaks ACP over a WebSocket (src/acp/acpConnection.ts:142 createWebSocketStream(backend.acpUrl)), so
+# that socket lives HERE, on a LAN port, and it is the thing that injects the per-user goose secret and
+# picks the worker for ?profile=<our label>. The browser only ever learns this origin - never a worker
+# port, never a vLLM host, never a secret.
+#
+# It is a client of the fleet, like the backend: same account, same no-credentials HOME, loopback to
+# the workers only.
+
+[Unit]
+Description=goose team web - ACP gateway (per-user goose serve workers, profile switching)
+After=network-online.target goose-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=goose-web
+Group=goose-web
+WorkingDirectory=/opt/goose-web
+Environment=HOME=/var/lib/goose-web/empty
+Environment=XDG_CACHE_HOME=/var/lib/goose-web/cache
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=/opt/goose-web/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=GOOSE_BIN=/opt/goose-web/bin/goose
+EnvironmentFile=-/etc/default/goose-web
+# gateway.py takes the fixed paths it needs as flags; the profile catalogue is server-side so the
+# browser can only name a label (Fast / Deep / Flash), never a host.
+ExecStart=/usr/bin/python3 /opt/goose-web/gateway.py \
+    --port 3281 \
+    --goose /opt/goose-web/bin/goose \
+    --homes /srv/goose-web/homes \
+    --profiles /etc/goose-web/profiles.yaml \
+    --origin http://10.0.0.93
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=yes
+ReadWritePaths=/srv/goose-web /var/lib/goose-web
+MemoryHigh=4G
+MemoryMax=5G
+TasksMax=4096
+
+[Install]
+WantedBy=multi-user.target

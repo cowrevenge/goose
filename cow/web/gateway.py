@@ -58,7 +58,8 @@ STRIP_ALWAYS = {'cookie', 'x-auth-request-user', 'x-forwarded-user', 'x-remote-u
 WORKERS = {}                  # user -> dict(proc, port, key, home, started)
 LAST_FORWARD = []              # what we actually sent to a worker - see /gateway/debug-forwarded
 LOCK = threading.Lock()
-STATE = {'goose': '', 'homes': '', 'public_origin': '', 'static': '', 'extra_env': {}, 'pids': []}
+STATE = {'goose': '', 'homes': '', 'public_origin': '', 'static': '', 'extra_env': {},
+         'profiles': {}, 'pids': []}
 
 
 def log(*a):
@@ -92,6 +93,30 @@ def user_of(handler):
 
 def safe_user(u):
     return u and all(c.isalnum() or c in '.-_' for c in u) and len(u) <= 64
+
+
+def profile_of(path):
+    """?profile=<name> on an /acp request selects which model that worker talks to.
+
+    The browser never names a host or a model: it names one of OUR profile labels, and the map comes
+    from profiles.yaml server-side (STATE['profiles']). An unknown label falls back to the default
+    worker rather than failing, so a stale tab still chats.
+    """
+    try:
+        q = parse_qs(urlparse(path).query)
+    except Exception:
+        return None
+    p = (q.get('profile') or [None])[0]
+    return p or None
+
+
+def worker_for_profile(user, profile):
+    """(worker, profile_used). Two profiles for one user are two goose serve processes, because goose
+    reads its provider from the environment at startup (crates/goose/src/providers/factory.rs)."""
+    entry = STATE['profiles'].get(profile) if profile else None
+    if not entry:
+        return worker_for(user), None
+    return worker_for(user, env_extra=dict(entry), key=f'{user}+{profile}'), profile
 
 
 def worker_for(user, env_extra=None, key=None):
@@ -175,7 +200,7 @@ def record_forward(kind, user, port, headers):
 
 def forward_http(user, method, path, headers, body):
     """One request to the user's worker. Returns (worker, connection, response)."""
-    w = worker_for(user)
+    w, _used = worker_for_profile(user, profile_of(path))
     conn = http.client.HTTPConnection('127.0.0.1', w['port'], timeout=120)
     hdrs = {k: v for k, v in headers.items()
             if k.lower() not in HOP_BY_HOP and k.lower() not in STRIP_ALWAYS}
@@ -311,7 +336,7 @@ class Handler(BaseHTTPRequestHandler):
         user = user_of(self)
         if not safe_user(user):
             return self._send(401, b'{"error":"no identity for websocket"}', close=True)
-        w = worker_for(user)
+        w = worker_for_profile(user, profile_of(self.path))[0]
         # A browser cannot set headers on a WS handshake, so the secret goes in the query - goose
         # accepts ?token= exactly for this (crates/goose/src/acp/transport/auth.rs).
         q = parse_qs(urlparse(self.path).query)
@@ -407,6 +432,9 @@ def main():
     ap.add_argument('--homes', default='/home/shane/cowweb/homes')
     ap.add_argument('--static', default='', help='dir to serve the SPA from (dist-web)')
     ap.add_argument('--origin', default='', help='public origin for goose --allowed-origin')
+    # profiles.yaml is the SERVER-side model catalogue (name -> OPENAI_HOST/GOOSE_MODEL). The browser
+    # only ever says a label, so a staff tab cannot point the agent at some other box.
+    ap.add_argument('--profiles', default='', help='cow/web/profiles.yaml, to honour ?profile=<name>')
     ap.add_argument('--env', action='append', default=[],
                     help='KEY=VALUE passed to every worker (e.g. OPENAI_BASE_URL=... GOOSE_MODEL=...)')
     a = ap.parse_args()
@@ -414,6 +442,22 @@ def main():
     STATE['goose'] = a.goose
     STATE['homes'] = a.homes
     STATE['static'] = a.static
+    if a.profiles:
+        try:
+            import yaml
+            data = yaml.safe_load(open(a.profiles, encoding='utf-8')) or {}
+            worker_env = data.get('worker_env') or {}
+            for p in data.get('profiles') or []:
+                if not (p.get('name') and p.get('host') and p.get('model')):
+                    continue
+                env = dict(worker_env)
+                # OPENAI_HOST is precedence 1 over OPENAI_BASE_URL (crates/goose/src/providers/
+                # openai_def.rs:61-64), so this is the spelling that actually lands.
+                env.update({'OPENAI_HOST': p['host'], 'GOOSE_MODEL': p['model']})
+                STATE['profiles'][p['name']] = {k: str(v) for k, v in env.items() if v is not None}
+            log(f"profiles honour ?profile=: {sorted(STATE['profiles'])}")
+        except Exception as e:
+            log(f'WARNING: --profiles {a.profiles} not loaded ({e!r}); ?profile= falls back to default')
     STATE['public_origin'] = a.origin
     for kv in a.env:
         k, _, v = kv.partition('=')
