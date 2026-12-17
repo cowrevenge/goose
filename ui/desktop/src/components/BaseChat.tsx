@@ -8,6 +8,8 @@ import MessageList from './MessageList';
 import { MainPanelLayout } from './Layout/MainPanelLayout';
 import ChatInput from './ChatInput';
 import { ChatInputCard } from './ChatInputCard';
+import { WEB } from '../web/webFlags';
+import WebFileStrip from '../web/WebFileStrip';
 import { SubagentSessionNotice } from './SubagentSessionNotice';
 import { Button } from './ui/button';
 import { ScrollArea, ScrollAreaHandle } from './ui/scroll-area';
@@ -602,7 +604,14 @@ export default function BaseChat({
             refreshing={chatState === ChatState.LoadingConversation}
             onRefresh={() => void refreshSession()}
           />
-        ) : (
+        ) : null}
+
+        {/* Web only: files this user's chats wrote on the box, each one clickable to download. The agent
+            works on a server this browser has never seen, so Desktop's local paths do not exist here -
+            see web/WebFileStrip.tsx for why this is a strip and not a panel. */}
+        {WEB.fileStrip ? <WebFileStrip refreshKey={messages?.length ?? 0} /> : null}
+
+        {isSubagentSession ? null : (
           <ChatInputCard
             className={cn(
               'relative z-30 mx-4 mb-4',

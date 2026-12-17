@@ -664,7 +664,7 @@ export default function ChatInput({
         imageIndex: sendable ? imageIndex++ : undefined,
       });
     }
-    const files = allDroppedFiles.filter((f) => !f.error);
+    const files = allDroppedFiles.filter((f) => !f.error || f.uploadedToBox);
     for (const file of files.filter((f) => f.isImage)) {
       const sendable = !!file.dataUrl && !file.isLoading;
       out.push({
@@ -676,6 +676,8 @@ export default function ChatInput({
       });
     }
     for (const file of files.filter((f) => !f.isImage)) {
+      // A file whose bytes are ON THE BOX travels as a path even when it is not text-like: that is the
+      // whole point of the upload (web only - see web/webUpload.ts). Inline content still wins for text.
       const isText = file.textContent != null;
       out.push({
         id: file.id,
@@ -698,6 +700,10 @@ export default function ChatInput({
   const imageAttachmentPending = composerAttachments.some(
     (a) => a.kind === 'image' && a.imageIndex == null
   );
+  // Web: a file whose bytes are still on their way to the box is not submittable yet. Sending now would
+  // emit `<attachment name="x" />` with no path - the exact empty reference that made attach useless
+  // once already (see web/webUpload.ts).
+  const boxUploadPending = allDroppedFiles.some((f) => f.uploading);
   const hasSendableImage =
     pastedImages.some((img) => img.dataUrl && !img.error && !img.isLoading) ||
     allDroppedFiles.some((f) => f.isImage && f.dataUrl && !f.error && !f.isLoading);
@@ -1418,6 +1424,7 @@ export default function ChatInput({
     !isSubmissionBusy &&
     !queueProcessingBlocked &&
     !imageAttachmentPending &&
+    !boxUploadPending &&
     (hasTextBeyondChips ||
       hasSendableImage ||
       hasReadyNonImageAttachment);
@@ -1561,6 +1568,7 @@ export default function ChatInput({
       !isSubmissionBusy &&
       !queueProcessingBlocked &&
       !imageAttachmentPending &&
+      !boxUploadPending &&
       (hasTextBeyondChips ||
         hasSendableImage ||
         hasReadyNonImageAttachment);

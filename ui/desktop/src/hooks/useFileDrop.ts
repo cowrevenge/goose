@@ -2,6 +2,7 @@ import { useCallback, useState, useRef, useEffect } from 'react';
 import { compressImageDataUrl, errorMessage } from '../utils/conversionUtils';
 import { isTextFile, MAX_INLINE_TEXT_BYTES } from '../components/composer/attachments';
 import { WEB } from '../web/webFlags';
+import { uploadToBox } from '../web/webUpload';
 import { defineMessages, useIntl } from '../i18n';
 import { toastError } from '../toasts';
 
@@ -23,6 +24,10 @@ export interface DroppedFile {
   textContent?: string;
   /** Web only: read at most this many bytes and say so inside the attachment (a big log file). */
   truncateAt?: number;
+  /** Web only: POST /api/attachments put this file on the box; `path` is now a real path the agent opens. */
+  uploadedToBox?: boolean;
+  /** Web only: that upload is in flight. Submit waits for it, or the chip would send an empty attachment. */
+  uploading?: boolean;
   isLoading?: boolean;
   error?: string;
 }
@@ -102,6 +107,19 @@ export const useFileDrop = () => {
         const file = files[i];
 
         let droppedFile: DroppedFile;
+        // Decided before the try so the readers below (which run outside it) can use them: with an upload
+        // endpoint the bytes DO travel, so nothing is unsendable up front - the upload decides, and it
+        // says why when it fails. Without that endpoint (attachUploads off) we fall back to the honest
+        // refusal this file used to make unconditionally.
+        const isImage0 = file.type.startsWith('image/');
+        const boxUpload = WEB.attachNeedsBytes && WEB.attachUploads && !isImage0;
+        // A text read is only worth starting when the file is small enough to inline. When the box is
+        // keeping the file, the server hands back the head of an over-cap log instead.
+        const wantTextRead =
+          !isImage0 &&
+          (isTextFile(file.name, file.type) || file.type.startsWith('text/')) &&
+          (file.size <= MAX_INLINE_TEXT_BYTES ||
+            (WEB.attachNeedsBytes && !WEB.attachUploads));
 
         try {
           const path = window.electron.getPathForFile(file);
@@ -119,7 +137,8 @@ export const useFileDrop = () => {
           const webText = WEB.attachNeedsBytes && !isImage && isTextFile(file.name, file.type);
           const readsWebText = webText && file.size > MAX_INLINE_TEXT_BYTES;
           const webUnsendable =
-            WEB.attachNeedsBytes && !isImage && !readsText && !readsWebText && !(path && path.length > 0);
+            !boxUpload && WEB.attachNeedsBytes && !isImage && !readsText && !readsWebText &&
+            !(path && path.length > 0);
 
           droppedFile = {
             id: `dropped-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
@@ -127,7 +146,8 @@ export const useFileDrop = () => {
             name: file.name,
             type: file.type,
             isImage,
-            isLoading: !webUnsendable && (isImage || readsText || readsWebText),
+            isLoading: !webUnsendable && (isImage || readsText || readsWebText || boxUpload),
+            ...(boxUpload ? { uploading: true } : {}),
             ...(webUnsendable ? { error: WEB_BINARY_NOTE } : {}),
             ...(readsWebText ? { truncateAt: MAX_INLINE_TEXT_BYTES } : {}),
           };
@@ -159,7 +179,52 @@ export const useFileDrop = () => {
 
         droppedFileObjects.push(droppedFile);
 
-        if (!droppedFile.isImage && droppedFile.isLoading) {
+        // Web: put the bytes ON THE BOX so the agent gets a path its own tools can open. This runs for
+        // every non-image, including a text file we also send inline - the copy on disk is what lets the
+        // agent read a 40 MB log in full instead of the head we pasted into the message.
+        if (WEB.attachNeedsBytes && WEB.attachUploads && !droppedFile.isImage && !droppedFile.error) {
+          const id = droppedFile.id;
+          uploadToBox(file).then((r) => {
+            if (!r) return;
+            setDroppedFiles((prev) =>
+              prev.map((f) => {
+                if (f.id !== id) return f;
+                if (r.error) {
+                  // it could not be stored. Whatever already travelled (inline text) stays; when nothing
+                  // did, the chip carries the reason instead of an empty attachment. A size refusal is
+                  // already a complete sentence the user needs, so do not decorate it with the generic note.
+                  if (f.textContent != null) return { ...f, isLoading: false, uploading: false };
+                  const reason = /too big/i.test(r.error)
+                    ? r.error
+                    : `${WEB_BINARY_NOTE} (${r.error})`;
+                  return { ...f, isLoading: false, uploading: false, error: reason };
+                }
+                return {
+                  ...f,
+                  path: r.path || f.path,
+                  uploadedToBox: true,
+                  uploading: false,
+                  isLoading: false,
+                  error: undefined,
+                  ...(r.kind === 'text' && f.textContent == null && r.text
+                    ? {
+                        textContent:
+                          r.text +
+                          (r.truncated
+                            ? `\n\n[truncated: the first bytes of ${r.name}; the whole file is on the box at ${r.path}]`
+                            : ''),
+                      }
+                    : {}),
+                };
+              })
+            );
+            if (r.error) {
+              toastError({ title: `${file.name}: could not upload it`, msg: r.error });
+            }
+          });
+        }
+
+        if (!droppedFile.isImage && droppedFile.isLoading && wantTextRead) {
           const id = droppedFile.id;
           const reader = new FileReader();
           activeReadersRef.current.add(reader);
@@ -176,7 +241,7 @@ export const useFileDrop = () => {
               // not text after all: on Desktop this becomes a path the agent can open; in a browser a
               // path points at nothing, so the chip carries the reason instead of an empty attachment
               done(WEB.attachNeedsBytes ? undefined : text);
-              if (WEB.attachNeedsBytes) {
+              if (WEB.attachNeedsBytes && !boxUpload) {
                 setDroppedFiles((prev) =>
                   prev.map((f) => (f.id === id ? { ...f, error: WEB_BINARY_NOTE } : f))
                 );

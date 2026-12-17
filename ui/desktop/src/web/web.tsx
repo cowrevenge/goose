@@ -37,6 +37,9 @@ interface Boot {
   user: string;
   displayName?: string;
   workingDir?: string;
+  /** The upload cap the SERVER enforces (MB). The composer quotes this same number when it refuses a
+   *  big file, so the message the user reads and the rule that stops the upload cannot drift apart. */
+  maxUploadMb?: number;
 }
 
 async function boot(): Promise<Boot> {

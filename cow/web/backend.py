@@ -28,8 +28,10 @@ Everything the brief asked for that a proxy could not do lives here:
   - SSO: OIDC discovery + a required group claim, or --dev-user which only works on a LAN bind
 """
 import argparse
+import base64
 import http.client
 import json
+import mimetypes
 import os
 import queue
 import re
@@ -879,6 +881,234 @@ def current_user(handler):
     return None
 
 
+# ---------------------------------------------------------------- files on the box
+#
+# The two things staff asked for that only the BACKEND can do, because the agent runs HERE:
+#
+#  1. Attaching a file must PUT IT ON THIS BOX. A browser can hand over bytes, but goose's file tools
+#     open a PATH. When we sent only a name, the agent answered exactly what Shane screenshotted on
+#     2026-12-18 01:29: 'The attachment tag came through as an empty reference
+#     (<attachment name="clean.txt" />) without the file content being materialized on disk'. So an
+#     upload lands under the user's own home and the composer carries that real path to the agent.
+#
+#  2. Files the chat PRODUCES must be clickable. The agent writes into its working directory (the
+#     profile home) and into the user's base home; the page lists those files and downloads them.
+#
+# Both are scoped to the user's own homes: a path that escapes them is a refusal, not a read.
+
+UPLOAD_SUBDIR = 'uploads'                 # under homes/<user>
+
+
+def _mb(n):
+    """Staff-facing size. He asked for a 25 MB limit and a plain message, so the number the user reads
+    and the number we enforce must be the same number said the same way."""
+    return f'{(n + 1048575) // 1048576} MB' if n >= 1048576 else f'{max(1, (n + 1023) // 1024)} KB'
+
+
+# Shane, 2026-12-18: 'create upload limits.. lets say 25MB.. and tell user file is too big!'
+# Read from the environment so ops can raise it without a code change; 25 MB is the shipped default and
+# the browser refuses at the SAME number before it base64s anything (webUpload.ts).
+MAX_UPLOAD_MB = int(os.environ.get('GOOSE_WEB_MAX_UPLOAD_MB', '25') or 25)
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+# The sentence staff see, on BOTH sides (webUpload.ts asks this server for the number and says the same
+# thing). It names what to do instead of just failing.
+def too_big(size):
+    return (f'{_mb(size)} is too big to upload - the limit is {MAX_UPLOAD_MB} MB. '
+            f'Attach a smaller file, or paste the part you need.')
+UPLOAD_INLINE_PREVIEW = 48 * 1024         # text head we also hand the browser to inline for the model
+FILE_LIST_LIMIT = 200
+MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024    # streamed, but never slurp a whole disk image into RAM
+# uploads are the only place a browser can fill our disk, so keep the pile bounded
+UPLOAD_KEEP_FILES = 300
+UPLOAD_KEEP_BYTES = 2 * 1024 * 1024 * 1024
+# goose's own state, never the user's work - the strip must not show a config tree
+FILE_SKIP_DIRS = {'config', 'data', '.git', 'node_modules', '__pycache__', '.venv', 'venv', '.cache',
+                  '.cargo', 'target'}
+# and not the files goose keeps at the TOP of a home either (they are provider state, not the user's work)
+FILE_SKIP_ROOT = {'config.yaml', 'config.yml', 'config.toml', 'sessions.db', 'sessions.db-wal',
+                  'sessions.db-shm', 'goose.log'}
+TEXT_SUFFIXES = {'.txt', '.md', '.csv', '.tsv', '.log', '.json', '.jsonl', '.yaml', '.yml', '.xml',
+                 '.ini', '.conf', '.cfg', '.toml', '.py', '.js', '.ts', '.tsx', '.jsx', '.rs', '.c',
+                 '.h', '.cpp', '.hpp', '.go', '.sh', '.bash', '.sql', '.html', '.css', '.env',
+                 '.service', '.nginx', '.hosts', '.patch', '.diff'}
+IMAGE_SUFFIXES = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg'}
+
+
+def user_home_roots(user):
+    """Every directory this user's agents are allowed to write into: the base home plus one per
+    profile (gateway.profile_home). A file outside all of them is not this user's file."""
+    roots = [os.path.join(CONFIG['homes'], user)]
+    for p in CONFIG.get('profiles') or []:
+        h = gateway.profile_home(user, p['name'])
+        if h not in roots:
+            roots.append(h)
+    return roots
+
+
+def _safe_name(name):
+    """A browser-supplied filename is not trusted: keep the basename, drop path separators and control
+    characters, cap the length. It still has to read like the file the user picked."""
+    base = os.path.basename((name or '').replace('\\', '/')).strip()
+    base = re.sub(r'[\x00-\x1f\x7f<>:"|?*]', '_', base).strip('. ')
+    if not base:
+        base = 'file'
+    return base[:120]
+
+
+def _kind_of(filename):
+    ext = os.path.splitext(filename)[1].lower()
+    if ext in IMAGE_SUFFIXES:
+        return 'image'
+    if ext in TEXT_SUFFIXES:
+        return 'text'
+    return 'file'
+
+
+def _prune_uploads(dest_dir):
+    """Uploads are the one place a browser can grow our disk, so keep the pile bounded: newest
+    UPLOAD_KEEP_FILES and newest UPLOAD_KEEP_BYTES survive, older files go. Only ever inside this user's
+    uploads directory, and it never fails an upload (a prune error is logged, not raised)."""
+    try:
+        entries = []
+        for name in os.listdir(dest_dir):
+            fp = os.path.join(dest_dir, name)
+            try:
+                if os.path.isfile(fp):
+                    entries.append((os.path.getmtime(fp), os.path.getsize(fp), fp))
+            except OSError:
+                continue
+        entries.sort(reverse=True)                       # newest first
+        keep, total, n = [], 0, 0
+        for mtime, size, fp in entries:
+            if n >= UPLOAD_KEEP_FILES or (total and total + size > UPLOAD_KEEP_BYTES):
+                break
+            keep.append(fp)
+            total += size
+            n += 1
+        stale = [fp for _, _, fp in entries if fp not in set(keep)]
+        for fp in stale:
+            try:
+                os.remove(fp)
+            except OSError:
+                pass
+        if stale:
+            log(f'pruned {len(stale)} old upload(s) from {dest_dir} to stay under the cap')
+    except Exception as e:
+        log('upload prune skipped', repr(e)[:120])
+
+
+def upload_attachment(user, name, text=None, b64=None):
+    """Write one attachment under homes/<user>/uploads and return the path the agent can open.
+
+    Returns (result, error). `result` carries an ABSOLUTE path on this box, which is the whole point:
+    the composer's attachment row keeps showing the name, and the model receives a path goose's own
+    file tools can read.
+    """
+    safe = _safe_name(name)
+    declared = int(len(b64) * 3 / 4) if b64 else 0
+    if declared > MAX_UPLOAD_BYTES:
+        return None, too_big(declared)
+    if text is not None:
+        raw = text.encode('utf-8', 'replace')
+    elif b64:
+        try:
+            raw = base64.b64decode(b64, validate=False)
+        except Exception:
+            return None, 'the file did not arrive as readable bytes'
+    else:
+        return None, 'no file content in the request'
+    if not raw:
+        return None, 'the file arrived empty'
+    if len(raw) > MAX_UPLOAD_BYTES:
+        return None, too_big(len(raw))
+    home = os.path.join(CONFIG['homes'], user)
+    dest_dir = os.path.join(home, UPLOAD_SUBDIR)
+    os.makedirs(dest_dir, exist_ok=True)
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    # never overwrite a file the user uploaded a minute ago: suffix instead
+    stem, ext = os.path.splitext(safe)
+    candidate = os.path.join(dest_dir, f'{stamp}-{safe}')
+    n = 1
+    while os.path.exists(candidate):
+        n += 1
+        candidate = os.path.join(dest_dir, f'{stamp}-{stem}-{n}{ext}')
+    with open(candidate, 'wb') as fh:
+        fh.write(raw)
+    real = os.path.realpath(candidate)
+    if not (real == os.path.realpath(dest_dir) or real.startswith(os.path.realpath(dest_dir) + os.sep)):
+        os.remove(candidate)
+        return None, 'the upload escaped your folder'
+    out = {'path': real, 'name': safe, 'size': len(raw), 'kind': _kind_of(safe),
+           'dir': os.path.dirname(real)}
+    _prune_uploads(dest_dir)
+    if out['kind'] == 'text':
+        # the head also goes back to the browser: inline text is still the cheapest way for a small
+        # file to reach the model, and for a big log it is the part we can quote without a tool call
+        head = raw[:UPLOAD_INLINE_PREVIEW].decode('utf-8', 'replace')
+        out['text'] = head
+        out['truncated'] = len(raw) > UPLOAD_INLINE_PREVIEW
+        out['lines'] = head.count('\n') + 1
+    return out, None
+
+
+def _display_name(stored):
+    """'20261218-015418-maillog.txt' is what we had to store (two picks in one minute must not
+    overwrite); 'maillog.txt' is what a person wants to read. The stamp is ours, so strip it for display
+    and keep the real path for the download."""
+    return re.sub(r'^\d{8}-\d{6}-', '', stored)
+
+
+def list_user_files(user):
+    """Files this user's agents (and uploads) put on disk, newest first. Skips goose's own state."""
+    out = []
+    for root in user_home_roots(user):
+        root = os.path.realpath(root)
+        if not os.path.isdir(root):
+            continue
+        for base, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in FILE_SKIP_DIRS and not d.startswith('.')]
+            at_root = os.path.realpath(base) == root
+            for f in files:
+                if f.startswith('.'):
+                    continue
+                if at_root and f.lower() in FILE_SKIP_ROOT:
+                    continue                       # goose's own state, not the user's work
+                fp = os.path.join(base, f)
+                try:
+                    st = os.stat(fp)
+                except OSError:
+                    continue
+                if not st.st_size or st.st_size > MAX_DOWNLOAD_BYTES:
+                    continue
+                # ABSOLUTE path, so a download cannot be ambiguous between the base home and a profile
+                # home (the same relative name can exist in both).
+                out.append({'path': fp, 'root': os.path.basename(root),
+                            'name': _display_name(f), 'stored': f,
+                            'size': st.st_size, 'modified': int(st.st_mtime),
+                            'kind': _kind_of(f),
+                            'dir': os.path.relpath(base, root).replace('\\', '/')})
+    out.sort(key=lambda r: -r['modified'])
+    return out[:FILE_LIST_LIMIT]
+
+
+def resolve_user_file(user, rel):
+    """An absolute-or-relative path from the UI -> a real file inside one of this user's homes, or
+    None. realpath is the guard: '../' tricks and symlink jumps both land outside the allowed roots."""
+    if not rel:
+        return None
+    for root in user_home_roots(user):
+        root = os.path.realpath(root)
+        cand = rel if os.path.isabs(rel) else os.path.join(root, rel)
+        try:
+            real = os.path.realpath(cand)
+        except OSError:
+            continue
+        if real == root or real.startswith(root + os.sep):
+            if os.path.isfile(real):
+                return real
+    return None
+
+
 # ---------------------------------------------------------------- http surface
 
 class Handler(BaseHTTPRequestHandler):
@@ -925,7 +1155,10 @@ class Handler(BaseHTTPRequestHandler):
                                                # the agent's working directory on THIS box, decided by us
                                                # (goose requires an absolute path; the per-user home is the
                                                # honest one and is already writable by the worker)
-                                               'workingDir': os.path.join(CONFIG['homes'], user)}))
+                                               'workingDir': os.path.join(CONFIG['homes'], user),
+                                               # one number for the upload rule: the composer quotes it and
+                                               # this process enforces it (see upload_attachment)
+                                               'maxUploadMb': MAX_UPLOAD_MB}))
         if path == '/api/acp-info':
             # Desktop's renderer calls window.electron.getAcpConnectionInfo() and dials this URL
             # (acp/acpConnection.ts:142). It is our gateway's socket, keyed to THIS user and their
@@ -996,6 +1229,54 @@ class Handler(BaseHTTPRequestHandler):
                 out.append(row)
             return self._send(200, json.dumps({'profiles': out, 'default': CONFIG['default'],
                                                'can_edit': True}, indent=2))
+        if path == '/api/files':
+            # Files this user's chats put on disk, newest first, so the page can offer a click. It is a
+            # LIST of paths inside their own homes - nothing outside is visible or downloadable.
+            user = current_user(self)
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            try:
+                rows = list_user_files(user)
+            except Exception as e:
+                log('files list failed', repr(e))
+                return self._send(500, json.dumps({'error': 'could not read your folder'}))
+            return self._send(200, json.dumps({'files': rows}, separators=(',', ':')))
+        if path == '/api/files/download':
+            user = current_user(self)
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            rel = (q.get('path') or [''])[0]
+            real = resolve_user_file(user, rel)
+            if not real:
+                return self._send(404, json.dumps({'error': 'not a file you can download'}))
+            try:
+                size = os.path.getsize(real)
+            except OSError as e:
+                return self._send(500, json.dumps({'error': f'could not read it: {e}'}))
+            if size > MAX_DOWNLOAD_BYTES:
+                # do not hand a browser a whole disk image; say so instead of hanging it
+                return self._send(413, json.dumps(
+                    {'error': f'{_mb(size)} is too big to download - the limit is '
+                              f'{MAX_DOWNLOAD_BYTES // 1048576} MB'}))
+            ctype = mimetypes.guess_type(real)[0] or 'application/octet-stream'
+            quoted = urllib.parse.quote(os.path.basename(real))
+            self.send_response(200)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(size))
+            self.send_header('Content-Disposition', f"attachment; filename*=UTF-8''{quoted}")
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            # stream it: this is the one place we push a whole file through a stdlib handler
+            try:
+                with open(real, 'rb') as fh, self.wfile as out:
+                    while True:
+                        chunk = fh.read(256 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass                                  # the user closed the tab mid-download
+            return
         if path == '/healthz':
             workers = {k: {'port': w['port'], 'alive': w['proc'].poll() is None}
                        for k, w in getattr(gateway, 'WORKERS', {}).items()}
@@ -1054,6 +1335,30 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed_post.path
         q = urllib.parse.parse_qs(parsed_post.query)   # /api/internal/drop-workers?profile= reads this
         user = current_user(self)
+        if path == '/api/attachments':
+            # The browser hands us the bytes; we put them on disk and hand back the PATH. Without this
+            # the agent got `<attachment name="x.txt" />` with nothing behind it and could only guess
+            # (screenshot 2026-12-18). Text files also come back with a head we can inline, so a small
+            # file still reaches the model without the agent having to open it.
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            # Refuse on the DECLARED size first: a 400 MB pick must not be read into memory just so we can
+            # say no. base64 inflates by 4/3, plus the JSON wrapper.
+            declared = int(self.headers.get('Content-Length') or 0)
+            if declared > int(MAX_UPLOAD_BYTES * 4 / 3) + 8192:
+                log(f'{user} tried to upload {declared} bytes of JSON (cap '
+                    f'{MAX_UPLOAD_BYTES} bytes of file); refused')
+                self._send(413, json.dumps({'error': too_big(int(declared * 3 / 4))}))
+                return
+            b = self._json_body()
+            name = b.get('name') or 'file'
+            result, err = upload_attachment(user, name, text=b.get('text'), b64=b.get('content_base64'))
+            if err:
+                code = 413 if 'too big' in err else 400
+                log(f'{user} upload refused: {err}')
+                return self._send(code, json.dumps({'error': err}))
+            log(f'{user} uploaded {result["name"]} -> {result["path"]} ({result["size"]} bytes)')
+            return self._send(200, json.dumps(result, separators=(',', ':')))
         if path == '/api/profile':
             # The composer's model chip switching profiles. Applied from the NEXT message on: an
             # in-flight job keeps the model it started with (the brief's long-run rule).

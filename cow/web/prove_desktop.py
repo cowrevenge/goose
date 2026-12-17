@@ -34,12 +34,23 @@ Every arm states the evidence it looked at, and each can say NO:
                         toggle changes state, it does not relocate the card. Card ids are
                         `extension-<kebab-name>`, read from the DOM, not from my memory of the order.
   attach-button-present / attach-text-shows-a-chip /
-  attach-text-content-reaches-the-model / attach-binary-refused-with-a-reason
+  attach-text-content-reaches-the-model / attach-binary-lands-on-the-box /
+  attach-uploads-the-file-to-the-box / uploaded-file-downloads-from-the-box /
+  uploaded-file-is-openable-by-the-agent / chat-produced-file-appears-as-a-download /
+  chat-produced-file-downloads-with-its-bytes / attach-too-big-tells-the-user /
+  server-refuses-an-oversized-upload
                         the paperclip exists and is clickable; CDP hands the real <input type=file> a
-                        real file so the product's own useFileDrop/FileReader path runs; a text file
+                        real file so the product's own useFileDrop/uploadToBox path runs; a text file
                         shows a chip WITHOUT leaking its content into the composer and its CONTENT
-                        reaches the model (the reply says a word that exists only inside the file);
-                        a .doc is refused with a stated reason instead of erroring mid-turn.
+                        reaches the model (the reply says a word that exists only inside the file).
+                        Attach is not useful unless the FILE IS ON THE BOX (Shane, 2026-12-18: goose said
+                        'the attachment tag came through as an empty reference (<attachment name="clean.txt"
+                        />) without the file content being materialized on disk'), so a pick must appear in
+                        GET /api/files under this user's home, download back with its bytes, and be OPENABLE
+                        BY THE AGENT from the path alone - the .doc arm covers the case that used to be
+                        refused. A file the chat WRITES must appear as a clickable chip in the web strip and
+                        that link must carry the bytes. The 25 MB cap must be said out loud by the browser
+                        before it encodes, and by the SERVER to a client that did not check.
   extensions-switch-on / extensions-switch-persisted / extensions-back-on
                         flipping the Developer card's switch rewrites the config of the home the ACTIVE
                         profile's worker actually reads (?profile= on /gateway/debug-extensions - with one
@@ -370,6 +381,10 @@ def main():
     ap.add_argument('--timeout', type=int, default=240)
     ap.add_argument('--gateway', default='http://10.0.0.93:3281',
                     help='gateway origin, to ask it what it stamped on the prompt')
+    ap.add_argument('--base', default='http://127.0.0.1:3280',
+                    help='backend origin this control asks directly (it runs on the box, next to the service)')
+    ap.add_argument('--user', default='staff01',
+                    help='identity to claim on loopback API calls (the box runs GOOSE_WEB_DEV_USER=staff01)')
     a = ap.parse_args()
 
     exe = chrome_exe()
@@ -1214,21 +1229,190 @@ def main():
         note('attach-text-content-reaches-the-model', got_marker,
              f'route={via} send={str(sent)[:90]!r} word from the file echoed back={got_marker}')
 
-        # a binary the server can never open must be refused with a reason, not blow up the turn
+        # a binary the browser could only name used to be refused with a reason; now that the file is
+        # UPLOADED, the honest expectation flips: it lands on the box as a path. If it is still refused,
+        # the arm fails and says so.
         doc = os.path.join(attach_dir, 'report.doc')
         with open(doc, 'wb') as fh:
             fh.write(b'\xd0\xcf\x11\xe0' + b'\x00\x01\x02\x03' * 200)   # OLE header, NUL bytes inside
+        DOC_STEM = f'report-{int(time.time())}'
+        doc_local = os.path.join(attach_dir, f'{DOC_STEM}.doc')
+        with open(doc_local, 'wb') as fh:
+            fh.write(b'\xd0\xcf\x11\xe0' + b'\x00\x01\x02\x03' * 200)
         try:
-            print('  ..', set_attach_files([doc]), flush=True)
+            print('  ..', set_attach_files([doc_local]), flush=True)
             time.sleep(3.0)
             row2 = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('attachment_row') or ''
             body2 = cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
-            said_why = ('browser can only send' in row2) or ('browser can only send' in body2)
-            note('attach-binary-refused-with-a-reason', said_why,
-                 f'attachment row = {row2[:160]!r}')
+            refused = ('browser can only send' in row2) or ('browser can only send' in body2)
+            code, payload = api_json(a.base, '/api/files', user=a.user)
+            rows = (payload or {}).get('files') or []
+            on_box = any(DOC_STEM in (r.get('name') or '') for r in rows)
+            note('attach-binary-lands-on-the-box', on_box and not refused,
+                 f'uploaded={on_box} still-refused={refused} row={row2[:120]!r}')
         except Exception as e:
-            note('attach-binary-refused-with-a-reason', False, f'probe raised {e!r}')
+            note('attach-binary-lands-on-the-box', False, f'probe raised {e!r}')
         # clear the chips so the profile-switch arms start from an empty composer
+        cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
+                              if (i) i.value = ''; return 'cleared'; })()""")
+
+        # ---- attach PART 2: the file must LAND ON THE BOX, and files the chat makes must be clickable --
+        # Shane, 2026-12-18 01:29: 'kinda useless (attaching something to chat, should upload it to the
+        # box)' - goose had answered 'The attachment tag came through as an empty reference
+        # (<attachment name="clean.txt" />) without the file content being materialized on disk'. Two
+        # separate claims, so two separate arms: (1) picking a file in the browser writes it under this
+        # user's home where the agent's own tools can open it, and (2) a file the agent writes comes back
+        # as a clickable download. The authority for both is our backend's own view of the disk
+        # (/api/files), not the page.
+        UP_STEM = f'boxproof-{int(time.time())}'
+        UP_MARK = f'BOXMARK-{int(time.time())}'
+        up_path_local = os.path.join(attach_dir, f'{UP_STEM}.txt')
+        with open(up_path_local, 'w', encoding='utf-8') as fh:
+            fh.write(f'the marker is {UP_MARK}\n' + 'filler line\n' * 200)
+        print('  ..', set_attach_files([up_path_local]), flush=True)
+
+        uploaded = {}
+        for _ in range(20):
+            time.sleep(1.5)
+            code, payload = api_json(a.url, '/api/files', user='staff01')
+            rows = (payload or {}).get('files') or []
+            hit = [r for r in rows if UP_STEM in (r.get('name') or '')]
+            if hit:
+                uploaded = hit[0]
+                break
+        note('attach-uploads-the-file-to-the-box', bool(uploaded),
+             f'{UP_STEM}.txt visible in /api/files: {str(uploaded)[:220]}')
+
+        dl_ok, dl_detail = False, ''
+        if uploaded.get('path'):
+            try:
+                req = urllib.request.Request(
+                    a.base.rstrip('/') + '/api/files/download?path=' +
+                    urllib.parse.quote(uploaded['path'], safe=''),
+                    headers={'X-Auth-Request-User': a.user})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    blob = r.read().decode('utf-8', 'replace')
+                    dl_ok = UP_MARK in blob
+                    dl_detail = f'{r.status} disposition={r.headers.get("Content-Disposition")} bytes={len(blob)}'
+            except Exception as e:
+                dl_detail = repr(e)[:180]
+        note('uploaded-file-downloads-from-the-box', dl_ok, dl_detail)
+
+        # Can the AGENT open it? Ask it to read the PATH we got back - the marker exists nowhere but in
+        # that file on disk, so an echo proves goose itself opened what the browser uploaded.
+        agent_read_ok = False
+        if uploaded.get('path'):
+            wait_idle('before the path-read turn', 90)
+            asked = cdp.eval(r"""(async () => {
+              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+              try {
+                return 'started=' + String(await window.__gooseWebSend(
+                  'Open the attached file with your file tools and reply with ONLY the marker word inside it.',
+                  [], [{ id: 'proof-path', kind: 'file', label: %NAME%, path: %PATH% }]));
+              } catch (e) { return 'failed: ' + String(e).slice(0, 140); }
+            })()""".replace('%NAME%', json.dumps(f'{UP_STEM}.txt'))
+               .replace('%PATH%', json.dumps(uploaded['path'])), timeout=120, attempts=1)
+            end = time.time() + 220
+            while time.time() < end and not agent_read_ok:
+                time.sleep(3)
+                try:
+                    agent_read_ok = bool(cdp.eval(r"""(() => [...document.querySelectorAll('div,p,span,pre')]
+                                        .filter((e) => !e.children.length)
+                                        .some((e) => (e.innerText || '').includes(%M%)))()"""
+                                 .replace('%M%', json.dumps(UP_MARK)), timeout=40, attempts=2))
+                except Exception as e:
+                    print('  .. path-read poll raised', repr(e)[:90], flush=True)
+            note('uploaded-file-is-openable-by-the-agent', agent_read_ok,
+                 f'send={str(asked)[:90]!r} marker only exists in the file on disk')
+        else:
+            note('uploaded-file-is-openable-by-the-agent', False, 'no upload to open')
+
+        # A file the chat PRODUCES must be clickable. The agent writes one with its own tools; the strip
+        # above the composer must then offer it, and that link must carry the bytes.
+        OUT_STEM = f'chatmade-{int(time.time())}'
+        OUT_MARK = f'PRODUCED-{int(time.time())}'
+        wait_idle('before the produce-file turn', 90)
+        made = cdp.eval(r"""(async () => {
+          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+          try {
+            return 'started=' + String(await window.__gooseWebSend(
+              ('Create a file named %S%.txt in your current working directory containing exactly the ' +
+               'text %M%. Use your file-writing tool, then reply CREATED.'), [], []));
+          } catch (e) { return 'failed: ' + String(e).slice(0, 140); }
+        })()""".replace('%S%', OUT_STEM).replace('%M%', OUT_MARK), timeout=120, attempts=1)
+        strip_hit, strip_files = '', []
+        for _ in range(30):
+            time.sleep(4)
+            strip_hit = cdp.eval(r"""(() => {
+              const s = document.querySelector('[data-testid=web-file-strip]');
+              return s ? (s.innerText || '').replace(/\s+/g, ' ') : ''; })()""") or ''
+            if OUT_STEM in strip_hit:
+                break
+            code, payload = api_json(a.url, '/api/files', user='staff01')
+            strip_files = [r.get('name') for r in ((payload or {}).get('files') or [])][:6]
+        note('chat-produced-file-appears-as-a-download', OUT_STEM in strip_hit,
+             f'send={str(made)[:80]!r} strip={strip_hit[:160]!r} backend sees={strip_files}')
+
+        link_href = cdp.eval(r"""(() => {
+          const a = Array.from(document.querySelectorAll('[data-testid=web-file-chip]'))
+            .find((x) => (x.getAttribute('href') || '').includes(%S%));
+          return a ? a.getAttribute('href') : ''; })()""".replace('%S%', json.dumps(OUT_STEM))) or ''
+        produced_ok, produced_detail = False, ''
+        if link_href:
+            try:
+                req = urllib.request.Request(a.base.rstrip('/') + link_href,
+                                             headers={'X-Auth-Request-User': a.user})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    blob = r.read().decode('utf-8', 'replace')
+                    produced_ok = OUT_MARK in blob
+                    produced_detail = f'{r.status} bytes={len(blob)} disposition={r.headers.get("Content-Disposition")}'
+            except Exception as e:
+                produced_detail = repr(e)[:180]
+        note('chat-produced-file-downloads-with-its-bytes', produced_ok,
+             f'href={link_href[:120]!r} {produced_detail}')
+
+        cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
+                              if (i) i.value = ''; return 'cleared'; })()""")
+
+        # ---- the upload limit he asked for: 'create upload limits.. lets say 25MB.. and tell user file is
+        # too big!' Two claims, two arms: the browser says it BEFORE encoding 27 MB, and the server says it
+        # to a client that did not ask (the rule cannot live only in the browser).
+        BIG_STEM = f'toobig-{int(time.time())}'
+        big_local = os.path.join(attach_dir, f'{BIG_STEM}.txt')
+        with open(big_local, 'wb') as fh:                     # 27 MB, over the 25 MB default
+            fh.write(b'x' * 1024 * 1024 * 27)
+        try:
+            print('  ..', set_attach_files([big_local]), flush=True)
+            time.sleep(4.0)
+            body_big = cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
+            row_big = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('attachment_row') or ''
+            said = 'too big' in body_big.lower() or 'too big' in row_big.lower()
+            code, payload = api_json(a.url, '/api/files', user='staff01')
+            rows = (payload or {}).get('files') or []
+            stored = any(BIG_STEM in (r.get('name') or '') for r in rows)
+            note('attach-too-big-tells-the-user', said and not stored,
+                 f'said-too-big={said} stored-anyway={stored} text={body_big[-220:]!r}')
+        except Exception as e:
+            note('attach-too-big-tells-the-user', False, f'probe raised {e!r}')
+
+        # and the SERVER must refuse the same file from a client that never checked
+        server_refused, refused_detail = False, ''
+        try:
+            with open(big_local, 'rb') as fh:
+                blob = fh.read()
+            code, payload = api_json(a.url, '/api/attachments', user='staff01', method='POST',
+                                     body={'name': f'{BIG_STEM}-direct.txt',
+                                           'content_base64': base64.b64encode(blob).decode()},
+                                     timeout=120)
+            refused_detail = f'{code} {str(payload)[:160]}'
+            server_refused = code in (400, 413) and 'too big' in str(payload).lower()
+        except Exception as e:
+            refused_detail = repr(e)[:180]
+        note('server-refuses-an-oversized-upload', server_refused, refused_detail)
+        try:
+            os.remove(big_local)
+        except OSError:
+            pass
         cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
                               if (i) i.value = ''; return 'cleared'; })()""")
 

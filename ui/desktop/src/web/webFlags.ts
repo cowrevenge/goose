@@ -41,6 +41,22 @@ export const WEB = {
   /** True when the agent runs somewhere this browser cannot hand a PATH to (our box, not a local
    *  goosed). useFileDrop uses it to refuse a file whose bytes it cannot inline - see that file. */
   attachNeedsBytes: IS_WEB,
+  /**
+   * Web: POST the attached file to our backend (/api/attachments) so it lands UNDER THE USER'S HOME on
+   * this box and the agent can open it by path. Without this a browser attachment is either inlined text
+   * or nothing at all - and 'nothing at all' is what made attach useless (the model saw
+   * `<attachment name="clean.txt" />` with no bytes behind it and said so). Turning this off returns the
+   * old bytes-only behaviour, which is why the arms that prove the upload assert the path exists.
+   */
+  attachUploads: IS_WEB,
+  /** Web: refuse an over-cap pick BEFORE the browser base64s it, using the number the server published
+   *  (/api/web-config maxUploadMb) so the message and the rule are one number. He asked for this
+   *  explicitly: 'create upload limits.. lets say 25MB.. and tell user file is too big!' */
+  attachSizeGuard: IS_WEB,
+  /** Web: a strip above the composer listing files this user's chats wrote on the box, each clickable to
+   *  download (/api/files + /api/files/download). Staff asked: 'if chat makes something, the user should
+   *  be able to click it and download it.' */
+  fileStrip: IS_WEB,
   /** Image GENERATION is a different feature (it talks to the local StrataTray on the user's box), so
    *  the Image chip stays off while the attach button is on. Attaching a picture still works: it comes
    *  in as bytes through the same file input. */
