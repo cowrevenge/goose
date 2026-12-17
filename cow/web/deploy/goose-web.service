@@ -43,7 +43,14 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=tmpfs
 PrivateTmp=yes
-ReadWritePaths=/srv/goose-web /var/lib/goose-web
+# /srv/goose-web and /var/lib/goose-web are the agent's own ground. /etc/goose-web is here for ONE
+# reason: Settings > Models in the web build writes profiles.yaml through this process (backend.py
+# write_profiles keeps profiles.yaml.bak beside it). With ProtectSystem=strict and only the two state
+# paths, that write died with OSError(30, 'Read-only file system') - and my earlier control said the
+# file was writable, because `sudo -u goose-web test -w` runs OUTSIDE this sandbox. Same lesson as
+# always: measure the gate that holds the row. The directory and the file are owned by goose-web
+# (deploy/install.sh), so this is one config directory, not the OS.
+ReadWritePaths=/srv/goose-web /var/lib/goose-web /etc/goose-web
 StateDirectory=goose-web
 MemoryHigh=6G
 MemoryMax=7G

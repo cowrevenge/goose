@@ -539,8 +539,11 @@ def main():
                 print(f'  .. open {label}: {r}', flush=True)
             time.sleep(1.0)
             after = json.loads(cdp.eval(js) or '{}')
+            atabs = {x.lower() for x in (after.get('tabs') or [])}
+            # must be able to say NO two ways: the removed tabs absent AND the page still up (a blank
+            # Settings page would satisfy 'no App/Agent' and prove nothing - it did exactly that once)
             note('settings-app-agent-gone',
-                 not (gone & {x.lower() for x in (after.get('tabs') or [])}),
+                 not (gone & atabs) and need.issubset(atabs),
                  f'tabs={after.get("tabs")}')
 
         shot = cdp.send('Page.captureScreenshot', {'format': 'png'})
