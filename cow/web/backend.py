@@ -594,6 +594,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/profiles':
             # Names and hints only. host/model never leave this process - that is the brief's rule and
             # prove_backend.py asserts on it.
+            user = current_user(self)
             out = []
             for p in CONFIG['profiles']:
                 ok, detail = probe_health(p)
