@@ -44,6 +44,7 @@ import PermissionSettingsView from './components/settings/permission/PermissionS
 
 import ExtensionsView, { ExtensionsViewOptions } from './components/extensions/ExtensionsView';
 import RecipesView from './components/recipes/RecipesView';
+import { WEB } from './web/webFlags';
 import SkillsView from './components/skills/SkillsView';
 import AppsView from './components/apps/AppsView';
 import StandaloneAppView from './components/apps/StandaloneAppView';
@@ -713,11 +714,13 @@ export function AppInner() {
                   </ChatProvider>
                 }
               />
-              <Route path="apps" element={<AppsView />} />
+              {/* Web build: hide the surfaces a staff browser cannot use (webFlags.WEB). React Router
+                  drops false children, so these routes do not exist and nothing can navigate to them. */}
+              {!WEB.hideApps && <Route path="apps" element={<AppsView />} />}
               <Route path="sessions" element={<SessionsRoute />} />
-              <Route path="schedules" element={<SchedulesRoute />} />
-              <Route path="recipes" element={<RecipesRoute />} />
-              <Route path="skills" element={<SkillsRoute />} />
+              {!WEB.hideScheduler && <Route path="schedules" element={<SchedulesRoute />} />}
+              {!WEB.hideRecipes && <Route path="recipes" element={<RecipesRoute />} />}
+              {!WEB.hideSkills && <Route path="skills" element={<SkillsRoute />} />}
               <Route path="permission" element={<PermissionRoute />} />
             </Route>
           </Routes>

@@ -14,6 +14,7 @@ import ModelsBottomBar from './settings/models/bottom_bar/ModelsBottomBar';
 import { BottomMenuExtensionSelection } from './bottom_menu/BottomMenuExtensionSelection';
 import { LoopToggle } from './bottom_menu/LoopToggle';
 import { ImageModelPicker } from './bottom_menu/ImageModelPicker';
+import { WEB } from '../web/webFlags';
 import { cn } from '../utils';
 import { useModelAndProvider } from './ModelAndProviderContext';
 import { acpGetProviderDetails } from '../acp/providers';
@@ -1933,6 +1934,7 @@ export default function ChatInput({
             <TooltipTrigger asChild>
               <Button
                 type="button"
+                hidden={WEB.hideAttachments}
                 onClick={handleFileSelect}
                 disabled={isFilePickerOpen}
                 variant="ghost"
@@ -1951,18 +1953,23 @@ export default function ChatInput({
             <TooltipContent>Attach file</TooltipContent>
           </Tooltip>
 
-          {/* Row 2: working directory */}
-          <DirSwitcher
-            className={cn('min-w-0', isBottomBarNarrow ? 'max-w-[120px]' : 'max-w-[320px]')}
-            sessionId={sessionId ?? undefined}
-            workingDir={currentWorkingDir}
-            onWorkingDirChange={async (newDir) => {
-              await onWorkingDirChange(newDir);
-              setWorkingDirOverride(newDir);
-            }}
-          />
+          {/* Row 2: working directory + git branch. Machine-local paths: a staff browser has no
+              working copy, so the web build shows neither (webFlags.WEB). */}
+          {!WEB.hideWorkingDir && (
+            <DirSwitcher
+              className={cn('min-w-0', isBottomBarNarrow ? 'max-w-[120px]' : 'max-w-[320px]')}
+              sessionId={sessionId ?? undefined}
+              workingDir={currentWorkingDir}
+              onWorkingDirChange={async (newDir) => {
+                await onWorkingDirChange(newDir);
+                setWorkingDirOverride(newDir);
+              }}
+            />
+          )}
 
-          {currentWorkingDir && <GitBranchIndicator dir={currentWorkingDir} className="ml-1" />}
+          {!WEB.hideGitBranch && currentWorkingDir && (
+            <GitBranchIndicator dir={currentWorkingDir} className="ml-1" />
+          )}
 
           {/* Spacer */}
           <div className="flex-1" />
@@ -1985,12 +1992,15 @@ export default function ChatInput({
             onOpen={sessionId ? () => setContextXrayOpen(true) : undefined}
           />
 
-          {/* Row 2 right: extension selector */}
-          <BottomMenuExtensionSelection
-            sessionId={sessionId}
-            nextChatExtensionDraft={nextChatExtensionDraft}
-            onNextChatExtensionDraftChange={onNextChatExtensionDraftChange}
-          />
+          {/* Row 2 right: extension selector - hidden on web (webFlags.WEB.hideExtensionManager): a
+              staff browser cannot manage extensions on someone else's box. */}
+          {!WEB.hideExtensionManager && (
+            <BottomMenuExtensionSelection
+              sessionId={sessionId}
+              nextChatExtensionDraft={nextChatExtensionDraft}
+              onNextChatExtensionDraftChange={onNextChatExtensionDraftChange}
+            />
+          )}
 
           {liveVoice && (
             <LiveVoiceButton

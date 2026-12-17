@@ -2,6 +2,7 @@ import { Check, ImageIcon, LoaderCircle, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { acpListImageModels, acpSwitchImageModel } from '../../acp/imageModels';
 import { defineMessages, useIntl } from '../../i18n';
+import { WEB } from '../../web/webFlags';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,6 +25,13 @@ const i18n = defineMessages({
   },
   noModels: { id: 'imageModelPicker.noModels', defaultMessage: 'No image models found' },
   off: { id: 'imageModelPicker.off', defaultMessage: 'Off' },
+  // The web build never uploads images: image generation runs against the local StrataTray on a
+  // staff member's own machine, which a browser tab does not have. Show the chip (Desktop's layout)
+  // but keep it inert, and say why.
+  disabledByAdmin: {
+    id: 'imageModelPicker.disabledByAdmin',
+    defaultMessage: 'Disabled by admin',
+  },
 });
 
 /// The tray's own "Image: Off" entry. `GET /image` does not list it (its `models` array is the gguf
@@ -60,6 +68,14 @@ export function ImageModelPicker({ isLoading }: ImageModelPickerProps) {
   const [unavailable, setUnavailable] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
+    if (WEB.imageDisabled) {
+      // No round trip: the local image server is not reachable from a staff browser by design.
+      setCurrent(IMAGE_OFF);
+      setModels([]);
+      setUnavailable(null);
+      setError(null);
+      return;
+    }
     try {
       const list = await acpListImageModels();
       if (list.error) {
@@ -109,6 +125,25 @@ export function ImageModelPicker({ isLoading }: ImageModelPickerProps) {
     : isImageOff(current)
       ? intl.formatMessage(i18n.image)
       : shortImageModelName(current as string);
+
+  if (WEB.imageDisabled) {
+    // Same chip, same classes, same place in the bar as Desktop - inert, greyed, and honest about why.
+    return (
+      <span
+        data-testid="image-model-picker"
+        data-disabled-by-admin="true"
+        aria-disabled="true"
+        title={intl.formatMessage(i18n.disabledByAdmin)}
+        className="flex items-center text-text-primary/35 cursor-not-allowed select-none"
+      >
+        <ImageIcon className="mr-1 h-4 w-4 flex-shrink-0" />
+        <span className="text-xs">{intl.formatMessage(i18n.off)}</span>
+        <span className="ml-1 text-[10px] text-text-secondary">
+          {intl.formatMessage(i18n.disabledByAdmin)}
+        </span>
+      </span>
+    );
+  }
 
   return (
     <DropdownMenu onOpenChange={(open) => open && void refresh()}>
