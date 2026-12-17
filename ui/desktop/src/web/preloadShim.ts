@@ -147,9 +147,30 @@ export function buildElectronShim(): Record<string, unknown> {
       return true;
     },
 
-    // --- windows: a browser has one document; 'new chat' is the web equivalent ---------
-    createChatWindow: async (opts?: { url?: string; cwd?: string }) => {
-      emit('web:new-chat', opts || {});
+    // --- windows: a browser has one document; Desktop's launcher starts a chat by asking main for a
+    // new window (LauncherView:22 window.electron.createChatWindow({query, dir})), and the chat route
+    // reads location.state.initialMessage (App.tsx PairRoute, UserInput = {msg, images} from
+    // types/message.ts:292). So on web the equivalent of "open a window" is "go to #/pair with that
+    // state" - same route, same component, same submission path as Desktop.
+    createChatWindow: (options?: { query?: unknown; dir?: string; url?: string }) => {
+      const q = options?.query as { msg?: string; images?: unknown[] } | string | undefined;
+      const initialMessage =
+        typeof q === 'string'
+          ? { msg: q, images: [] }
+          : q && typeof q === 'object' && typeof q.msg === 'string'
+            ? { msg: q.msg, images: Array.isArray(q.images) ? q.images : [] }
+            : undefined;
+      try {
+        location.hash = '#/pair';
+        const state = { ...((window.history && window.history.state) || {}) };
+        if (initialMessage) state.initialMessage = initialMessage;
+        if (options?.dir) state.workingDir = options.dir;
+        window.history.replaceState(state, '');
+        window.dispatchEvent(new PopStateEvent('popstate', { state }));
+      } catch (e) {
+        console.warn('[web preload] createChatWindow navigation failed', e);
+      }
+      emit('web:new-chat', options || {});
       return true;
     },
     closeWindow: async () => {

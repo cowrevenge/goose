@@ -133,8 +133,26 @@ def main():
         cdp = Cdp(page['webSocketDebuggerUrl'])
         cdp.send('Page.enable')
         cdp.send('Runtime.enable')
+        cdp.send('Network.enable')
+        ws_seen, net_seen = [], []
+        ws_frames = {'sent': 0, 'recv': 0}
         cdp.send('Page.navigate', {'url': a.url})
-        time.sleep(9)
+        t0 = time.time()
+        while time.time() - t0 < 9:
+            m = cdp.recv(1)
+            if not m:
+                continue
+            meth = m.get('method')
+            if meth == 'Network.webSocketCreated':
+                ws_seen.append(m['params'].get('url'))
+            elif meth == 'Network.webSocketFrameSent':
+                ws_frames['sent'] += 1
+            elif meth == 'Network.webSocketFrameReceived':
+                ws_frames['recv'] += 1
+            elif meth == 'Network.requestWillBeSent':
+                u = (m['params'].get('request') or {}).get('url', '')
+                if ':3281' in u or '/acp' in u:
+                    net_seen.append(((m['params'].get('request') or {}).get('method'), u[:90]))
 
         st = json.loads(cdp.eval(JS_STATE) or '{}')
         note('page-boots', st.get('editables', 0) > 0 and st.get('body_chars', 0) > 40, st.get('body_chars'))
@@ -145,26 +163,73 @@ def main():
                                for b in st.get('buttons', [])),
              [b for b in st.get('buttons', []) if '/' in b][:2])
 
-        # send a message that needs a tool and a token only the reply carries
-        typed = cdp.eval(r"""(async () => {
+        # send a message that needs a tool and a token only the reply carries.
+        # Focus the composer, then use REAL input events (Input.insertText + key events): React's own
+        # handlers do not fire reliably for a synthetic value assignment plus a dispatched KeyboardEvent.
+        text = (f'Reply with exactly {REPLY_TOKEN} on its own line. Then use your developer tool to '
+                f'run the shell command: echo {CMD_MARK} and tell me what it printed.')
+        focused = cdp.eval(r"""(() => {
           const ta = document.querySelector('textarea,[contenteditable=true]');
           if (!ta) return 'no composer';
-          const text = 'First reply with exactly ' + '%TOK%' + ' on its own line. '
-            + 'Then use your developer tool to run the shell command: echo ' + '%CMD%'
-            + ' and tell me what it printed.';
-          const set = Object.getOwnPropertyDescriptor(
-              Object.getPrototypeOf(ta), 'value') || Object.getOwnPropertyDescriptor(ta, 'value');
-          set.set.call(ta, text);
+          ta.focus();
+          return ta.tagName;
+        })()""")
+        cdp.send('Input.insertText', {'text': text})
+        time.sleep(0.6)
+        # A DOM keydown is what their handler listens for. CDP 'rawKeyDown' does NOT produce one with
+        # key set; 'keyDown' + 'char' + 'keyUp' does. Also keep the React-visible value in sync in case
+        # insertText did not register with the controlled component.
+        cdp.eval(r"""(() => {
+          const ta = document.querySelector('textarea,[contenteditable=true]');
+          if (!ta) return 'no ta';
+          ta.focus();
+          // React only sees a text change that comes through a real editing command or the native
+          // setter + an input event. Input.insertText alone left their context counter at 0/128k, i.e.
+          // the value never entered the component's state and Send was a no-op.
+          try { document.execCommand('insertText', false, %TXT%); } catch (e) {}
+          const v = ta.value || ta.innerText || '';
+          if (!v) {
+            const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ta), 'value');
+            if (set && set.set) set.set.call(ta, %TXT%);
+          }
           ta.dispatchEvent(new Event('input', {bubbles: true}));
-          await new Promise(r => setTimeout(r, 250));
-          ta.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', bubbles: true}));
-          return 'sent';
-        })()""".replace('%TOK%', REPLY_TOKEN).replace('%CMD%', CMD_MARK))
-        print(f'  .. composer: {typed}; waiting for the turn ({a.timeout}s)', flush=True)
+          return (ta.value || '').slice(0, 40);
+        })()""".replace('%TXT%', json.dumps(text)))
+        for typ in ('keyDown', 'char', 'keyUp'):
+            params = {'type': typ, 'key': 'Enter', 'code': 'Enter',
+                      'windowsVirtualKeyCode': 13, 'nativeVirtualKeyCode': 13}
+            if typ == 'char':
+                params['text'] = '\r'
+            cdp.send('Input.dispatchKeyEvent', params)
+        # their send control, wherever it lives in the composer card
+        clicked = cdp.eval(r"""(() => {
+          const norm = (e) => (e.getAttribute('aria-label') || e.title || e.innerText ||
+                               e.getAttribute('data-testid') || e.type || '').toString();
+          const all = Array.from(document.querySelectorAll('button,[role=button]'));
+          const info = all.map(b => norm(b)).filter(Boolean).slice(0, 25);
+          const b = all.find(x => /send|submit/i.test(norm(x)));
+          if (b) { b.click(); return 'clicked ' + norm(b) + ' | buttons=' + JSON.stringify(info); }
+          return 'no send control found | buttons=' + JSON.stringify(info);
+        })()""")
+        print(f'  .. composer focused={focused} submit={clicked}; waiting for the turn ({a.timeout}s)',
+              flush=True)
+        print(f'  .. transport evidence: websockets={ws_seen} acp_http={net_seen[:6]}', flush=True)
 
         deadline = time.time() + a.timeout
         last = {}
         while time.time() < deadline:
+            m = cdp.recv(0.5)
+            if m:
+                if m.get('method') == 'Network.webSocketCreated':
+                    ws_seen.append(m['params'].get('url'))
+                elif m.get('method') == 'Network.webSocketFrameSent':
+                    ws_frames['sent'] += 1
+                elif m.get('method') == 'Network.webSocketFrameReceived':
+                    ws_frames['recv'] += 1
+                elif m.get('method') == 'Network.requestWillBeSent':
+                    u = (m['params'].get('request') or {}).get('url', '')
+                    if ':3281' in u or '/acp' in u:
+                        net_seen.append(((m['params'].get('request') or {}).get('method'), u[:90]))
             try:
                 last = json.loads(cdp.eval(JS_STATE) or '{}')
             except Exception:
@@ -172,6 +237,23 @@ def main():
             if last.get('agent_reply') and (last.get('tool_rows') or last.get('has_cmd_output')):
                 break
             time.sleep(3)
+
+        diag = cdp.eval(r"""(() => {
+          const ta = document.querySelector('textarea,[contenteditable=true]');
+          const m = (document.body.innerText || '').match(/(\d+)\s*\/\s*(\d+)k/);
+          return JSON.stringify({
+            ta_value: ta ? (ta.value || ta.innerText || '').slice(0, 60) : null,
+            token_counter: m ? m[0] : null,
+            body_tail: (document.body.innerText || '').replace(/\s+/g, ' ').slice(-700),
+          });
+        })()""")
+        try:
+            d = json.loads(diag or '{}')
+        except Exception:
+            d = {'raw': str(diag)[:500]}
+        print(f'  .. ws frames: {ws_frames}   textarea holds: {d.get("ta_value")!r}   '
+              f'token counter: {d.get("token_counter")}', flush=True)
+        print(f'  .. page says: {str(d.get("body_tail"))[:600]}', flush=True)
 
         note('agent-replies', last.get('agent_reply'), f'token {REPLY_TOKEN} outside the composer')
         note('tools-ran', bool(last.get('tool_rows')) or last.get('has_cmd_output'),
