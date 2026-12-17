@@ -234,7 +234,8 @@ So a profile is now a home, not just an environment:
 | `gateway.profile_home(user, profile)` | `homes/<user>__<profile>`; sanitised, because the profile label arrives from the query string |
 | `gateway.link_shared_sessions(home, user)` | `data/sessions` is a **symlink** to `homes/<user>/data/sessions` - 'my conversations' is a person, not a model. An existing real dir is moved aside as `sessions.was-a-dir`, never deleted |
 | `gateway.provision_home(home, spec, user, profile)` | a fresh profile home copies an existing sibling config, so goose starts with a provider instead of a setup wizard |
-| both spawn sites | `worker_for_profile()` for the ACP/browser path **and** `backend.ensure_session()` for `/api/sessions` + jobs. The second one was missed in the first fix and still used the shared root with no `GOOSE_CONTEXT_LIMIT` - two sources of truth for one profile, the older one silently winning |
+| both spawn sites | `worker_for_profile()` for the ACP/browser path **and** `backend.ensure_session()` for `/api/sessions` + jobs. The second one was missed in the first fix and still used the shared root with no `GOOSE_CONTEXT_LIMIT` - two sources of truth for one profile, the older one silently winning. Note they are **two processes**: `backend.py` imports `gateway.py` as a library, so each service keeps its own `WORKERS` cache |
+| worker replacement on edit | `backend.apply_profiles_edit` + `POST /gateway/internal/drop?profile=` | a worker freezes provider, model **and context window** at `exec`, so an edit must replace it. The first version asked only "did host or model change", so editing `context` wrote the file and left every worker on the old window. Now the backend snapshots what the gateway **would** bake (`gateway.env_snapshot`, `refresh_profiles(force=True)` so our own write can't read as "nothing moved") and drops on any difference - and then calls the gateway's loopback route, because dropping in the backend process only ever freed the workers **that process** started. Loopback + optional `GOOSE_WEB_INTERNAL_TOKEN`; a named profile only, never `*` |
 | `GET /gateway/debug-homes?user=` | the proof: home path, the few config keys that decide the model, and the sessions symlink per profile |
 
 Also fixed here: a cached worker whose process had **died** was handed out forever (`Connection refused`
@@ -290,8 +291,20 @@ and the effective window is `context * threshold`, with the tool-call summarisat
 `(3*effective/20000).clamp(10,500)`. For Deep/Flash that is 0.8 x 262144 = **~210k tokens**; for Fast the
 token limit caps it at **225,000** (deliberate headroom under the long-context price tier). The session
 then carries a summary message followed by `Your context was compacted. ...`
-(`crates/oi-kit-agent/src/compaction/layout.rs`) - that string is what a proof greps for in
-`homes/<user>/data/sessions/*.jsonl`.
+(`crates/oi-kit-agent/src/compaction/layout.rs`).
+
+**Observed, not inferred** - `sudo python3 cow/web/prove_compaction.py` on the box ->
+**VERDICT COMPACTION WORKS** (8 arms). It drives the product's own path (`POST /api/sessions`,
+`POST .../prompt`, follow the job's SSE stream), takes a baseline, asserts **no** new marker over two
+turns at the real 262144, then shrinks that profile's window to 12000 through the Settings API, confirms
+the live `goose serve` in `/proc` carries `GOOSE_CONTEXT_LIMIT=12000`, runs three more turns and counts
+**+8** of goose's own markers in `sessions.db`; the turns still reach `done`, and the profile is restored
+(backup at `/etc/goose-web/profiles.yaml.prove-bak`, deleted only after the file is verified). Three
+things it caught that a reading of the source would not have: goose stores sessions in **SQLite**
+(`sessions.db` + `-wal`), not per-session `.jsonl`; a worker is started **lazily**, so the environment
+check must come after a turn; and `changed` is derived from the file, so a stale worker can keep answering
+at the old window - which is why an edit now drops workers in **both** processes and a session re-dials
+with one forced retry.
 
 ### Prove the Desktop build (box, real fleet)
 
@@ -302,6 +315,7 @@ python cow/web/test_reaper.py                                            # 5 arm
 python cow/web/deploy/preflight.sh                                        # box readiness
 bash   cow/web/deploy/probe-workers.sh                                    # what each worker REALLY has in /proc
 bash   cow/web/deploy/probe-extensions.sh                                 # page vs file vs worker, for a switch
+sudo python3 cow/web/prove_compaction.py                             # compaction, observed (8 arms)
 ```
 The two probe scripts exist because three instruments disagreed about one switch and only asking the
 fourth party (the goose process, over `/gateway/debug-extensions-live`, which speaks ACP itself) could
@@ -328,6 +342,10 @@ switch arms assert the state *before* them, so a toggle that only animates fails
 
 ## Not done yet (do not quote as done)
 
+- **ACP sessions surviving a replaced worker is CLOSED** (it used to be a caveat here): `redial_session`
+  re-attaches with `session/load` and `start_prompt` retries once over a forced re-dial, so the user no
+  longer has to start a new chat after an admin edit kills their goose. Measured by the compaction proof,
+  which kills workers on every profile edit.
 - **Permission cards with a real model.** Tool cards now are (see the `tools-ran` arm above: a real
   `qwen3.8-flash-next` turn ran `echo TOOLPROOF-42` through the developer extension and the card plus the
   output rendered). What is still unexercised is `session/request_permission` reaching the browser with a
