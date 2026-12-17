@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+"""goose team gateway: one browser URL, one isolated goose serve per user, SSO at the edge.
+
+Why this file exists
+--------------------
+goose has no web UI (checked upstream v1.63.0: 47 release assets are CLI tarballs and desktop
+installers; the official remote story is `goose serve` + goose Desktop). goose's own ACP HTTP server
+is single-tenant: one process, one GOOSE_PATH_ROOT, one permission.yaml (crates/goose/src/config/
+paths.rs). So a team needs something in front that (1) authenticates, (2) maps identity -> a private
+home, (3) starts a worker on demand, (4) keeps the per-user secret out of the browser. That is what
+this is. No framework, so it runs on any sg.gs box with the distro python3.
+
+The trust shape (the part worth getting right)
+---------------------------------------------
+    browser  --HTTPS/SSO-->  nginx (auth_request)  --X-Auth-Request-User-->  THIS  --127.0.0.1:port-->
+                                                                              goose serve (GOOSE_PATH_ROOT
+                                                                              = HOMES/<user>)
+  * Workers bind loopback only. The team never reaches a port directly; there is nothing to brute force.
+  * GOOSE_SERVER__SECRET_KEY is generated per user and known only to this process. The browser holds
+    an SSO cookie, not a goose key - so a stolen browser profile cannot address another user's worker.
+  * goose still checks Origin, so we pass it through (crates/goose/src/acp/transport/mod.rs
+    enforce_websocket_origin) and run goose with --allowed-origin <our public origin>.
+
+Identity
+--------
+Production: nginx `auth_request` to the SSO verifier sets X-Auth-Request-User. Local proof: a cookie
+(cow_user=alice) or ?as=alice, which is how the known-answer control impersonates two users.
+
+It proxies both halves of goose's transport
+-------------------------------------------
+  * HTTP  POST/GET/DELETE /acp   - GET is the server->client stream, so bytes are relayed as they
+    arrive (no Content-Length, close at end); buffering it would make the UI look frozen.
+  * WS    Upgrade: websocket     - relayed as raw bytes after the handshake, with ?token= appended
+    here (a browser cannot set headers on a WebSocket handshake, which is why goose accepts ?token=).
+    The client library that offers `acp.v1` is ours (cow/web/patches/acp-ui-goose-token.patch), because
+    goose does not echo a subprotocol and RFC 6455 then fails the handshake.
+"""
+import argparse
+import http.client
+import json
+import os
+import secrets
+import select
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
+
+HOP_BY_HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+              'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length'}
+# What the agent must never see: our edge credential. The worker has its own secret, injected below.
+STRIP_ALWAYS = {'cookie', 'x-auth-request-user', 'x-forwarded-user', 'x-remote-user',
+                'authorization'}
+
+WORKERS = {}                  # user -> dict(proc, port, key, home, started)
+LAST_FORWARD = []              # what we actually sent to a worker - see /gateway/debug-forwarded
+LOCK = threading.Lock()
+STATE = {'goose': '', 'homes': '', 'public_origin': '', 'static': '', 'extra_env': {}, 'pids': []}
+
+
+def log(*a):
+    print('[gateway]', *a, flush=True)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(('127.0.0.1', 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def user_of(handler):
+    """Who is this request from? SSO header first (nginx auth_request), then the local-proof forms."""
+    for h in ('X-Auth-Request-User', 'X-Forwarded-User', 'X-Remote-User'):
+        v = handler.headers.get(h)
+        if v:
+            return v.strip().lower()
+    cookie = handler.headers.get('Cookie') or ''
+    for part in cookie.split(';'):
+        k, _, v = part.strip().partition('=')
+        if k == 'cow_user' and v:
+            return v.strip().lower()
+    q = parse_qs(urlparse(handler.path).query)
+    if q.get('as'):
+        return q['as'][0].strip().lower()
+    return None
+
+
+def safe_user(u):
+    return u and all(c.isalnum() or c in '.-_' for c in u) and len(u) <= 64
+
+
+def worker_for(user):
+    """The user's goose serve, started on first use. One process per home is the isolation unit."""
+    with LOCK:
+        w = WORKERS.get(user)
+        if w:
+            return w
+        home = os.path.join(STATE['homes'], user)
+        os.makedirs(home, exist_ok=True)
+        port = free_port()
+        key = 'goose-acp-' + secrets.token_urlsafe(24).replace('-', 'x').replace('_', 'x')[:32]
+        env = dict(os.environ)
+        env.update({
+            'GOOSE_PATH_ROOT': home,
+            'GOOSE_SERVER__SECRET_KEY': key,
+            'GOOSE_DISABLE_KEYRING': '1',
+            'GOOSE_TELEMETRY_ENABLED': 'false',
+            'GOOSE_DISABLE_UPDATE_CHECK': '1',
+        })
+        env.update(STATE['extra_env'])
+        cmd = [STATE['goose'], 'serve', '--host', '127.0.0.1', '--port', str(port),
+               '--platform', 'desktop']
+        if STATE['public_origin']:
+            cmd += ['--allowed-origin', STATE['public_origin']]
+        log(f'starting worker user={user} port={port} home={home}')
+        proc = subprocess.Popen(cmd, env=env, cwd=home,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        STATE['pids'].append(proc.pid)
+        w = {'proc': proc, 'port': port, 'key': key, 'home': home, 'started': time.time()}
+        # Do not hand out a worker that is not listening yet: the first prompt would just fail.
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                log(f'worker user={user} DIED exit={proc.returncode}')
+                raise RuntimeError(f'goose serve exited ({proc.returncode}) for {user}')
+            try:
+                c = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+                c.request('GET', '/health')
+                r = c.getresponse()
+                ok = r.status == 200
+                r.read()
+                c.close()
+                if ok:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.25)
+        else:
+            proc.terminate()
+            raise RuntimeError(f'goose serve never became healthy for {user}')
+        WORKERS[user] = w
+        log(f'worker ready user={user} in {time.time() - w["started"]:.1f}s')
+        return w
+
+
+def record_forward(kind, user, port, headers):
+    """Keep what we ACTUALLY sent, so the control can assert on the wire, not on my reading of it.
+
+    This is the same code path that sends, so it cannot disagree with the request - and it masks the
+    secret so /gateway/debug-forwarded is safe to look at.
+    """
+    masked = {}
+    for k, v in headers.items():
+        lk = k.lower()
+        if 'secret' in lk or lk == 'token' or 'authorization' in lk:
+            masked[k] = f'<set {len(str(v))} chars>'
+        else:
+            masked[k] = v
+    LAST_FORWARD.append({'kind': kind, 'user': user, 'port': port, 't': time.time(), 'headers': masked})
+    del LAST_FORWARD[:-20]
+
+
+def forward_http(user, method, path, headers, body):
+    """One request to the user's worker. Returns (worker, connection, response)."""
+    w = worker_for(user)
+    conn = http.client.HTTPConnection('127.0.0.1', w['port'], timeout=120)
+    hdrs = {k: v for k, v in headers.items()
+            if k.lower() not in HOP_BY_HOP and k.lower() not in STRIP_ALWAYS}
+    hdrs['X-Secret-Key'] = w['key']
+    hdrs['Host'] = f'127.0.0.1:{w["port"]}'
+    record_forward(f'http:{method}', user, w['port'], hdrs)
+    conn.request(method, path, body=body, headers=hdrs)
+    resp = conn.getresponse()
+    return w, conn, resp
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    server_version = 'cow-goose-gateway/1'
+
+    def log_message(self, fmt, *a):
+        log(f'{self.address_string()} {fmt % a}')
+
+    # ---- helpers ----
+    def _send(self, code, body=b'', ctype='application/json', extra=None, close=False):
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        if close:
+            self.send_header('Connection', 'close')
+        else:
+            self.send_header('Content-Length', str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _read_body(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        return self.rfile.read(n) if n else b''
+
+    def _is_ws(self):
+        return (self.headers.get('Upgrade', '').lower() == 'websocket'
+                and 'upgrade' in (self.headers.get('Connection') or '').lower())
+
+    # ---- routes ----
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if self._is_ws() and path.startswith('/acp'):
+            return self.do_websocket()
+        if path in ('/healthz', '/gateway/healthz'):
+            with LOCK:
+                info = {u: {'port': w['port'], 'home': w['home'],
+                            'up_s': round(time.time() - w['started'], 1),
+                            'pid': w['proc'].pid, 'alive': w['proc'].poll() is None}
+                        for u, w in WORKERS.items()}
+            return self._send(200, json.dumps({'workers': info, 'goose': STATE['goose']}, indent=2))
+        if path == '/gateway/debug-forwarded':
+            # Loopback-only in the nginx site file; it names users.
+            return self._send(200, json.dumps(LAST_FORWARD, indent=2))
+        if path == '/cow-config.js':
+            # Pre-configure ACP UI so staff see a chat box, not a settings page. The schema is the
+            # web host's own: acp-ui/src/lib/host/index.ts keeps {agents:{name:{transport,url,headers}}}
+            # under localStorage 'acp-ui:agents'. We write it once (never overwrite an edit the user
+            # made) and the secret is NOT here - the gateway adds ?token= on the relay.
+            js = (
+                "(function(){var k='acp-ui:agents';"
+                "var p=location.protocol==='https:'?'wss':'ws';"
+                "var want={agents:{goose:{transport:'websocket',"
+                "url:p+'://'+location.host+'/acp',"
+                "headers:{'X-No-Subprotocol':'1'}}}};"
+                "try{var c=JSON.parse(localStorage.getItem(k)||'null');"
+                "if(!c||!c.agents||!c.agents.goose){localStorage.setItem(k,JSON.stringify(want));}}"
+                "catch(e){localStorage.setItem(k,JSON.stringify(want));}})();\n"
+            ).encode()
+            return self._send(200, js, 'text/javascript')
+        if path.startswith('/acp'):
+            return self.proxy('GET')
+        return self.serve_static(path)
+
+    def do_POST(self):
+        if urlparse(self.path).path.startswith('/acp'):
+            return self.proxy('POST')
+        return self._send(404, b'{"error":"not found"}')
+
+    def do_DELETE(self):
+        if urlparse(self.path).path.startswith('/acp'):
+            return self.proxy('DELETE')
+        return self._send(404, b'{"error":"not found"}')
+
+    # ---- the proxy ----
+    def proxy(self, method):
+        user = user_of(self)
+        if not safe_user(user):
+            return self._send(401, json.dumps({
+                'error': 'no identity', 'hint': 'put the SSO header (X-Auth-Request-User), '
+                                                'or a cookie cow_user=<name>, or ?as=<name> '
+                                                'for the local proof'}))
+        body = self._read_body() if method in ('POST', 'PUT') else b''
+        try:
+            w, conn, resp = forward_http(user, method, self.path, self.headers, body)
+        except Exception as e:
+            return self._send(502, json.dumps({'error': f'worker for {user}: {e}'}))
+
+        # Streaming (GET /acp is the notification stream): relay as it arrives, then close.
+        if method == 'GET' and resp.status == 200:
+            self.send_response(resp.status)
+            for k, v in resp.getheaders():
+                if k.lower() not in HOP_BY_HOP and k.lower() != 'content-type':
+                    self.send_header(k, v)
+            self.send_header('Content-Type', resp.getheader('Content-Type') or 'application/json')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            try:
+                while True:
+                    chunk = resp.read(4096)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except Exception:
+                pass
+            finally:
+                conn.close()
+            return
+
+        payload = resp.read()
+        conn.close()
+        headers = {k: v for k, v in resp.getheaders() if k.lower() not in HOP_BY_HOP}
+        return self._send(resp.status, payload,
+                         headers.get('Content-Type', 'application/json'),
+                         {k: v for k, v in headers.items() if k.lower().startswith('acp-')})
+
+    # ---- websocket relay ----
+    def do_websocket(self):
+        user = user_of(self)
+        if not safe_user(user):
+            return self._send(401, b'{"error":"no identity for websocket"}', close=True)
+        w = worker_for(user)
+        # A browser cannot set headers on a WS handshake, so the secret goes in the query - goose
+        # accepts ?token= exactly for this (crates/goose/src/acp/transport/auth.rs).
+        q = parse_qs(urlparse(self.path).query)
+        q['token'] = [w['key']]
+        target = urlunparse(('', '', urlparse(self.path).path, '', urlencode(q, doseq=True), ''))
+
+        up = socket.create_connection(('127.0.0.1', w['port']), timeout=10)
+        lines = [f'GET {target} HTTP/1.1', f'Host: 127.0.0.1:{w["port"]}']
+        sent = {'Host': lines[1][6:]}
+        for k, v in self.headers.items():
+            kl = k.lower()
+            if kl in ('host', 'content-length') or kl in STRIP_ALWAYS:
+                continue                      # the SSO cookie has no business reaching the agent
+            lines.append(f'{k}: {v}')
+            sent[k] = v
+        # The WS secret rides the query (a browser cannot set headers on a handshake), so record it
+        # as a sentinel - otherwise the control looks for a header that was never the design.
+        if 'token=' in target:
+            sent['?token'] = f'<set {len(w["key"])} chars>'
+        record_forward('ws:upgrade', user, w['port'], sent)
+        up.sendall(('\r\n'.join(lines) + '\r\n\r\n').encode())
+
+        # Wait for the 101, then pump both directions raw. Frames are not parsed on purpose: this
+        # relay is only allowed to be a pipe, so a frame bug can never be blamed on us.
+        resp = b''
+        deadline = time.time() + 15
+        while b'\r\n\r\n' not in resp and time.time() < deadline:
+            b = up.recv(4096)
+            if not b:
+                break
+            resp += b
+        if not resp.startswith(b'HTTP/1.1 101'):
+            up.close()
+            head = resp.split(b'\r\n')[0][:80] if resp else b'<no reply>'
+            return self._send(502, json.dumps({'error': f'worker refused the upgrade: {head!r}'}),
+                              close=True)
+        rest = resp.split(b'\r\n\r\n', 1)[1]
+        self.wfile.write(resp.split(b'\r\n\r\n', 1)[0] + b'\r\n\r\n')
+        self.wfile.flush()
+        if rest:
+            self.wfile.write(rest)
+            self.wfile.flush()
+
+        socks = [self.connection, up]
+        try:
+            while True:
+                r, _, _ = select.select(socks, [], [], 30)
+                if not r:
+                    break
+                for s in r:
+                    data = s.recv(65536)
+                    if not data:
+                        raise EOFError
+                    (up if s is self.connection else self.connection).sendall(data)
+        except Exception:
+            pass
+        finally:
+            for s in socks:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+
+    # ---- static SPA ----
+    def serve_static(self, path):
+        root = STATE['static']
+        if path in ('/', ''):
+            path = '/index.html'
+        rel = os.path.normpath(path).lstrip('/\\')
+        full = os.path.join(root, rel)
+        if not root or not os.path.isfile(full) or not os.path.abspath(full).startswith(os.path.abspath(root)):
+            # Anything unmatched goes to the SPA, which owns client-side routing.
+            full = os.path.join(root, 'index.html')
+            if not os.path.isfile(full):
+                return self._send(404, b'no static dir - start with --static <dist>')
+        ctype = 'text/html' if full.endswith('.html') else (
+            'text/javascript' if full.endswith(('.js', '.mjs')) else
+            'text/css' if full.endswith('.css') else
+            'application/json' if full.endswith('.json') else 'application/octet-stream')
+        data = open(full, 'rb').read()
+        if full.endswith('.html') and b'</head>' in data:
+            # Inject the gateway's config so the UI needs no settings page: staff see a chat box,
+            # not an agent-URL form (that patch is cow/web/patches/).
+            data = data.replace(b'</head>',
+                                b'<script src="/cow-config.js"></script>\n</head>', 1)
+        return self._send(200, data, ctype)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--port', type=int, default=3280)
+    ap.add_argument('--goose', required=True, help='path to the goose binary')
+    ap.add_argument('--homes', default='/home/shane/cowweb/homes')
+    ap.add_argument('--static', default='', help='dir to serve the SPA from (dist-web)')
+    ap.add_argument('--origin', default='', help='public origin for goose --allowed-origin')
+    ap.add_argument('--env', action='append', default=[],
+                    help='KEY=VALUE passed to every worker (e.g. OPENAI_BASE_URL=... GOOSE_MODEL=...)')
+    a = ap.parse_args()
+
+    STATE['goose'] = a.goose
+    STATE['homes'] = a.homes
+    STATE['static'] = a.static
+    STATE['public_origin'] = a.origin
+    for kv in a.env:
+        k, _, v = kv.partition('=')
+        STATE['extra_env'][k] = v
+    os.makedirs(a.homes, exist_ok=True)
+
+    # The worker config for a proof run is env-only; goose reads them from the environment.
+    log(f'goose={a.goose}')
+    log(f'homes={a.homes} static={a.static or "(none)"} origin={a.origin or "(none)"}')
+    log(f'worker env: { {k: v for k, v in STATE["extra_env"].items() if "KEY" not in k} }')
+    srv = ThreadingHTTPServer(('0.0.0.0', a.port), Handler)
+    log(f'listening on 0.0.0.0:{a.port}')
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        with LOCK:
+            for u, w in list(WORKERS.items()):
+                w['proc'].terminate()
+                log(f'stopped worker {u}')
+            WORKERS.clear()
+
+
+if __name__ == '__main__':
+    sys.exit(main())
