@@ -18,7 +18,7 @@ Not a demo in WSL any more - this is the box, the fleet, and the staff URL.
 |---|---|---|
 | backend + the product UI | `systemctl status goose-web`, listens `0.0.0.0:3280`, enabled at boot | `curl http://10.0.0.93/api/profiles` returns names/hints only: **no host, no model, no port, no vendor string** |
 | staff URL | `http://10.0.0.93/` via nginx (`deploy/nginx-goose-web.conf`) | `GET /` 200 serving **`index-web.html` - the Goose Desktop browser build**, `GET /acp` **404 at the edge too** |
-| Goose Desktop in the browser | `pnpm run build:web` → `/opt/goose-web/ui/desktop-dist` (91 files), staged by `deploy/install.sh` | `python cow/web/prove_desktop.py --url http://10.0.0.93/` -> **VERDICT DESKTOP OK** (15 arms: sidebar trimmed, Image chip inert, `sg.gs/<model>` chip listing Fast/Deep/Flash, a real turn on Flash, a **tool card** `Ran a command echo TOOLPROOF-42` with its output, the gateway's own `enable_thinking=false` stamp, and the Settings arms below) |
+| Goose Desktop in the browser | `pnpm run build:web` → `/opt/goose-web/ui/desktop-dist` (91 files), staged by `deploy/install.sh` | `python cow/web/prove_desktop.py --url http://10.0.0.93/` -> **VERDICT DESKTOP OK** 36 arms: sidebar trimmed, Image chip says `Off` with the reason on hover, `sg.gs/<model>` chip listing Fast/Deep/Flash, a real turn on **each** profile served by that profile's own worker **and home**, a **tool card** `Ran a command echo TOOLPROOF-42` with its output, the Thinking chip reaching the worker and flipping `enable_thinking` on that prompt, the Loop control present, an Extensions switch that **removes the tool from the next turn**, the context counter reading the profile's own window, and the Settings arms below) |
 | Settings = our models | `src/web/TeamModelsPanel.tsx` ↔ `GET`/`POST /api/admin/profiles`, `/etc/goose-web/profiles.yaml` owned `goose-web:goose-web 660`, `/etc/goose-web` in the unit's `ReadWritePaths` | same control: `settings-nav` (no Agent/App), `settings-models-ours`, `settings-thinking-shown` (Fast on, Flash off), `settings-save-persisted` (edit a hint in the browser, Save, confirmed in the file, restored), `settings-auth-blank` |
 | ACP socket (Desktop's own dial) | `systemctl status goose-web-gateway`, `ws://10.0.0.93:3281/acp`, one worker per `user+profile` | the control's transport evidence: the page opens **only** `ws://10.0.0.93:3281/acp?as=staff01&profile=<name>` and the gateway logs the worker it forwarded to, with the SSO cookie and our secret masked |
 | per-user goose worker | `/opt/goose-web/bin/goose serve --host 127.0.0.1 --port <free>`, owner `goose-web` | `ps` shows loopback only; home `/srv/goose-web/homes/staff01/{config,data/sessions,state/logs}` |
@@ -198,6 +198,8 @@ notice and Desktop's components, theme, CSS and icons stay theirs.
 | submit seam | `src/web/webSubmit.ts` | one documented entry (`window.__gooseWebSend`) that calls Desktop's own `createSession` + `AppEvents.ADD_ACTIVE_SESSION`, so the automation and the human drive the same code path. |
 | what a browser cannot use | `src/web/webFlags.ts` | the single list: Recipes, Skills, Apps, Scheduler, Extensions manager, working dir, git branch, voice, attachments, the provider model menu, image generation, and the Settings gates below. Every consumer is `!WEB.x && ...`, so **Desktop is unchanged**. |
 | model chip | `src/web/WebModelChip.tsx` | Desktop's own DropdownMenu, showing the server-composed `sg.gs/<model>` and listing what `/api/profiles` says is available (greyed with the reason when a host is down). Selecting POSTs `/api/profile`, drops the cached ACP info and re-dials, so the NEXT message uses that profile. |
+| thinking chip | `src/web/WebThinkingChip.tsx` | the control the web build lost when `ModelsBottomBar` (which owns Desktop's thinking picker) was replaced by our chip: same Brain icon, same classes, `Off/Low/Medium/High`, and it applies the level with Desktop's own `acpSetSessionThinkingEffort` (`session/set_config_option`, configId `thinking_effort`). Remembers **per profile**, because Desktop's single global preference is what let Flash show High while its hint said thinking off. |
+| context number | `src/web/webContextLimit.ts` | the composer's denominator and the worker's `GOOSE_CONTEXT_LIMIT` both come from `profiles.yaml` (30 s cache, invalidated on a profile change) instead of Desktop's 128k fallback. |
 
 ### Settings, web build
 
@@ -215,21 +217,114 @@ live workers of any profile that changed - a worker's `OPENAI_HOST`/`GOOSE_MODEL
 Gate: `GOOSE_WEB_ADMIN_MODELS=1` (box default while the app is LAN-only) + a signed-in user.
 TODO: swap that for a Keycloak group once SSO is the login.
 
+### One goose home per profile (why a model switch used to 404)
+
+Staff saw `Resource not found (404) at http://10.58.1.2:8000/v1/chat/completions: The model
+qwen3.8-flash-next does not exist. Valid aliases: qwen4-35b-a3b` while the chip said
+`sg.gs/qwen3.8-flash-next`. The two workers were started with the **correct** pairs (measured with
+`deploy/probe-workers.sh`: Fast `OPENAI_HOST=10.58.1.2` + `GOOSE_MODEL=qwen4-35b-a3b`, Flash
+`10.24.1.1` + `qwen3.8-flash-next`) but both had `GOOSE_PATH_ROOT=/srv/goose-web/homes/staff01`, and
+goose persists the provider *and* the model it last used **in that home's config**. A Flash turn rewrote
+the model the Fast worker then read: host from one profile, model from the other.
+
+So a profile is now a home, not just an environment:
+
+| | |
+|---|---|
+| `gateway.profile_home(user, profile)` | `homes/<user>__<profile>`; sanitised, because the profile label arrives from the query string |
+| `gateway.link_shared_sessions(home, user)` | `data/sessions` is a **symlink** to `homes/<user>/data/sessions` - 'my conversations' is a person, not a model. An existing real dir is moved aside as `sessions.was-a-dir`, never deleted |
+| `gateway.provision_home(home, spec, user, profile)` | a fresh profile home copies an existing sibling config, so goose starts with a provider instead of a setup wizard |
+| both spawn sites | `worker_for_profile()` for the ACP/browser path **and** `backend.ensure_session()` for `/api/sessions` + jobs. The second one was missed in the first fix and still used the shared root with no `GOOSE_CONTEXT_LIMIT` - two sources of truth for one profile, the older one silently winning |
+| `GET /gateway/debug-homes?user=` | the proof: home path, the few config keys that decide the model, and the sessions symlink per profile |
+
+Also fixed here: a cached worker whose process had **died** was handed out forever (`Connection refused`
+on every turn, and the page stuck on `Retry`). `worker_for` now checks `proc.poll()` and reaps it.
+
+### Thinking and effort: per profile, and it must be sent with the token
+
+Desktop persists **one** `gooseThinkingEffort` per home, so a level picked on Fast lit up Flash too -
+which is how the hint could read `quick answers (thinking off)` while the chip said `High`. The web build
+now keeps the level **per profile** (`src/web/WebThinkingChip.tsx`, localStorage `goose.web.thinking`,
+seeded from the profile's own `effort`/`thinking`) and the gateway's memory of a manual choice is keyed
+`(user, profile)` too, not user alone. `profiles.yaml`'s `effort: off|low|medium|high` is what the chip
+starts on, and the Settings panel shows Effort beside the Thinking switch so the two cannot be set apart.
+The choice outranks the profile default: `enable_thinking` is stamped on the `session/prompt` frame from
+the chosen level, and `/gateway/debug-thinking` shows the decision the gateway actually made
+(`{'profile': 'Flash', 'enable_thinking': True, 'effort': 'high'}`).
+
+### Extensions: what staff may change, and what a switch really does
+
+The page stays (choosing tools is the job), `Add custom extension` and `Browse extensions` are gone
+(`WEB.hideExtensionCatalog`), and the composer's extension picker is hidden. A switch writes
+`enabled` into **that profile's** home via ACP `_goose/unstable/config/extensions/set-enabled` - so the
+control reads the file the worker uses (`GET /gateway/debug-extensions?user=&profile=`), not what the
+screen shows, and with one home per profile there is no single file to read any more.
+
+Bug the browser control caught, and it was ours: `ExtensionsView` passed
+`disableConfiguration={WEB.hideExtensionCatalog}` into `ExtensionsSection`. That prop is the **recipe
+editor's** mode - there, `enabled` stops meaning 'this extension is on' and starts meaning 'this extension
+is selected for this recipe' (`ExtensionsSection.tsx:99`), so with no selection every card rendered off,
+`Default Extensions` never appeared, and the toggle computed its direction from that fake off and only
+ever wrote `enabled: true`. `ExtensionItem` never reads the prop for the gear (`ExtensionList` drops it),
+so hiding the catalogue needed `hideButtons` alone. `extensions-change-the-agent` now proves the
+behaviour, not the pixel: with Developer off, a fresh chat asked to run `echo <mark>` produces no tool
+card.
+
+Voice/dictation is gone from the page **and** Settings (`WEB.hideDictation`, `WEB.hideVoiceSettings`);
+the Image chip renders just `Off` in Desktop's greyed style with `Disabled by admin` in the hover tooltip
+and no upload path.
+
+### The context number, and compaction
+
+`context:` in `profiles.yaml` is the single source: it is what the composer's counter divides by
+(`src/web/webContextLimit.ts` -> `ChatInput.loadProviderDetails`, replacing Desktop's
+`TOKEN_LIMIT_DEFAULT = 128000` fallback, which is what made the bar read `6.2k / 655k`-looking numbers
+that belonged to no model) **and** it is handed to the worker as `GOOSE_CONTEXT_LIMIT`, the variable goose
+itself reads (`crates/goose/src/config/base.rs:1377`). Measured in the worker environment on the box:
+Fast `655360`, Deep and Flash `262144`.
+
+Compaction is goose-side against that number, so per-profile context also decides *when* it fires
+(`crates/goose/src/context_mgmt/mod.rs`, `agents/services.rs:958`):
+`threshold = min(GOOSE_AUTO_COMPACT_THRESHOLD or 0.8, GOOSE_AUTO_COMPACT_TOKEN_LIMIT(225000)/context)`
+and the effective window is `context * threshold`, with the tool-call summarisation cutoff
+`(3*effective/20000).clamp(10,500)`. For Deep/Flash that is 0.8 x 262144 = **~210k tokens**; for Fast the
+token limit caps it at **225,000** (deliberate headroom under the long-context price tier). The session
+then carries a summary message followed by `Your context was compacted. ...`
+(`crates/oi-kit-agent/src/compaction/layout.rs`) - that string is what a proof greps for in
+`homes/<user>/data/sessions/*.jsonl`.
+
 ### Prove the Desktop build (box, real fleet)
 
 ```
-python cow/web/prove_desktop.py --url http://10.0.0.93/ --timeout 300    # 15 arms
+python cow/web/prove_desktop.py --url http://10.0.0.93/ --timeout 300    # 36 arms
 python cow/web/prove_backend.py                                          # 12 arms (WSL: bash cow/web/web_up.sh backend)
+python cow/web/test_reaper.py                                            # 5 arms, incl. a sabotage arm
 python cow/web/deploy/preflight.sh                                        # box readiness
+bash   cow/web/deploy/probe-workers.sh                                    # what each worker REALLY has in /proc
+bash   cow/web/deploy/probe-extensions.sh                                 # page vs file vs worker, for a switch
 ```
+The two probe scripts exist because three instruments disagreed about one switch and only asking the
+fourth party (the goose process, over `/gateway/debug-extensions-live`, which speaks ACP itself) could
+say which was lying. Two traps they encode: `/proc/<pid>/environ` must be read as `sudo cat | tr` (a
+redirected `<` opens it as the unprivileged shell), and everything under `/srv/goose-web` needs `sudo`
+because the tree is `0750`, so a shell glob there silently expands to a literal `*`.
 `prove_desktop.py` drives real headless Chrome and asserts, among others: the sidebar offers none of
-Recipes/Skills/Apps/Scheduler/Extensions; the Image chip is inert and says `Disabled by admin`; the chip
-reads `sg.gs/...` and lists Fast/Deep/Flash (Radix answers **pointer events**, not `.click()`); the agent
-answers with a token the prompt never contains; a **tool row** appears and the command's own output is on
-the page; the gateway reports what it stamped (`enable_thinking: false` for Flash); Settings has no
-Agent/App, Auth shows none of Desktop's `Provider Credentials` text, and Models lists our profiles with
-the thinking switch state per row - then a hint is edited, **Save** clicked, and the change is confirmed
-server-side before it is restored.
+Recipes/Skills/Apps/Scheduler (Extensions **is** kept - see above); the Image chip is inert and reads
+exactly `Off`, with the reason only in the hover tooltip; the chip reads `sg.gs/...` and lists
+Fast/Deep/Flash (Radix answers **pointer events**, not `.click()`); the agent answers with a token the
+prompt never contains; a **tool row** appears and the command's own output is on the page; the gateway
+reports what it stamped (`enable_thinking: false` for Flash, `true` after the human picks High); Settings
+has no Agent/App, Auth shows none of Desktop's `Provider Credentials` text, and Models lists our profiles
+with the thinking switch state per row - then a hint is edited, **Save** clicked, and the change is
+confirmed server-side before it is restored.
+
+Measurement rules the arms had to learn (each was a false failure, not a product defect):
+**every composer fact is taken on the hub, at rest** - the Extensions page has no composer and Desktop
+collapses the bar's left cluster mid-turn (`ChatInput.tsx` ~380), so anything clicked in those places
+measures `no good box {x:0,y:0,w:0,h:0}`; an `input`'s value is not `innerText`, so host/label checks read
+the value; a fact must come from the process that made the decision (the gateway's debug routes), not from
+my reading of a component; and an arm that **cannot fire** is an arm that did not run - which is why the
+switch arms assert the state *before* them, so a toggle that only animates fails instead of passing.
 
 ## Not done yet (do not quote as done)
 
