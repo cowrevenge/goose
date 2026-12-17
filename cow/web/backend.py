@@ -732,22 +732,37 @@ def startup_checks(a):
     log(f'goose binary: {goose}')
 
 
+def env_default(name, fallback=''):
+    """Read a setting from the process environment.
+
+    Why this exists instead of ${GOOSE_WEB_PORT:-3280} in the unit: measured on sggs-llm-webui,
+    systemd 255 passes ${VAR:-default} through literally ('invalid int value: ${GOOSE_WEB_PORT:-3280}')
+    and warns that a ${VAR:+word} reference is unset. So the unit must contain NO shell substitutions,
+    and the optional settings have to be read here.
+    """
+    v = os.environ.get(name)
+    return v if v not in (None, '') else fallback
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--port', type=int, default=3280)
+    ap.add_argument('--port', type=int, default=int(env_default('GOOSE_WEB_PORT', '3280')))
     # The unit does not pass --goose: a service account has no login PATH, so the binary location comes
     # from GOOSE_BIN in the environment file (staged by deploy/install.sh) and this is only the fallback.
-    ap.add_argument('--goose', default=os.environ.get('GOOSE_BIN') or shutil.which('goose') or '')
+    ap.add_argument('--goose', default=env_default('GOOSE_BIN', shutil.which('goose') or ''))
     ap.add_argument('--homes', required=True)
     ap.add_argument('--profiles', required=True)
-    ap.add_argument('--ui', default='')
-    ap.add_argument('--bind', default='127.0.0.1', help='LAN CIDR or address (dev mode refuses non-LAN)')
-    ap.add_argument('--dev-user', default='', help='inject this identity; LAN only')
-    ap.add_argument('--oidc', default='')
-    ap.add_argument('--issuer', default='')
-    ap.add_argument('--client-id', default='')
-    ap.add_argument('--require-group', default='llm-users')
-    ap.add_argument('--trusted-lb', default='', help='comma list of LB IPs allowed to set X-Forwarded-*')
+    ap.add_argument('--ui', default=env_default('GOOSE_WEB_UI', ''))
+    ap.add_argument('--bind', default=env_default('GOOSE_WEB_BIND', '127.0.0.1'),
+                    help='LAN CIDR or address (dev mode refuses non-LAN)')
+    ap.add_argument('--dev-user', default=env_default('GOOSE_WEB_DEV_USER', ''),
+                    help='inject this identity; LAN only')
+    ap.add_argument('--oidc', default=env_default('GOOSE_WEB_OIDC', ''))
+    ap.add_argument('--issuer', default=env_default('GOOSE_WEB_ISSUER', ''))
+    ap.add_argument('--client-id', default=env_default('GOOSE_WEB_CLIENT', ''))
+    ap.add_argument('--require-group', default=env_default('GOOSE_WEB_REQUIRE_GROUP', 'llm-users'))
+    ap.add_argument('--trusted-lb', default=env_default('GOOSE_WEB_TRUSTED_LB', ''),
+                    help='comma list of LB IPs allowed to set X-Forwarded-*')
     a = ap.parse_args()
 
     data = load_profiles(a.profiles)
@@ -776,8 +791,11 @@ def main():
         if not ok:
             log(f'  model for {p["name"]} could not be confirmed: {why}')
 
-    srv = ThreadingHTTPServer(('0.0.0.0', a.port), Handler)
-    log(f'listening on 0.0.0.0:{a.port}  ui={a.ui or "(none)"}  profiles='
+    # GOOSE_WEB_BIND is a CIDR (10.0.0.0/24) to say 'this box is LAN-only' - we cannot bind a CIDR, so
+    # it guards dev mode above and we bind all interfaces here. Name an ADDRESS to pin the socket.
+    bind_host = a.bind.split('/')[0] if '/' not in a.bind else '0.0.0.0'
+    srv = ThreadingHTTPServer((bind_host, a.port), Handler)
+    log(f'listening on {bind_host}:{a.port}  ui={a.ui or "(none)"}  profiles='
         f'{[p["name"] for p in CONFIG["profiles"]]}  default={CONFIG["default"]}')
     try:
         srv.serve_forever()

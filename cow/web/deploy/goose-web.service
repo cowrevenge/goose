@@ -27,16 +27,14 @@ Environment=PYTHONUNBUFFERED=1
 Environment=PATH=/opt/goose-web/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=GOOSE_BIN=/opt/goose-web/bin/goose
 EnvironmentFile=-/etc/default/goose-web
+# No ${VAR:-default} or ${VAR:+word} here: systemd 255 on the box passes those through LITERALLY
+# (backend.py: error: argument --port: invalid int value: '${GOOSE_WEB_PORT:-3280}'). Every optional
+# setting is therefore read from the environment by backend.py itself (env_default), and this line
+# carries only the fixed paths that belong to the unit.
 ExecStart=/usr/bin/python3 /opt/goose-web/backend.py \
     --homes /srv/goose-web/homes \
     --profiles /etc/goose-web/profiles.yaml \
-    --ui /opt/goose-web/ui \
-    --bind ${GOOSE_WEB_BIND:-10.0.0.0/24} \
-    --port ${GOOSE_WEB_PORT:-3280} \
-    ${GOOSE_WEB_OIDC:+--oidc ${GOOSE_WEB_OIDC}} \
-    ${GOOSE_WEB_ISSUER:+--issuer ${GOOSE_WEB_ISSUER}} \
-    ${GOOSE_WEB_CLIENT:+--client-id ${GOOSE_WEB_CLIENT}} \
-    ${GOOSE_WEB_DEV_USER:+--dev-user ${GOOSE_WEB_DEV_USER}}
+    --ui /opt/goose-web/ui
 Restart=always
 RestartSec=3
 TimeoutStopSec=20
