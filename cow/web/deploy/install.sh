@@ -85,13 +85,26 @@ else
 fi
 
 say 'config (never clobbered without --force)'
+# The web build's Settings > Models panel WRITES this file through backend.py, which runs as $USER_NAME,
+# so the service needs to own it and its directory (write_profiles writes profiles.yaml.new and keeps
+# profiles.yaml.bak beside it). /etc is root-owned by convention; a 0770 directory owned by the service
+# user is the smallest change that lets a config surface edit its own config, and root still edits by
+# hand. Nothing here widens the file beyond the service account, and the box is LAN-only.
 if [ -f "$ETC/profiles.yaml" ] && [ $FORCE -eq 0 ]; then
   echo "  kept $ETC/profiles.yaml (use --force to replace)"
+  chown "$USER_NAME:$USER_NAME" "$ETC/profiles.yaml" 2>/dev/null || \
+    echo "  WARNING: could not chown $ETC/profiles.yaml to $USER_NAME - the panel will not be able to save"
+  chmod 0660 "$ETC/profiles.yaml" 2>/dev/null || true
 elif [ -f "$SRC/profiles.yaml" ]; then
-  install -m 0640 "$SRC/profiles.yaml" "$ETC/profiles.yaml"
+  install -m 0660 -o "$USER_NAME" -g "$USER_NAME" "$SRC/profiles.yaml" "$ETC/profiles.yaml"
+  echo "  installed $ETC/profiles.yaml owner=$USER_NAME mode=0660 (the Settings panel writes it)"
 else
   echo "  no profiles.yaml in the checkout yet - write $ETC/profiles.yaml before starting"
 fi
+chown "$USER_NAME:$USER_NAME" "$ETC" 2>/dev/null || true
+chmod 0770 "$ETC" 2>/dev/null || true
+echo "  $ETC owner=$(stat -c '%U:%G %a' "$ETC" 2>/dev/null) " \
+     "profiles=$(stat -c '%U:%G %a' "$ETC/profiles.yaml" 2>/dev/null || echo absent)"
 if [ ! -f /etc/default/goose-web ]; then
   cat > /etc/default/goose-web <<'ENV'
 # LAN-only by default. backend.py REFUSES --dev-user with a non-LAN bind.
