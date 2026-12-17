@@ -9,6 +9,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Goose</title>
     <script>
+      // MUST be before any module: webFlags.ts reads window.__GOOSE_WEB__ at module-eval time, and
+      // ES module imports run before the importing module's body - so setting it from web.tsx is too
+      // late and every WEB gate silently renders the desktop surface.
+      window.__GOOSE_WEB__ = true;
+    </script>
+    <script>
       (function () {
         function initializeTheme() {
           try {

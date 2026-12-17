@@ -11,6 +11,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import type { IntlShape, MessageDescriptor } from 'react-intl';
 import { defineMessages } from '../i18n';
+import { WEB } from '../web/webFlags';
 
 export interface NavItem {
   id: string;
@@ -20,7 +21,7 @@ export interface NavItem {
 }
 
 /** Top-level nav items (excluding Settings which is pinned to the bottom). */
-export const NAV_ITEMS: NavItem[] = [
+const ALL_NAV_ITEMS: NavItem[] = [
   { id: 'home', path: '/', label: 'New Chat', icon: MessageSquarePlus },
   { id: 'recipes', path: '/recipes', label: 'Recipes', icon: FileText },
   { id: 'skills', path: '/skills', label: 'Skills', icon: Zap },
@@ -29,6 +30,22 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'extensions', path: '/extensions', label: 'Extensions', icon: Puzzle },
   { id: 'sessions', path: '/sessions', label: 'Session History', icon: History },
 ];
+
+/**
+ * Web build: staff keep New Chat and Session History. Recipes, Skills, Apps, Scheduler and the
+ * extension manager are Desktop-management surfaces a staff browser cannot drive (they edit files and
+ * schedules on the agent box), so webFlags.WEB hides them instead of showing dead buttons.
+ */
+export const NAV_ITEMS: NavItem[] = ALL_NAV_ITEMS.filter(
+  (item) =>
+    !(
+      (item.id === 'recipes' && WEB.hideRecipes) ||
+      (item.id === 'skills' && WEB.hideSkills) ||
+      (item.id === 'apps' && WEB.hideApps) ||
+      (item.id === 'scheduler' && WEB.hideScheduler) ||
+      (item.id === 'extensions' && WEB.hideExtensionManager)
+    ),
+);
 
 /** Settings is rendered separately, pinned to the bottom of the sidebar. */
 export const SETTINGS_NAV_ITEM: NavItem = {

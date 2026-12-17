@@ -2002,7 +2002,7 @@ export default function ChatInput({
             />
           )}
 
-          {liveVoice && (
+          {!WEB.hideVoice && liveVoice && (
             <LiveVoiceButton
               availability={liveVoice.availability}
               phase={liveVoice.phase}

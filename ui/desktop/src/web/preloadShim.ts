@@ -167,12 +167,22 @@ export function buildElectronShim(): Record<string, unknown> {
 
     // --- things the extension manager asks for (hidden on web, answered anyway) --------
     getAllowedExtensions: async () => [],
-    getConfig: async (key: string) => (await api.getSetting as (k: string) => unknown)(key),
 
     launchApp: async () => ({ success: false, error: 'Apps are disabled in the web build' }),
     closeApp: async () => ({ success: false }),
 
     selectImportSessionFile: async () => null,
+
+    // --- synchronous preload methods (Electron's preload exposes these NOT as promises) ----------
+    // Typed in preload.ts as: reactReady: () => void; getConfig: () => Record<string, unknown>;
+    // onStartRecipe: (cb) => () => void. Returning Promises here breaks synchronous call sites
+    // (ExtensionInstallModal:182 `const config = window.electron.getConfig();`), and forgetting to
+    // return an unsubscribe from onStartRecipe crashes App.tsx:601 when it cleans up.
+    reactReady: () => undefined,
+    getConfig: () => ({}),
+    onStartRecipe: (_cb: (payload: unknown) => void) => () => undefined,
+    onStartSubagent: (_cb: (payload: unknown) => void) => () => undefined,
+    onDeepLink: (_cb: (payload: unknown) => void) => () => undefined,
 
     openExternal: async (url: string) => {
       window.open(url, '_blank', 'noopener,noreferrer');
@@ -202,7 +212,7 @@ export function buildElectronShim(): Record<string, unknown> {
           seen.add(prop);
           console.warn(`[web preload] unhandled window.electron.${prop}() - returning undefined`);
         }
-        return async () => undefined;
+        return () => undefined;
       }
       return undefined;
     },
@@ -210,8 +220,13 @@ export function buildElectronShim(): Record<string, unknown> {
 }
 
 export function installElectronShim() {
-  const g = globalThis as unknown as { electron?: unknown; __GOOSE_WEB__?: boolean };
+  const g = globalThis as unknown as { electron?: unknown; __GOOSE_WEB__?: boolean;
+                                        appConfig?: Map<string, string> };
   g.__GOOSE_WEB__ = true;
+  // Electron's main injects `window.appConfig` (a Map of the process env it exposes to the renderer);
+  // predefinedModelsUtils.ts calls window.appConfig.get('GOOSE_PREDEFINED_MODELS') and crashes when the
+  // global is missing. A staff browser has no local model catalogue, so an empty Map is the truth.
+  if (!g.appConfig) g.appConfig = new Map<string, string>();
   if (!g.electron) g.electron = buildElectronShim();
   return g.electron;
 }

@@ -110,6 +110,37 @@ def profile_of(path):
     return p or None
 
 
+def provision_home(home, spec):
+    """Give a fresh goose home the tools staff need, so 'run a command' is a real tool call.
+
+    Why here: a per-user GOOSE_PATH_ROOT starts empty, and goose serve enables no extensions until one
+    is configured (crates/goose/src/config/extensions.rs reads the `extensions:` map; a builtin entry is
+    `{enabled: true, type: builtin, name: developer}` - crates/goose/src/agents/extension_config.rs:55).
+    With nothing enabled the agent answers from memory and the Desktop tool cards never appear, which
+    looks like a broken GUI rather than an unconfigured agent.
+
+    We write it once, only when absent, so an operator's edit to a home wins on every later start.
+    """
+    cfg_dir = os.path.join(home, 'config')
+    cfg = os.path.join(cfg_dir, 'config.yaml')
+    if os.path.exists(cfg):
+        return False
+    os.makedirs(cfg_dir, exist_ok=True)
+    enabled = spec.get('enabled_extensions') or ['developer']
+    body = {'extensions': {k: {'enabled': True, 'type': 'builtin', 'name': k} for k in enabled}}
+    try:
+        import yaml
+        text = yaml.safe_dump(body, sort_keys=False)
+    except Exception:
+        text = ''.join(f'extensions:\n') + ''.join(
+            f'  {k}:\n    enabled: true\n    type: builtin\n    name: {k}\n' for k in enabled)
+    with open(cfg, 'w', encoding='utf-8') as fh:
+        fh.write('# written by cow/web/gateway.py on first worker start for this user.\n'
+                 '# Tools staff need to do the job; delete this file to manage the home by hand.\n' + text)
+    log(f'provisioned {cfg} extensions={enabled}')
+    return True
+
+
 def worker_for_profile(user, profile):
     """(worker, profile_used). Two profiles for one user are two goose serve processes, because goose
     reads its provider from the environment at startup (crates/goose/src/providers/factory.rs)."""
@@ -133,6 +164,7 @@ def worker_for(user, env_extra=None, key=None):
             return w
         home = os.path.join(STATE['homes'], user)
         os.makedirs(home, exist_ok=True)
+        provision_home(home, STATE.get('provision') or {})
         port = free_port()
         key_secret = 'goose-acp-' + secrets.token_urlsafe(24).replace('-', 'x').replace('_', 'x')[:32]
         env = dict(os.environ)
