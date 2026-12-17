@@ -280,34 +280,54 @@ when anything is on. `extensions-single-list`, `-count-matches` and `-stay-in-pl
 (card ids `extension-<name>` before and after a real switch), and the switch still writes `enabled` to the
 profile's own home.
 
-**Attach is back, and it says why when a file cannot travel.** `WEB.hideAttachments` was `IS_WEB` on the
-theory that a file picker is a machine-local surface; it isn't - `ChatInput` uses a plain
-`<input type=file>` and `useFileDrop` reads the bytes with `FileReader`, so the file's **content** travels
-and no local path is involved. Two things had to change to make it actually work:
+**Attach puts the file ON THE BOX, and files the chat makes are clickable.** `WEB.hideAttachments` was
+`IS_WEB` on the theory that a file picker is a machine-local surface; it isn't - `ChatInput` uses a plain
+`<input type=file>` and the bytes travel. What took three rounds to get right is that bytes travelling is
+not enough, because the agent runs on this server and opens a **path**:
 
-- Desktop's own `rejectUnsupportedFiles` gate was firing first. `web.tsx` sets
-  `GOOSE_EXTERNAL_BACKEND` from `/api/web-config` (measured `true` on the box), and that gate threw away
-  **every** non-image with a toast no staff member would parse - `Only images can be attached when
-  connected to an external backend`. That is the `it errors when try to attach text or doc` complaint. On
-  our build it is wrong: the browser has the bytes, so `WEB.attachNeedsBytes` skips the blanket rejection
+- Desktop's own `rejectUnsupportedFiles` gate fired first. `web.tsx` sets `GOOSE_EXTERNAL_BACKEND` from
+  `/api/web-config` (measured `true`), and that gate threw away **every** non-image with a toast no staff
+  member would parse - `Only images can be attached when connected to an external backend`. That was the
+  `it errors when try to attach text or doc` complaint. `WEB.attachNeedsBytes` skips the blanket rejection
   and the decision is made **per file**.
-- A file that is neither image nor text cannot be sent at all, because the only thing the old code could
-  put in the message was a **path** - and a path is meaningless to a goose running on the sg.gs box. It was
-  sent anyway as `<attachment name="report.doc" />` with nothing to open, and the turn errored. Now it is
-  refused with the reason, in the chip **and** a toast (the row is not always mounted; measured):
-  `report.doc: A browser can only send the file itself. Attach text (txt, md, csv, log, json, code) or an
-  image - or paste the text in. application/msword, 804 bytes`.
-- A **text file over the 512 KB inline cap is still sent** - its head - with the truncation said inside the
-  attachment. Refusing a 40 MB dovecot log because it is big would break the job this GUI exists for; the
-  model is told it is partial rather than left to assume. The slice is read from the file, not held whole.
+- Then the file still did not arrive. Shane's screenshot (18 Dec 01:29): goose answered *'The attachment
+  tag came through as an empty reference (`<attachment name="clean.txt" />`) without the file content being
+  materialized on disk'*, with the note **'attaching something to chat, should upload it to the box'**. So
+  `src/web/webUpload.ts` POSTs the pick to **`POST /api/attachments`**, which writes it under
+  `homes/<user>/uploads/<stamp>-<name>` and returns the absolute path; `useFileDrop` keeps that path on the
+  dropped file, so Desktop's own `serializeForModel` emits `<attachment name="x" path="/srv/.../x" />` and
+  goose opens it with its real tools. A `.doc` is no longer refused - it lands as a path. Submit waits for
+  the upload (`boxUploadPending`) or Enter would send the empty reference again.
+- **'If chat makes something, the user should be able to click it and download it.'**
+  `GET /api/files` lists files inside this user's homes (base + one per profile), newest first, and
+  `GET /api/files/download?path=` streams one back with `Content-Disposition: attachment`.
+  `src/web/WebFileStrip.tsx` renders them as chips over the composer (web only). Both are scoped by
+  `realpath` to the user's own homes: `/etc/passwd` and another user's file answer 404, they do not read.
+  The list **skips goose's own state** - measured, because a real home is full of
+  `state/logs/llm_request.*.jsonl` and 90 of those buried the file the chat had actually written. The
+  timestamp we must store (two picks in a minute must not overwrite) is stripped from the displayed name.
+- **The upload limit he asked for: 25 MB, and the user is told.** One number, published by the server
+  (`/api/web-config` → `maxUploadMb`, `GOOSE_WEB_MAX_UPLOAD_MB` to change it) and quoted identically by the
+  browser before it base64s anything and by the server to a client that did not check:
+  `27 MB is too big to upload - the limit is 25 MB. Attach a smaller file, or paste the part you need.`
+  The server refuses on the **declared** `Content-Length` first, then on the decoded bytes, and a refusal
+  drains the body (`_drain_body`) before answering - measured: answering a keep-alive request without
+  consuming its body left the client unable to read our message. Uploads also self-prune (newest 300 files /
+  2 GiB) because that folder is the one place a browser can grow our disk.
+- A **text file over the inline cap is still sent** as its head with the truncation said inside the
+  attachment: refusing a 40 MB dovecot log because it is big would break the job this GUI exists for.
 
 Proved by `attach-button-present`, `attach-text-shows-a-chip` (a chip that is **not** the toast - the first
 version of that arm passed on the toast listing files Desktop had thrown away),
-`attach-text-content-reaches-the-model` (press Enter; the model replies with a word that exists only inside
-the file; if Enter cannot be driven headlessly it falls back to the product's own serializer through the
-documented seam and the PASS line says which route it used) and
-`attach-binary-refused-with-a-reason`. `probe_attach.py` is the instrument that found the real gate: it
-prints `appConfig`, every `input[type=file]`, the toast text and the row, for both a text and a binary file.
+`attach-text-content-reaches-the-model`, `attach-binary-lands-on-the-box`,
+`attach-uploads-the-file-to-the-box`, `uploaded-file-downloads-from-the-box`,
+`uploaded-file-is-openable-by-the-agent` (the marker exists **only** in the file on disk, so an echo proves
+goose opened the path), `chat-produced-file-appears-as-a-download`,
+`chat-produced-file-downloads-with-its-bytes`, `attach-too-big-tells-the-user` and
+`server-refuses-an-oversized-upload`. Server-side the same rules are proven as functions by
+`test_files.py` (17 arms, VERDICT FILES OK) and against the live box by `prove_files_api.py` (12 arms,
+VERDICT FILE API OK, run as root so it can check the bytes on disk). `probe_attach.py` is the instrument
+that found the original gate: it prints `appConfig`, every `input[type=file]`, the toast text and the row.
 Image **generation** stays off (that one really is a local StrataTray feature); attaching a picture works
 because it arrives as bytes.
 

@@ -381,11 +381,16 @@ def main():
     ap.add_argument('--timeout', type=int, default=240)
     ap.add_argument('--gateway', default='http://10.0.0.93:3281',
                     help='gateway origin, to ask it what it stamped on the prompt')
-    ap.add_argument('--base', default='http://127.0.0.1:3280',
-                    help='backend origin this control asks directly (it runs on the box, next to the service)')
+    ap.add_argument('--base', default='',
+                    help='backend origin this control asks directly; empty means --url (this control '
+                         'drives LOCAL Chrome against the REMOTE site, so 127.0.0.1 would be my own box)')
     ap.add_argument('--user', default='staff01',
                     help='identity to claim on loopback API calls (the box runs GOOSE_WEB_DEV_USER=staff01)')
     a = ap.parse_args()
+    # the control drives local Chrome against the remote site, so 'ask the backend directly' means that
+    # same origin unless someone is running this ON the box
+    a.base = (a.base or a.url).rstrip('/')
+    a.url = a.url if a.url.endswith('/') else a.url + '/'
 
     exe = chrome_exe()
     if not exe:
