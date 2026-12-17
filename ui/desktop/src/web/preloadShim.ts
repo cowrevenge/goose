@@ -21,6 +21,8 @@ export interface WebConfig {
   apiBase: string;
   /** identity shown in the UI (dev mode or SSO header sets this server-side) */
   user: string;
+  /** the agent's working directory on the box, decided by backend.py (goose needs it absolute) */
+  workingDir?: string;
 }
 
 const SETTINGS_KEY = 'goose.web.settings';

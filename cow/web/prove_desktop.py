@@ -20,7 +20,7 @@ import tempfile
 import time
 import urllib.request
 
-REPLY_TOKEN = 'ZEPHYRQI'
+REPLY_TOKEN = 'ZEPHYR77'          # the prompt never contains this string, so any hit is agent-produced
 CMD_MARK = 'TOOLPROOF-42'
 HIDDEN = ['Recipes', 'Skills', 'Apps', 'Scheduler', 'Extensions']
 
@@ -77,7 +77,7 @@ JS_STATE = r"""(() => {
       .filter(e => !Array.from(e.children).some(c => (c.innerText || '').includes(needle))).length;
   const toolRow = Array.from(document.querySelectorAll('div,button'))
       .filter(e => !inComposer(e))
-      .filter(e => /^(Ran|Edited|Used)\b/i.test((e.innerText || '').trim().slice(0, 40)))
+      .filter(e => /^(Ran|Edited|Used|Read|Searched|Running|Executing|Tool)\b/i.test((e.innerText || '').trim().slice(0, 40)))
       .map(e => (e.innerText || '').trim().slice(0, 60));
   const copyBtns = Array.from(document.querySelectorAll('button'))
       .filter(b => /^(copy|copied)/i.test(t(b))).length;
@@ -85,7 +85,7 @@ JS_STATE = r"""(() => {
   return JSON.stringify({
     buttons,
     editables: Array.from(document.querySelectorAll('textarea,[contenteditable=true]')).length,
-    agent_reply: leafHits(%TOKEN%) >= 2,
+    agent_reply: leafHits(%TOKEN%) >= 1,
     tool_rows: toolRow.slice(0, 6),
     has_cmd_output: leafHits(%CMD%) >= 2,
     copy_buttons: copyBtns,
@@ -170,8 +170,9 @@ def main():
         # send a message that needs a tool and a token only the reply carries.
         # Focus the composer, then use REAL input events (Input.insertText + key events): React's own
         # handlers do not fire reliably for a synthetic value assignment plus a dispatched KeyboardEvent.
-        text = (f'Reply with exactly {REPLY_TOKEN} on its own line. Then use your developer tool to '
-                f'run the shell command: echo {CMD_MARK} and tell me what it printed.')
+        text = (f'Reply with the word made of the letters Z E P H Y R followed by 77, on its own line. '
+                f'Then use your developer tool to run the shell command: echo {CMD_MARK} '
+                f'and tell me exactly what it printed.')
         focused = cdp.eval(r"""(() => {
           const ta = document.querySelector('textarea,[contenteditable=true]');
           if (!ta) return 'no composer';
@@ -250,7 +251,7 @@ def main():
                 last = json.loads(cdp.eval(JS_STATE) or '{}')
             except Exception:
                 pass
-            if last.get('agent_reply') and (last.get('tool_rows') or last.get('has_cmd_output')):
+            if last.get('agent_reply') and last.get('has_cmd_output') and last.get('tool_rows'):
                 break
             time.sleep(3)
 

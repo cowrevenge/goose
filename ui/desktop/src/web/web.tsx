@@ -26,6 +26,7 @@ interface Boot {
   apiBase: string;
   user: string;
   displayName?: string;
+  workingDir?: string;
 }
 
 async function boot(): Promise<Boot> {
@@ -50,6 +51,16 @@ try {
 (async () => {
   const cfg = await boot();
   (globalThis as Record<string, unknown>).__GOOSE_WEB_CONFIG__ = cfg;
+
+  // Seed what Electron's main process would have put in window.appConfig, so Desktop's OWN paths work:
+  // getInitialWorkingDir() reads GOOSE_WORKING_DIR, and with it unset the hub submits a chat with an
+  // empty cwd and goose answers "cwd must be an absolute path". Our backend already knows the honest
+  // value (the per-user home), so the browser build tells the app before anything asks for it.
+  const ac = (globalThis as Record<string, unknown>).appConfig as Map<string, unknown> | undefined;
+  if (ac && cfg.workingDir) {
+    ac.set('GOOSE_WORKING_DIR', cfg.workingDir);
+    ac.set('GOOSE_EXTERNAL_BACKEND', true);
+  }
 
   // Show who is signed in, in Desktop's own sidebar style, using the identity the server decided.
   const messages = await loadMessages(currentMessageLocale);
