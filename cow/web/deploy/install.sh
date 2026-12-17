@@ -161,7 +161,15 @@ fi
 
 say 'ownership'
 chown -R "$USER_NAME:$USER_NAME" "$STATE" /var/lib/goose-web
-chown -R root:"$USER_NAME" "$ETC" && chmod 0640 "$ETC"/* 2>/dev/null || true
+# $ETC holds profiles.yaml, which the web build's Settings > Models panel WRITES through backend.py
+# (running as $USER_NAME). The earlier version here did 'chown -R root:group + chmod 0640', which looked
+# tidy and made Save fail with EACCES - measured on the box: the file came back root:goose-web 0640 even
+# though the config section above had just set goose-web:goose-web 0660. The service owns its catalogue.
+chown -R "$USER_NAME:$USER_NAME" "$ETC" 2>/dev/null || true
+chmod 0770 "$ETC" 2>/dev/null || true
+chmod 0660 "$ETC"/* 2>/dev/null || true
+echo "  $ETC $(stat -c '%U:%G %a' "$ETC" 2>/dev/null); " \
+     "profiles.yaml $(stat -c '%U:%G %a' "$ETC/profiles.yaml" 2>/dev/null || echo absent)"
 
 say 'preflight on this box'
 GOOSE="$OPT/bin/goose" bash "$OPT/deploy/preflight.sh"
