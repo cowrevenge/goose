@@ -8,6 +8,12 @@ Every arm states the evidence it looked at, and each can say NO:
   model-chip            the bar shows a provider/model (so Desktop's own picker is wired to the worker)
   agent-replies         the model's answer appears OUTSIDE the composer (token only the reply carries)
   tools-ran             a tool row appeared and the command's own output text is on the page
+  thinking-stamped      the gateway reports what it put on that prompt (profile Flash => enable_thinking False)
+  settings-nav          Settings offers Models/Chat/Prompts/Keyboard/Auth and NOT Agent/App
+  settings-models-ours  Models lists OUR profiles with hosts/model/thinking visible, plus Add and Save
+  settings-save-persisted  editing a hint in the panel and clicking Save changes the file the gateway
+                        reads (confirmed by asking /api/admin/profiles, then restored)
+  settings-auth-blank   Auth shows none of Desktop's local 'Provider Credentials' surface
 """
 import argparse
 import base64
@@ -23,6 +29,85 @@ import urllib.request
 REPLY_TOKEN = 'ZEPHYR77'          # the prompt never contains this string, so any hit is agent-produced
 CMD_MARK = 'TOOLPROOF-42'
 HIDDEN = ['Recipes', 'Skills', 'Apps', 'Scheduler', 'Extensions']
+
+
+def api_json(base, path, user=None, method='GET', body=None, timeout=25):
+    """Ask our BACKEND directly (not the page) so a settings arm proves the write landed server-side.
+    The browser cannot reach this with the identity header unless nginx set it, so on the box this runs
+    with GOOSE_WEB_DEV_USER=staff01 and the header is accepted from localhost."""
+    h = {'Content-Type': 'application/json', 'Accept': 'application/json'}
+    if user:
+        h['X-Auth-Request-User'] = user
+    req = urllib.request.Request(base.rstrip('/') + path, method=method, headers=h,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode('utf-8', 'replace'))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode('utf-8', 'replace')
+        try:
+            return e.code, json.loads(raw)
+        except Exception:
+            return e.code, {'raw': raw[:200]}
+    except Exception as e:
+        return 0, {'error': repr(e)[:160]}
+
+
+def cdp_click(cdp, selector, label):
+    """Click by real pointer events: Radix tabs/menus answer pointer events, not element.click()."""
+    box = cdp.eval(f"""(() => {{const e=document.querySelector({json.dumps(selector)});
+                        if(!e) return null; const b=e.getBoundingClientRect();
+                        if(!b.width || !b.height) return null;
+                        return JSON.stringify({{x:b.x+b.width/2, y:b.y+b.height/2}});}})()""")
+    if not box:
+        return f'{label}: no element for {selector}'
+    pt = json.loads(box)
+    for mtype in ('mousePressed', 'mouseReleased'):
+        cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': pt['x'], 'y': pt['y'],
+                                              'button': 'left', 'clickCount': 1})
+    return f'{label}: clicked'
+
+
+def cdp_set_input(cdp, selector, value):
+    """Set a controlled React input the way the app itself does: native setter + input event."""
+    return cdp.eval("""(() => {
+        const el = document.querySelector(%SEL%);
+        if (!el) return 'no element';
+        el.focus();
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const set = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (set && set.set) set.set.call(el, %VAL%); else el.value = %VAL%;
+        el.dispatchEvent(new Event('input', {bubbles: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true}));
+        return el.value;
+    })()""".replace('%SEL%', json.dumps(selector)).replace('%VAL%', json.dumps(str(value))))
+
+
+JS_SETTINGS = r"""(() => {
+  const t = (e) => (e.innerText || '').trim();
+  const tabs = Array.from(document.querySelectorAll('[role=tab]')).map(t).filter(Boolean);
+  const rows = Array.from(document.querySelectorAll('[data-testid^=team-model-row-]'))
+      .map(e => e.getAttribute('data-testid'));
+  // An <input>'s value is NOT part of innerText, so a panel that shows hosts in inputs would read as
+  // 'hosts hidden' if I only looked at body text. Collect both.
+  const inputs = Array.from(document.querySelectorAll('input,textarea'));
+  const allText = (document.body.innerText || '') + ' ' + inputs.map(i => i.value || '').join(' ');
+  return JSON.stringify({
+    tabs,
+    rows_count: rows.length,
+    input_count: inputs.length,
+    team_rows: rows,
+    has_add: !!document.querySelector('[data-testid=team-model-add]'),
+    has_save: !!document.querySelector('[data-testid=team-model-save]'),
+    saved_note: (() => { const s = document.querySelector('[data-testid=team-models-saved]');
+                         return s ? t(s) : null; })(),
+    error: (() => { const s = document.querySelector('[data-testid=team-models-error]');
+                    return s ? t(s) : null; })(),
+    shows_our_labels: allText.includes('sg.gs/'),
+    shows_hosts: allText.includes('%HOST%'),
+  });
+})()"""
+
 
 
 def chrome_exe():
@@ -320,6 +405,132 @@ def main():
              f'last={last_stamp}')
         print(f'  .. copy buttons on the page: {last.get("copy_buttons")}; '
               f'collapsible nodes: {last.get("thinking_blocks")}')
+
+        # ---- Settings, web build: App + Agent gone, Auth blank, Models is OUR catalogue ------------
+        # Each arm asks for evidence the browser cannot fake, and the write arm confirms server-side
+        # through /api/admin/profiles (the file the gateway actually reads), not by trusting the page.
+        code_admin, admin_before = api_json(a.url, '/api/admin/profiles', user='staff01')
+        if code_admin != 200:
+            note('settings-models-ours', False, f'GET /api/admin/profiles -> {code_admin} {admin_before}')
+        else:
+            rows_before = admin_before.get('profiles') or []
+            names_before = [r.get('name') for r in rows_before]
+            host_sample = next((str(r.get('host', '')) for r in rows_before if r.get('host')), 'zz-no-host')
+            print(f'  .. backend says profiles={names_before} default={admin_before.get("default")}',
+                  flush=True)
+
+            def click_text(role, text):
+                rect = cdp.eval("""(() => {
+                  const want = %TXT%.toLowerCase();
+                  const sel = %SEL%;
+                  const seen = new Set([...document.querySelectorAll(sel),
+                                        ...document.querySelectorAll('button')]);
+                  const els = [...seen];
+                  const e = els.find((x) => (x.innerText || '').trim().toLowerCase() === want);
+                  if (!e) return null;
+                  const b = e.getBoundingClientRect();
+                  if (!b.width || !b.height) return null;
+                  return JSON.stringify({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+                })()""".replace('%TXT%', json.dumps(text)).replace('%SEL%', json.dumps(f'[role={role}]')))
+                if not rect:
+                    return f'no {role} named {text!r}'
+                p = json.loads(rect)
+                for mtype in ('mousePressed', 'mouseReleased'):
+                    cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': p['x'], 'y': p['y'],
+                                                          'button': 'left', 'clickCount': 1})
+                return f'clicked {role} {text!r}'
+
+            print('  .. opening Settings:', cdp.eval(r"""(() => {
+                  const norm=(e)=>(e.getAttribute('aria-label')||e.title||e.innerText||'').toString().trim();
+                  const b=Array.from(document.querySelectorAll('button,[role=button]')).find(x=>/^settings$/i.test(norm(x)));
+                  if(!b) return 'no Settings button';
+                  b.click(); return 'clicked';
+                })()"""), flush=True)
+            time.sleep(2.0)
+            js = JS_SETTINGS.replace('%HOST%', host_sample)
+            s1 = json.loads(cdp.eval(js) or '{}')
+            tabs = [x.lower() for x in (s1.get('tabs') or [])]
+            need = {'models', 'chat', 'prompts', 'keyboard', 'auth'}
+            gone = {'agent', 'app'}
+            note('settings-nav', need.issubset(set(tabs)) and not (gone & set(tabs)),
+                 f'tabs={s1.get("tabs")}')
+
+            print('  ..', click_text('tab', 'Models'), flush=True)
+            time.sleep(1.5)
+            s2 = json.loads(cdp.eval(js) or '{}')
+            want_rows = {f'team-model-row-{n}' for n in names_before}
+            note('settings-models-ours',
+                 want_rows.issubset(set(s2.get('team_rows') or []))
+                 and s2.get('has_add') and s2.get('has_save') and s2.get('shows_our_labels')
+                 and s2.get('shows_hosts'),
+                 f'rows={s2.get("team_rows")} add={s2.get("has_add")} save={s2.get("has_save")} '
+                 f'our_labels={s2.get("shows_our_labels")} hosts_visible={s2.get("shows_hosts")}')
+
+            shot2 = cdp.send('Page.captureScreenshot', {'format': 'png'})
+            with open(a.out + '.models.png', 'wb') as fh:
+                fh.write(base64.b64decode(shot2['data']))
+            print('  .. settings screenshot:', a.out + '.models.png', flush=True)
+
+            # write through the panel, then confirm in the file the gateway reads, then restore
+            marker = f'proof-{int(time.time())}'
+            target = names_before[0]
+            old_hint = next((r.get('hint', '') for r in rows_before if r.get('name') == target), '')
+            setter = f"""(() => {{
+                const row = document.querySelector('[data-testid=team-model-row-{target}]');
+                if (!row) return 'no row';
+                const ins = Array.from(row.querySelectorAll('input'));
+                const el = ins[1];                       // name, hint, host, model, context, max
+                if (!el) return 'no hint input (inputs=' + ins.length + ')';
+                el.focus();
+                const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+                if (set && set.set) set.set.call(el, {json.dumps(marker)}); else el.value = {json.dumps(marker)};
+                el.dispatchEvent(new Event('input', {{bubbles: true}}));
+                el.dispatchEvent(new Event('change', {{bubbles: true}}));
+                return el.value;
+            }})()"""
+            print('  .. panel set hint to:', cdp.eval(setter), flush=True)
+            print('  ..', cdp_click(cdp, '[data-testid=team-model-save]', 'save'), flush=True)
+            saved_note = None
+            for _ in range(12):
+                time.sleep(1.5)
+                s3 = json.loads(cdp.eval(js) or '{}')
+                saved_note = s3.get('saved_note')
+                if saved_note or s3.get('error'):
+                    break
+            code_now, now = api_json(a.url, '/api/admin/profiles', user='staff01')
+            landed = next((r.get('hint') for r in (now.get('profiles') or [])
+                           if r.get('name') == target), None)
+            note('settings-save-persisted', landed == marker and bool(saved_note),
+                 f'saved_note={saved_note!r} error={s3.get("error")!r} server_hint={landed!r}')
+            # put it back the same way, so the control leaves the box as it found it
+            cdp.eval(setter.replace(json.dumps(marker), json.dumps(old_hint)))
+            cdp_click(cdp, '[data-testid=team-model-save]', 'restore save')
+            time.sleep(3.0)
+            code_back, back = api_json(a.url, '/api/admin/profiles', user='staff01')
+            restored = next((r.get('hint') for r in (back.get('profiles') or [])
+                             if r.get('name') == target), None)
+            print(f'  .. restored hint to {restored!r} (was {old_hint!r})', flush=True)
+
+            print('  ..', click_text('tab', 'Auth'), flush=True)
+            time.sleep(1.5)
+            auth_page = cdp.eval(r"""(() => {
+                const m = document.querySelector('main') || document.body;
+                return (m.innerText || '').replace(/\s+/g, ' ').slice(0, 400);
+            })()""") or ''
+            # Desktop's Auth page is unmistakable; blanking the tab means it must NOT appear
+            leaked = [w for w in ('Provider Credentials', 'stored locally by goose', 'Secret store')
+                      if w in auth_page]
+            note('settings-auth-blank', not leaked, f'leaked={leaked} text={auth_page[:120]!r}')
+
+            # App and Agent must not be reachable even by deep link
+            for label in ('Agent', 'App'):
+                r = click_text('tab', label)
+                print(f'  .. open {label}: {r}', flush=True)
+            time.sleep(1.0)
+            after = json.loads(cdp.eval(js) or '{}')
+            note('settings-app-agent-gone',
+                 not (gone & {x.lower() for x in (after.get('tabs') or [])}),
+                 f'tabs={after.get("tabs")}')
 
         shot = cdp.send('Page.captureScreenshot', {'format': 'png'})
         with open(a.out, 'wb') as fh:

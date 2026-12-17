@@ -18,6 +18,13 @@ Every arm exists to be able to say NO. Arms 1-3 are the security claims; 4-7 are
   6 not-yours         bob must not be able to stream alice's job (403).
   7 caps              With per_user_concurrency=2, a third concurrent prompt must come back 'queued'
                       rather than silently running three generations on a shared endpoint.
+  8 admin-reads       GET /api/admin/profiles (the Settings > Models panel) DOES show hosts + model ids
+                      + the thinking flag - the panel cannot edit what it cannot see - and an anonymous
+                      request gets 401.
+  9 admin-write       POSTing a new profile writes it into profiles.yaml (proven by reading the file,
+                      not by trusting the echo), the staff /api/profiles then lists it, one bad row
+                      aborts the whole write with a reason naming the row, profiles.yaml.bak is kept,
+                      and the fixture is restored and proven restored.
 """
 import json
 import os
@@ -26,6 +33,7 @@ import time
 import urllib.request
 
 GW = int(os.environ.get('GW_PORT', '3280'))
+LLM = os.environ.get('LLM_PORT', '9099')
 BASE = f'http://127.0.0.1:{GW}'
 MARK = 'COW-WEBAPP-OK'
 R = {}
@@ -87,9 +95,14 @@ def main():
     # 1 profiles do not leak
     code, body, _ = call('GET', '/api/profiles', user='alice')
     names = [p['name'] for p in json.loads(body).get('profiles', [])] if code == 200 else []
-    leaks = [t for t in ('10.58.', '10.24.', '127.0.0.1', '"host"', '"model"', ':8000') if t in body]
-    body_str = (json.dumps(body, separators=(',', ':')) if isinstance(body, (dict, list))
-                else str(body))
+    # Normalise by PARSING, then compare against the compact text. The first version ran the leak and
+    # label tests over the raw response, so json.dumps' default spacing made '"host"' unmatchable
+    # ("host": is not "host") - an arm that could not say NO. Compact text is what both tests mean.
+    try:
+        body_str = json.dumps(json.loads(body), separators=(',', ':'))
+    except Exception:
+        body_str = str(body)
+    leaks = [t for t in ('10.58.', '10.24.', '127.0.0.1', '"host"', '"model"', ':8000') if t in body_str]
     R['profiles-hide-endpoints'] = {
         'pass': (code == 200 and set(names) == {'Fast', 'Deep', 'Flash'} and not leaks
                  # the chip needs a display name; the server composes it and it must be OURS, not an
@@ -150,6 +163,73 @@ def main():
                 states.append(json.loads(b7).get('state'))
     R['concurrency-queues'] = {'pass': 'queued' in states, 'states': states,
                                'per_user_cap': 2}       # profiles.yaml limits.per_user_concurrency
+
+    # 8 + 9 the Settings > Models panel of the web build. This is the ADMIN surface (backend.py
+    # /api/admin/profiles): unlike /api/profiles it may name hosts, because it is what an operator
+    # edits, and it must round-trip a real write into profiles.yaml. Both arms restore the fixture and
+    # prove the restore, so the control is repeatable and no later arm sees our edit.
+    prof_path = os.environ.get('PROFILES', '')
+    if not prof_path or not os.path.exists(prof_path):
+        R['admin-reads-catalogue'] = {'pass': False, 'note': f'no PROFILES file at {prof_path!r}'}
+        R['admin-write-roundtrip'] = {'pass': False, 'note': 'skipped with the arm above'}
+    else:
+        original = open(prof_path, encoding='utf-8').read()
+        code, body, _ = call('GET', '/api/admin/profiles', user='alice')
+        admin = json.loads(body) if code == 200 else {}
+        rows = admin.get('profiles') or []
+        R['admin-reads-catalogue'] = {
+            # it must be able to say NO twice: an endpoint that hides hosts (so the panel cannot edit
+            # them) fails, and one that is open to an anonymous browser fails.
+            'pass': (code == 200 and admin.get('can_edit') is True
+                     and {'Fast', 'Deep', 'Flash'} <= {r.get('name') for r in rows}
+                     and all(str(r.get('host', '')).startswith('http') for r in rows)
+                     and all('thinking' in r for r in rows)),
+            'code': code, 'names': [r.get('name') for r in rows],
+            'sample': {k: rows[0].get(k) for k in ('name', 'host', 'model', 'thinking')} if rows else None}
+        anon, abody, _ = call('GET', '/api/admin/profiles')     # no X-Auth-Request-User header
+        R['admin-reads-catalogue']['pass'] = (R['admin-reads-catalogue']['pass']
+                                              and anon == 401)
+        R['admin-reads-catalogue']['anon_code'] = anon
+
+        want = [r['name'] for r in rows]
+        edited = {r.get('name'): {k: r.get(k) for k in
+                                 ('name', 'hint', 'host', 'model', 'context',
+                                  'thinking', 'max_concurrency') if r.get(k) is not None}
+                  for r in rows}
+        edited['Panel'] = {'name': 'Panel', 'hint': 'added by the control',
+                           'host': f'http://127.0.0.1:{LLM}', 'model': 'panel-proof-model',
+                           'context': 4096, 'thinking': 'off', 'max_concurrency': 1}
+        c_post, b_post, _ = call('POST', '/api/admin/profiles', user='alice',
+                                 body={'profiles': list(edited.values()), 'default': 'Panel'})
+        saved_ok = c_post == 200 and json.loads(b_post).get('saved') == len(edited)
+        # the file itself, not just the echo: a POST that returns 200 over a file nobody wrote is the
+        # failure this arm exists for.
+        on_disk = open(prof_path, encoding='utf-8').read()
+        wrote = 'Panel' in on_disk and 'panel-proof-model' in on_disk
+        code3, body3, _ = call('GET', '/api/profiles', user='alice')
+        staff = json.loads(body3) if code3 == 200 else {}
+        staff_names = [p['name'] for p in staff.get('profiles') or []]
+        staff_labels = [p.get('label') for p in staff.get('profiles') or []]
+        # and the refusal half: one bad row must stop the whole write and name the reason
+        bad = dict(edited)
+        bad['Broken'] = {'name': 'Broken', 'host': 'not-a-url', 'model': 'x'}
+        c_bad, b_bad, _ = call('POST', '/api/admin/profiles', user='alice',
+                               body={'profiles': list(bad.values()), 'default': 'Panel'})
+        after_bad = open(prof_path, encoding='utf-8').read()
+        # restore, then prove the restore reached the running process (reload is by mtime)
+        with open(prof_path, 'w', encoding='utf-8') as f:
+            f.write(original)
+        os.utime(prof_path, None)
+        code4, body4, _ = call('GET', '/api/profiles', user='alice')
+        back = 'Panel' not in (body4 or '')
+        R['admin-write-roundtrip'] = {
+            'pass': (saved_ok and wrote and set(staff_names) == set(want + ['Panel'])
+                     and c_bad == 400 and 'Broken' in b_bad and 'Broken' not in after_bad and back),
+            'post_code': c_post, 'wrote_file': wrote, 'staff_after': staff_names,
+            'labels': staff_labels, 'bad_code': c_bad, 'bad_reason': b_bad[:200].replace('\n', ' '),
+            'bad_still_on_disk': 'Broken' in after_bad, 'restored': back,
+            'backup_kept': os.path.exists(prof_path + '.bak'),
+            'names': want}
 
     print('\n================ BACKEND CONTROL ================')
     allok = True

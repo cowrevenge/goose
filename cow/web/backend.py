@@ -46,13 +46,16 @@ import gateway  # reuse the worker pool: per-user GOOSE_PATH_ROOT + secret injec
 
 CONFIG = {'profiles': [], 'default': None, 'worker_env': {}, 'limits': {},
           'ui': '', 'homes': '', 'issuer': '', 'oidc': '', 'client_id': '',
-          'dev_user': '', 'trusted_lb': set(), 'bind': '127.0.0.1'}
+          'dev_user': '', 'trusted_lb': set(), 'bind': '127.0.0.1',
+          'profiles_path': '', 'admin_models': True}
 JOBS = {}                    # job_id -> job dict (seq events, done, error)
 PENDING_PERM = {}            # (session_id, rpc_id) -> queue for the UI's answer
 USER_JOBS = defaultdict(list)
 LOCK = threading.RLock()   # reentrant: helpers take it while their caller already holds it
 COOKIE_NAME = 'cowweb_session'
 SESSIONS = {}                # signed cookie value -> {'user':..,'exp':..}
+_PROFILES_MTIME = 0.0        # profiles.yaml is the truth the Settings > Models panel writes
+_PROFILES_DOC = None         # the last document we parsed, so callers get something even when it moved
 
 
 def log(*a):
@@ -94,6 +97,163 @@ def probe_health(p, timeout=4):
         return r.status == 200, f'{r.status} {body[:60]}'
     except Exception as e:
         return False, repr(e)[:120]
+
+
+# ------------------------------------------------- our model catalogue (Settings > Models, web build)
+#
+# The web build's Models panel edits THIS file through the two /api/admin/profiles routes below. That
+# is the only place a host or a model id is ever handed to a browser, and it is an admin surface: the
+# staff surface is /api/profiles (names + hints + a server-made label), which prove_backend.py asserts
+# leaks nothing.
+#
+# TODO(shane): when the sggs Keycloak realm is the login, gate this on a group (e.g. 'goose-admins')
+# instead of a server-wide switch. Until then the whole app is LAN-only and GOOSE_WEB_ADMIN_MODELS=1 is
+# the box default; the POST also requires a signed-in user, so an anonymous browser cannot write it.
+
+PANEL_FIELDS = ('hint', 'host', 'model', 'context', 'thinking', 'max_concurrency')
+NAME_RE = re.compile(r'^[A-Za-z0-9_-]{1,32}$')
+
+
+def validate_profiles(payload, original):
+    """(rows, errors), fail closed. This file decides which model a user's next message hits, so a
+    half-accepted edit is worse than a refusal: if ANY row is bad nothing is written and every reason
+    comes back for the panel to show.
+
+    Keys the panel does not show (health:, worker_env:, anything an operator added by hand) are kept
+    from the ORIGINAL row of the same name - the panel must not be able to lose configuration it never
+    rendered. Renaming a profile therefore drops its hidden keys; the file keeps a .bak."""
+    errors, rows = [], []
+    src = {p.get('name'): p for p in (original or []) if isinstance(p, dict) and p.get('name')}
+    seen = set()
+    for i, p in enumerate(payload.get('profiles') or []):
+        if not isinstance(p, dict):
+            errors.append(f'row {i}: not a mapping')
+            continue
+        bad = []
+        name = str(p.get('name') or '').strip()
+        if not NAME_RE.match(name):
+            errors.append(f'row {i}: name {name!r} must match [A-Za-z0-9_-]{{1,32}}')
+            continue
+        if name in seen:
+            errors.append(f'row {i}: duplicate name {name!r}')
+            continue
+        host = str(p.get('host') or '').strip().rstrip('/')
+        if not host.startswith(('http://', 'https://')):
+            bad.append(f'{name}: host {host!r} must start with http:// or https://')
+        model = str(p.get('model') or '').strip()
+        if not model:
+            bad.append(f'{name}: model id is empty')
+        row = dict(src.get(name) or {})
+        row['name'] = name
+        for k in PANEL_FIELDS:
+            if k in ('context', 'max_concurrency'):
+                v = p.get(k)
+                if v in (None, ''):
+                    row.pop(k, None)
+                    continue
+                try:
+                    iv = int(v)
+                except (TypeError, ValueError):
+                    bad.append(f'{name}: {k}={v!r} is not an integer')
+                    continue
+                if iv <= 0:
+                    bad.append(f'{name}: {k} must be greater than 0')
+                    continue
+                row[k] = iv
+            elif k == 'thinking':
+                row[k] = 'off' if str(p.get(k, 'on')).lower() in ('off', 'false', 'no', '0') else 'on'
+            else:
+                row[k] = str(p.get(k) or '')
+        if bad:
+            errors.extend(bad)
+            continue
+        seen.add(name)
+        rows.append(row)
+    if not rows:
+        errors.append('no valid models - nothing was written')
+    default = str(payload.get('default') or '').strip()
+    if default and default not in {r['name'] for r in rows}:
+        errors.append(f'default {default!r} is not one of the models listed')
+    return rows, errors
+
+
+def reload_profiles(force=False):
+    """Re-read profiles.yaml into CONFIG and return the raw document (or None on a bad file).
+
+    load_profiles() was written for startup and raises SystemExit; called from a request thread that
+    would kill the connection with no explanation, so the failure is logged and the old CONFIG stands.
+    Cheap by mtime, so /api/profiles may call it on every request: the file is the truth the Settings
+    panel writes, and an operator with a shell can edit it too."""
+    global _PROFILES_MTIME, _PROFILES_DOC
+    path = CONFIG['profiles_path']
+    try:
+        mtime = os.path.getmtime(path)
+        if not force and mtime == _PROFILES_MTIME and _PROFILES_DOC is not None:
+            # unchanged since the last read; hand back what we parsed so a caller that is about to
+            # MERGE into the document (apply_profiles_edit) does not silently drop worker_env/limits.
+            return _PROFILES_DOC
+        data = load_profiles(path)
+    except SystemExit as e:
+        log(f'profiles reload refused: {e}')
+        return _PROFILES_DOC
+    except Exception as e:
+        log(f'profiles reload failed: {e!r}')
+        return _PROFILES_DOC
+    _PROFILES_MTIME = mtime
+    _PROFILES_DOC = data
+    CONFIG.update({'profiles': data['profiles'], 'default': data.get('default')})
+    return data
+
+
+def write_profiles(path, doc):
+    """Atomic replace with one backup. Both services then act on it without a restart: this process
+    reloads CONFIG here, and gateway.py re-reads the file when its mtime moves (its workers carry
+    OPENAI_HOST/GOOSE_MODEL from exec, so it also drops the workers of any profile that changed)."""
+    import yaml
+    tmp = path + '.new'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write('# our model catalogue for goose-web - edited in Settings > Models (web build) or by\n'
+                '# hand; a machine-written copy, previous version kept as profiles.yaml.bak\n')
+        yaml.safe_dump(doc, f, sort_keys=False, allow_unicode=True)
+    if os.path.exists(path):
+        try:
+            shutil.copyfile(path, path + '.bak')
+        except OSError as e:
+            log(f'WARNING: could not keep {path}.bak ({e!r})')
+    os.replace(tmp, path)
+    CONFIG.update({'profiles': doc['profiles'], 'default': doc.get('default')})
+
+
+def apply_profiles_edit(payload, user):
+    """Validate, keep the keys the panel never saw, write, and tell the gateway who to drop.
+    Returns (status_code, body_dict) so the handler stays thin and this is testable."""
+    before = {p.get('name'): (p.get('host'), p.get('model')) for p in CONFIG['profiles']}
+    # Read the file FIRST: if anyone (this panel or an operator with a shell) changed it since startup,
+    # the edit must be validated against, and merged into, the CURRENT document - not a stale one.
+    doc = reload_profiles(force=True) or {}
+    rows, errors = validate_profiles(payload, CONFIG['profiles'])
+    if errors:
+        return 400, {'error': 'not saved', 'errors': errors}
+    doc['profiles'] = rows
+    doc['default'] = str(payload.get('default') or '').strip() or rows[0]['name']
+    try:
+        write_profiles(CONFIG['profiles_path'], doc)
+    except Exception as e:
+        return 500, {'error': f'write failed: {e!r}'}
+    after = {p['name']: (p.get('host'), p.get('model')) for p in rows}
+    changed = [n for n in set(before) | set(after) if before.get(n) != after.get(n)]
+    for n in changed:
+        try:
+            gateway.invalidate_profile(n)
+        except Exception as e:
+            log(f'WARNING: could not drop workers for edited profile {n} ({e!r})')
+    # a user who had picked a model that no longer exists falls back to the default on their next turn
+    for u, pref in list(USER_PREF.items()):
+        if pref not in after:
+            USER_PREF[u] = doc['default']
+    log(f'{user} saved {len(rows)} model profiles; default={doc["default"]}; '
+        f'changed={changed or "none"}')
+    return 200, {'saved': len(rows), 'default': doc['default'], 'changed': changed}
 
 
 # ---------------------------------------------------------------- ACP client (server side only)
@@ -382,6 +542,23 @@ def _running_count(user, exclude=None):
                    if j['state'] == 'running' and j['id'] != exclude)
 
 
+def _profile_running_count(profile, exclude=None):
+    """Jobs running against one model server, across users. vLLM caps each endpoint at 16 sequences
+    and the three hosts are shared by the whole team, so a profile gets its own cap
+    (profiles.yaml: max_concurrency) on top of the per-user one."""
+    with LOCK:
+        return sum(1 for j in JOBS.values()
+                   if j['state'] == 'running' and j.get('profile') == profile and j['id'] != exclude)
+
+
+def _slot_free(user, profile, job_id, cap, pcap):
+    if _running_count(user, exclude=job_id) >= cap:
+        return False
+    if pcap and _profile_running_count(profile, exclude=job_id) >= pcap:
+        return False
+    return True
+
+
 def start_prompt(user, sid, text):
     s = SESSIONS_DB.get(sid)
     if not s:
@@ -389,10 +566,12 @@ def start_prompt(user, sid, text):
     if s['user'] != user:
         raise PermissionError('not your session')          # no cross-user resume, per the brief
     cap = int((CONFIG['limits'] or {}).get('per_user_concurrency', 2))
+    prof0 = profile_by_name(s['profile']) or {}
+    pcap = int(prof0.get('max_concurrency') or 0) or None
     job_id = f'j{secrets.token_hex(6)}'
     # Decide the state HERE and return it. The first version let the worker thread set 'running' before
     # the handler could answer, so every prompt reported 'running' and the cap looked broken.
-    state = 'queued' if _running_count(user) >= cap else 'running'
+    state = 'running' if _slot_free(user, s['profile'], None, cap, pcap) else 'queued'
     JOBS[job_id] = {'id': job_id, 'user': user, 'session': sid, 'events': [],
                     'done': False, 'error': None, 'created': time.time(), 'state': state}
     s['jobs'].append(job_id)
@@ -411,10 +590,10 @@ def start_prompt(user, sid, text):
         if state == 'queued':
             deadline = time.time() + 300
             while time.time() < deadline:
-                with LOCK:
-                    if _running_count(user, exclude=job_id) < cap:
+                if _slot_free(user, s['profile'], job_id, cap, pcap):
+                    with LOCK:
                         JOBS[job_id]['state'] = 'running'
-                        break
+                    break
                 time.sleep(0.5)
             else:
                 with LOCK:
@@ -595,18 +774,47 @@ class Handler(BaseHTTPRequestHandler):
             # Names and hints only. host/model never leave this process - that is the brief's rule and
             # prove_backend.py asserts on it.
             user = current_user(self)
+            reload_profiles()             # cheap by mtime; the panel may have changed the list
             out = []
             for p in CONFIG['profiles']:
                 ok, detail = probe_health(p)
+                # 'unavailable' is honest to staff; the host inside the exception text is not. Without
+                # this a DOWN profile leaks its endpoint through 'reason' and the leak arm still passes,
+                # because the stub is up during the control.
+                reason = None if ok else str(detail or '').replace(str(p.get('host', '')), 'endpoint')[:120]
                 out.append({'name': p['name'], 'hint': p.get('hint', ''), 'available': ok,
-                            'reason': None if ok else detail,
-                            'thinking_default': p.get('thinking', 'on'),
+                            'reason': reason,
+                            'thinking_default': 'off' if str(p.get('thinking', 'on')).lower()
+                            in ('off', 'false', 'no', '0') else 'on',
                             # what the composer chip shows. Server-composed from the model we chose, so
                             # staff see 'sg.gs/qwen4-35b-a3b' and NOT a box or a port; the key is 'label'
                             # on purpose - the leak arm forbids 'host'/'model' reaching the browser.
                             'label': f"sg.gs/{p.get('model', p['name'])}",
                             'active': p['name'] == (USER_PREF.get(user) if user else None)})
-            return self._send(200, json.dumps({'profiles': out, 'default': CONFIG['default']}))
+            # compact on purpose: prove_backend.py's leak/label tests compare the parsed-and-compacted
+            # text, and a spaced dump would hide a '"host"' it should have caught
+            return self._send(200, json.dumps({'profiles': out, 'default': CONFIG['default']},
+                                              separators=(',', ':')))
+        if path == '/api/admin/profiles':
+            # The Models settings panel only. Unlike /api/profiles this DOES show hosts and model ids -
+            # it is the admin surface, gated by GOOSE_WEB_ADMIN_MODELS and a signed-in user (see the
+            # TODO in the panel helpers). Staff never see it: the chip calls /api/profiles.
+            user = current_user(self)
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            if not CONFIG['admin_models']:
+                return self._send(403, json.dumps({'error': 'model editing is disabled here',
+                                                   'can_edit': False}))
+            reload_profiles()                       # the file is the truth; an operator may have edited it
+            out = []
+            for p in CONFIG['profiles']:
+                ok, detail = probe_health(p)
+                row = {k: p.get(k) for k in ('name',) + PANEL_FIELDS if p.get(k) is not None}
+                row['available'] = ok
+                row['reason'] = None if ok else detail
+                out.append(row)
+            return self._send(200, json.dumps({'profiles': out, 'default': CONFIG['default'],
+                                               'can_edit': True}, indent=2))
         if path == '/healthz':
             workers = {k: {'port': w['port'], 'alive': w['proc'].poll() is None}
                        for k, w in getattr(gateway, 'WORKERS', {}).items()}
@@ -678,6 +886,14 @@ class Handler(BaseHTTPRequestHandler):
             USER_PREF[user] = name
             log(f'{user} switched model to {name} (applies from the next message)')
             return self._send(200, json.dumps({'profile': name, 'applies': 'next message'}))
+        if path == '/api/admin/profiles':
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            if not CONFIG['admin_models']:
+                return self._send(403, json.dumps({'error': 'model editing is disabled here',
+                                                   'can_edit': False}))
+            code, body = apply_profiles_edit(self._json_body(), user)
+            return self._send(code, json.dumps(body, indent=2))
         if path == '/api/sessions':
             if not user:
                 return self._send(401, '{"error":"sign in"}')
@@ -878,14 +1094,26 @@ def main():
                     help='ws(s) URL the browser uses for ACP, e.g. ws://10.0.0.93:3281/acp')
     a = ap.parse_args()
 
+    global _PROFILES_MTIME
     data = load_profiles(a.profiles)
+    _PROFILES_MTIME = os.path.getmtime(a.profiles)
     CONFIG.update({'profiles': data['profiles'], 'default': data.get('default'),
                    'worker_env': data.get('worker_env') or {},
                    'limits': data.get('limits') or {},
+                   'profiles_path': a.profiles,
+                   'admin_models': env_default('GOOSE_WEB_ADMIN_MODELS', '1').lower()
+                   in ('1', 'true', 'yes', 'on'),
                    'ui': a.ui, 'homes': a.homes, 'oidc': a.oidc, 'issuer': a.issuer,
                    'client_id': a.client_id, 'dev_user': a.dev_user, 'acp_url': a.acp_url})
     gateway.STATE['goose'] = a.goose
     gateway.STATE['homes'] = a.homes
+    # This process also starts goose workers (it owns the ACP client), so the worker pool has to be able
+    # to see the same catalogue the Settings panel edits - point it at the file and load it once here.
+    gateway.STATE['profiles_path'] = a.profiles
+    try:
+        gateway.load_profiles_into_state(a.profiles)
+    except Exception as e:
+        log(f'WARNING: worker catalogue not loaded into the gateway ({e!r}); ?profile= falls back to default')
     startup_checks(a)
 
     if a.dev_user and not is_lan(a.bind if '/' not in a.bind else '10.0.0.1'):

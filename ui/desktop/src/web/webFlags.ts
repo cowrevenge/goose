@@ -32,4 +32,19 @@ export const WEB = {
   hideAttachments: IS_WEB,
   /** Image generation talks to the local StrataTray on the user's box - not on a staff browser. */
   imageDisabled: IS_WEB,
+  /**
+   * Settings (see components/settings/SettingsView.tsx). Staff should still feel they are in Desktop,
+   * so we keep the shell, the look and the tabs that mean something here, and remove what does not:
+   *  - 'Agent' = the loop + external goosed settings of the machine this browser runs on (there isn't
+   *    one; the worker lives on the sg.gs server and the Loop toggle in the composer is staff-facing),
+   *  - 'App' = updates, install channel, local file/notifications - all Electron,
+   *  - 'Auth' = Desktop's local OAuth accounts (ChatGPT/Claude/Codex on this machine). Kept as an empty
+   *    tab, not deleted, because that is where the SSO identity will be shown once sggs Keycloak is the
+   *    login - see the TODO in SettingsView.tsx.
+   * 'Models' is kept but repointed: OUR profiles and their settings instead of Desktop's provider list.
+   */
+  hideAgentSettings: IS_WEB,
+  hideAppSettings: IS_WEB,
+  blankAuthSettings: IS_WEB,
+  useTeamModels: IS_WEB,
 } as const;

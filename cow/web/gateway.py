@@ -60,7 +60,86 @@ LAST_FORWARD = []              # what we actually sent to a worker - see /gatewa
 THINK_STAMPS = []              # the last enable_thinking decisions - see /gateway/debug-thinking
 LOCK = threading.Lock()
 STATE = {'goose': '', 'homes': '', 'public_origin': '', 'static': '', 'extra_env': {},
-         'profiles': {}, 'thinking': {}, 'pids': []}
+         'profiles': {}, 'thinking': {}, 'pids': [],
+         'profiles_path': '', 'profiles_mtime': 0.0, 'profiles_check': 0.0,
+         'profiles_default': None}
+
+
+# ---------------------------------------------------------- our model catalogue (edited at runtime)
+#
+# profiles.yaml is the only place a host or a model id is written down, and the web build's
+# Settings > Models panel rewrites it in place (cow/web/backend.py validates, keeps a .bak and POSTs).
+# Two consequences live HERE, in the process that starts the workers:
+#   1. the file can move under a running service, so re-read it when its mtime changes instead of
+#      restarting (a restart kills every in-flight goose worker and the tabs using them);
+#   2. a worker's OPENAI_HOST / GOOSE_MODEL are fixed at exec, so editing a profile must DROP that
+#      profile's live workers or the change would silently apply to nobody who is already connected.
+
+def load_profiles_into_state(path):
+    """Read profiles.yaml into STATE['profiles'] / ['thinking']. Raises on a surprise, which the two
+    callers turn into 'keep what we had' - a half-parsed catalogue decides which model a user hits."""
+    import yaml
+    data = yaml.safe_load(open(path, encoding='utf-8')) or {}
+    worker_env = data.get('worker_env') or {}
+    profiles, thinking = {}, {}
+    for p in data.get('profiles') or []:
+        if not (p.get('name') and p.get('host') and p.get('model')):
+            raise ValueError(f'profile missing name/host/model: {p!r}')
+        env = dict(worker_env)
+        # OPENAI_HOST is precedence 1 over OPENAI_BASE_URL (crates/goose/src/providers/openai_def.rs:61-64),
+        # so this is the spelling that actually lands.
+        env.update({'OPENAI_HOST': p['host'], 'GOOSE_MODEL': p['model']})
+        # goose reads the context window from the environment too (Config::get_goose_context_limit,
+        # crates/goose/src/config/base.rs:1377), so 'context' in the panel is not decoration: it is what
+        # the composer's token counter uses instead of the provider default.
+        if p.get('context'):
+            env['GOOSE_CONTEXT_LIMIT'] = str(int(p['context']))
+        profiles[p['name']] = {k: str(v) for k, v in env.items() if v is not None}
+        # profiles.yaml spells it 'thinking: on|off'; that string is the source of truth for the
+        # per-request enable_thinking stamp.
+        thinking[p['name']] = str(p.get('thinking', 'on')).lower() in ('on', 'true', 'yes', '1')
+    STATE['profiles'] = profiles
+    STATE['thinking'] = thinking
+    STATE['profiles_default'] = data.get('default')
+    STATE['profiles_mtime'] = os.path.getmtime(path)
+    return data
+
+
+def refresh_profiles():
+    """Re-read profiles.yaml if it moved. Never raises: a bad edit by another operator must not take
+    the socket down mid-conversation, so we keep the last good catalogue and log."""
+    path = STATE.get('profiles_path')
+    if not path or not os.path.exists(path):
+        return False
+    now = time.time()
+    if now - STATE.get('profiles_check', 0.0) < 2.0:
+        return False                                   # at most one stat every 2s, per request path
+    STATE['profiles_check'] = now
+    try:
+        if os.path.getmtime(path) == STATE.get('profiles_mtime'):
+            return False
+        load_profiles_into_state(path)
+        log(f"profiles re-read from {path}: {sorted(STATE['profiles'])}")
+        return True
+    except Exception as e:
+        log(f'WARNING: profiles reload refused ({e!r}); keeping {sorted(STATE["profiles"])}')
+        return False
+
+
+def invalidate_profile(name):
+    """Drop cached workers of one profile (their model env is fixed at exec). Returns how many."""
+    dropped = []
+    with LOCK:
+        for k in [k for k in WORKERS if k.endswith('+' + str(name))]:
+            w = WORKERS.pop(k)
+            try:
+                w['proc'].terminate()
+            except Exception:
+                pass
+            dropped.append(k)
+    if dropped:
+        log(f'dropped {len(dropped)} worker(s) of edited profile {name}')
+    return len(dropped)
 
 
 def log(*a):
@@ -145,6 +224,7 @@ def provision_home(home, spec):
 def worker_for_profile(user, profile):
     """(worker, profile_used). Two profiles for one user are two goose serve processes, because goose
     reads its provider from the environment at startup (crates/goose/src/providers/factory.rs)."""
+    refresh_profiles()        # 2s-throttled stat; the panel may have moved this profile to another host
     entry = STATE['profiles'].get(profile) if profile else None
     if not entry:
         return worker_for(user), None
@@ -249,6 +329,7 @@ def stamp_thinking(user, method, path, body):
     if not isinstance(msg, dict) or not str(msg.get('method', '')).endswith('session/prompt'):
         return body, None
     profile = profile_of(path)
+    refresh_profiles()                # 'thinking' lives in profiles.yaml, which the panel may have just edited
     want = STATE['thinking'].get(profile, True)
     params = msg.get('params')
     if not isinstance(params, dict):
@@ -329,6 +410,7 @@ def _ws_encode(payload, opcode):
 
 def ws_stamp_stream(user, profile, buf):
     """Rewrite session/prompt frames as they leave the browser. Returns (bytes_to_send, leftover)."""
+    refresh_profiles()          # thinking on/off is the panel's to decide; do not serve a stale copy
     out = bytearray()
     while buf:
         got = _ws_take_frame(buf)
@@ -630,22 +712,9 @@ def main():
     STATE['homes'] = a.homes
     STATE['static'] = a.static
     if a.profiles:
+        STATE['profiles_path'] = a.profiles
         try:
-            import yaml
-            data = yaml.safe_load(open(a.profiles, encoding='utf-8')) or {}
-            worker_env = data.get('worker_env') or {}
-            for p in data.get('profiles') or []:
-                if not (p.get('name') and p.get('host') and p.get('model')):
-                    continue
-                env = dict(worker_env)
-                # OPENAI_HOST is precedence 1 over OPENAI_BASE_URL (crates/goose/src/providers/
-                # openai_def.rs:61-64), so this is the spelling that actually lands.
-                env.update({'OPENAI_HOST': p['host'], 'GOOSE_MODEL': p['model']})
-                STATE['profiles'][p['name']] = {k: str(v) for k, v in env.items() if v is not None}
-                # profiles.yaml spells it 'thinking: on|off'; that string is the source of truth for the
-                # per-request enable_thinking stamp.
-                STATE['thinking'][p['name']] = str(p.get('thinking', 'on')).lower() in (
-                    'on', 'true', 'yes', '1')
+            load_profiles_into_state(a.profiles)
             log(f"profiles honour ?profile=: {sorted(STATE['profiles'])}")
         except Exception as e:
             log(f'WARNING: --profiles {a.profiles} not loaded ({e!r}); ?profile= falls back to default')

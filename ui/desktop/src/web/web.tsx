@@ -22,6 +22,16 @@ installElectronShim();
 // One documented entry point for automation and deep links (see webSubmit.ts).
 installWebSubmit();
 
+// Force dark: the team box is a dark tool and Desktop's own tokens drive the palette.
+try {
+  if (!localStorage.getItem('theme')) localStorage.setItem('theme', 'dark');
+} catch {
+  /* no storage */
+}
+// Same as renderer.tsx: tokens on :root BEFORE first paint, so staff never see a light flash.
+// (ThemeContext re-applies on mount; this only removes the pre-mount gap.)
+applyThemeTokens();
+
 interface Boot {
   apiBase: string;
   user: string;
@@ -40,13 +50,6 @@ async function boot(): Promise<Boot> {
 }
 
 const App = lazy(() => import('../App'));
-
-// Force dark: the team box is a dark tool and Desktop's own tokens drive the palette.
-try {
-  if (!localStorage.getItem('theme')) localStorage.setItem('theme', 'dark');
-} catch {
-  /* no storage */
-}
 
 (async () => {
   const cfg = await boot();

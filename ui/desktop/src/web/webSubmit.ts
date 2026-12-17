@@ -26,7 +26,9 @@ export async function webSendPrompt(
   // goose validates that cwd is absolute (the hub uses window.appConfig.GOOSE_WORKING_DIR, which only
   // Electron's main sets). Our backend hands us the honest one - the per-user home on the box - via
   // /api/web-config; '/tmp' is the last-resort fallback so a chat never dies on an empty string.
-  const cfg = (globalThis as Record<string, { workingDir?: string }>).__GOOSE_WEB_CONFIG__ || {};
+  const cfg =
+    (globalThis as unknown as { __GOOSE_WEB_CONFIG__?: { workingDir?: string } })
+      .__GOOSE_WEB_CONFIG__ || {};
   const cwd = workingDir || cfg.workingDir || getInitialWorkingDir() || '/tmp';
   const session = await createSession(cwd, {});
   const initialMessage = { msg: text, images } as { msg: string; images: never[] };

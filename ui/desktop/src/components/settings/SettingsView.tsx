@@ -29,6 +29,8 @@ import { useFeatures } from '../../contexts/FeaturesContext';
 import { defineMessages, useIntl } from '../../i18n';
 import BackButton from '../ui/BackButton';
 import { useNavigationContext } from '../Layout/NavigationContext';
+import { WEB } from '../../web/webFlags';
+import { TeamModelsPanel } from '../../web/TeamModelsPanel';
 
 const i18n = defineMessages({
   title: {
@@ -130,7 +132,11 @@ export default function SettingsView({
       };
 
       const targetTab = sectionToTab[viewOptions.section];
-      if (targetTab && (targetTab !== 'local-inference' || localInference)) {
+      // web: a deep link to a tab we removed lands on the default (models) instead of an empty page.
+      const hiddenOnWeb =
+        (targetTab === 'app' && WEB.hideAppSettings) ||
+        (targetTab === 'sharing' && WEB.hideAgentSettings);
+      if (targetTab && !hiddenOnWeb && (targetTab !== 'local-inference' || localInference)) {
         setActiveTab(targetTab);
       }
     }
@@ -212,14 +218,17 @@ export default function SettingsView({
                 <MessageSquare className="h-5 w-5 text-text-secondary" />
                 {intl.formatMessage(i18n.tabChat)}
               </TabsTrigger>
-              <TabsTrigger
-                value="sharing"
-                className={settingsTabClass}
-                data-testid="settings-sharing-tab"
-              >
-                <Share2 className="h-5 w-5 text-text-secondary" />
-                {intl.formatMessage(i18n.tabAgent)}
-              </TabsTrigger>
+              {/* web: 'Agent' (loop + external goosed) is a machine-local surface staff cannot drive */}
+              {!WEB.hideAgentSettings && (
+                <TabsTrigger
+                  value="sharing"
+                  className={settingsTabClass}
+                  data-testid="settings-sharing-tab"
+                >
+                  <Share2 className="h-5 w-5 text-text-secondary" />
+                  {intl.formatMessage(i18n.tabAgent)}
+                </TabsTrigger>
+              )}
               <TabsTrigger
                 value="prompts"
                 className={settingsTabClass}
@@ -244,14 +253,18 @@ export default function SettingsView({
                 <KeyRound className="h-5 w-5 text-text-secondary" />
                 {intl.formatMessage(i18n.tabAuth)}
               </TabsTrigger>
-              <TabsTrigger
-                value="app"
-                className={settingsTabClass}
-                data-testid="settings-app-tab"
-              >
-                <Monitor className="h-5 w-5 text-text-secondary" />
-                {intl.formatMessage(i18n.tabApp)}
-              </TabsTrigger>
+              {/* web: updates / install channel / notifications are Electron-on-this-machine; a staff
+                  browser has none of them */}
+              {!WEB.hideAppSettings && (
+                <TabsTrigger
+                  value="app"
+                  className={settingsTabClass}
+                  data-testid="settings-app-tab"
+                >
+                  <Monitor className="h-5 w-5 text-text-secondary" />
+                  {intl.formatMessage(i18n.tabApp)}
+                </TabsTrigger>
+              )}
             </TabsList>
           </aside>
         </div>
@@ -269,7 +282,7 @@ export default function SettingsView({
                 value="models"
                 className="mt-0 focus-visible:outline-none focus-visible:ring-0"
               >
-                <ModelsSection setView={setView} />
+                {WEB.useTeamModels ? <TeamModelsPanel /> : <ModelsSection setView={setView} />}
               </TabsContent>
 
               {localInference && (
@@ -288,15 +301,17 @@ export default function SettingsView({
                 <ChatSettingsSection />
               </TabsContent>
 
-              <TabsContent
-                value="sharing"
-                className="mt-0 focus-visible:outline-none focus-visible:ring-0"
-              >
-                <div className="space-y-4 pb-8">
-                  <AgentLoopSettings />
-                  <ExternalBackendSection />
-                </div>
-              </TabsContent>
+              {!WEB.hideAgentSettings && (
+                <TabsContent
+                  value="sharing"
+                  className="mt-0 focus-visible:outline-none focus-visible:ring-0"
+                >
+                  <div className="space-y-4 pb-8">
+                    <AgentLoopSettings />
+                    <ExternalBackendSection />
+                  </div>
+                </TabsContent>
+              )}
 
               <TabsContent
                 value="prompts"
@@ -312,11 +327,16 @@ export default function SettingsView({
                 <KeyboardShortcutsSection />
               </TabsContent>
 
+              {/* web: Auth is blank for now. Desktop's Auth page edits local OAuth accounts
+                  (ChatGPT/Claude/Codex profiles on this machine); staff sign in through the company
+                  SSO instead. TODO(shane): when the sggs Keycloak realm is wired as the login, this is
+                  where staff see WHO they are signed in as and which group (llm-users) allows the app -
+                  until then the tab is intentionally empty rather than showing Desktop's local accounts. */}
               <TabsContent
                 value="auth"
                 className="mt-0 focus-visible:outline-none focus-visible:ring-0"
               >
-                <AuthSettingsSection />
+                {WEB.blankAuthSettings ? null : <AuthSettingsSection />}
               </TabsContent>
 
               <TabsContent

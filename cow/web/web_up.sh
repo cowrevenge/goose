@@ -94,7 +94,10 @@ start_stack() {
   need_venv || return 1
 
   say 'starting the stub model (so the proof does not depend on a GPU)'
-  nohup python3 "$SRC/fake_llm.py" "$LLM_PORT" >"$LOGS/fake_llm.log" 2>&1 &
+  # STUB_SLOW_SECS is the concurrency arm's lever: each SLOW-9 request sleeps this long, so the three
+  # POSTs (milliseconds apart) cannot all be accepted as 'running' unless the cap itself is broken.
+  # The control flaked with the 6s default; 12s is comfortably longer than the arm's own runtime.
+  STUB_SLOW_SECS="${STUB_SLOW_SECS:-12}" nohup python3 "$SRC/fake_llm.py" "$LLM_PORT" >"$LOGS/fake_llm.log" 2>&1 &
   echo $! > "$RUN/fake_llm.pid"
   for _ in $(seq 40); do
     curl -sf "http://127.0.0.1:$LLM_PORT/v1/models" >/dev/null && { echo "stub model up on $LLM_PORT"; break; }
@@ -137,7 +140,7 @@ start_backend() {
   done
 
   say 'starting the stub model'
-  nohup python3 "$SRC/fake_llm.py" "$LLM_PORT" >"$LOGS/fake_llm.log" 2>&1 &
+  STUB_SLOW_SECS="${STUB_SLOW_SECS:-12}" nohup python3 "$SRC/fake_llm.py" "$LLM_PORT" >"$LOGS/fake_llm.log" 2>&1 &
   echo $! > "$RUN/fake_llm.pid"
   for _ in $(seq 40); do
     curl -sf "http://127.0.0.1:$LLM_PORT/v1/models" >/dev/null && break; sleep 0.25
@@ -184,7 +187,10 @@ start_backend() {
 prove_backend() {
   say 'running the BACKEND control'
   PY=$(cat "$RUN/py.path" 2>/dev/null || echo "$VENV/bin/python")
-  GW_PORT="$GW_PORT" "$PY" "$SRC/prove_backend.py"
+  # PROFILES lets the Settings-panel arms write the real fixture and restore it; without it they fail
+  # loudly instead of being skipped (an arm that cannot fire is an arm that did not run).
+  GW_PORT="$GW_PORT" LLM_PORT="$LLM_PORT" PROFILES="$BASE/conf/profiles.yaml" \
+      "$PY" "$SRC/prove_backend.py"
   rc=$?
   say 'backend log (last 25)'
   tail -25 "$LOGS/backend.log"
