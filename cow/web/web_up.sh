@@ -103,7 +103,7 @@ start_stack() {
   nohup python3 "$SRC/gateway.py" --port "$GW_PORT" --goose "$GOOSE_BIN" \
       --homes "$BASE/homes" --static "$SRC/dist" \
       --env "GOOSE_PROVIDER=openai" --env "GOOSE_MODEL=cowtest" \
-      --env "OPENAI_BASE_URL=http://127.0.0.1:$LLM_PORT/v1" --env "OPENAI_API_KEY=dummy" \
+      --env "OPENAI_HOST=http://127.0.0.1:$LLM_PORT" --env "OPENAI_API_KEY=none" \
       >"$LOGS/gateway.log" 2>&1 &
   echo $! > "$RUN/gateway.pid"
   for _ in $(seq 40); do

@@ -1,5 +1,9 @@
 # goose team web (Linux) - what is here and what is proven
 
+Read `BRIEF.md` first: it is the line-by-line comparison with the SG.GS brief (rev 2) and it says what
+here is already right and what has to change (short version: the `/acp` proxy and ACP UI are a dev
+harness; the product is a backend that owns ACP with a replayable job buffer, plus our own page).
+
 Decided 2026-12-17: our web UI runs on **Linux**, sits on **sg.gs** servers, and the team signs in with
 **SSO**. That rules out the one third-party product that looked like a shortcut -
 `GhostNet117/Goose_Web_UI` (`goose-web` 1.30.0, Apache-2.0, active) - because

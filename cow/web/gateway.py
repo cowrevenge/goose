@@ -94,40 +94,48 @@ def safe_user(u):
     return u and all(c.isalnum() or c in '.-_' for c in u) and len(u) <= 64
 
 
-def worker_for(user):
-    """The user's goose serve, started on first use. One process per home is the isolation unit."""
+def worker_for(user, env_extra=None, key=None):
+    """The user's goose serve, started on first use. One process per home is the isolation unit.
+
+    env_extra lets a caller vary the worker environment per profile (OPENAI_HOST / GOOSE_MODEL) and
+    `key` keeps those workers apart - the same user on Fast and on Deep is two processes, because goose
+    reads its provider from the environment at startup. The secret stays ours either way.
+    """
+    cache_key = key if key is not None else user
     with LOCK:
-        w = WORKERS.get(user)
+        w = WORKERS.get(cache_key)
         if w:
             return w
         home = os.path.join(STATE['homes'], user)
         os.makedirs(home, exist_ok=True)
         port = free_port()
-        key = 'goose-acp-' + secrets.token_urlsafe(24).replace('-', 'x').replace('_', 'x')[:32]
+        key_secret = 'goose-acp-' + secrets.token_urlsafe(24).replace('-', 'x').replace('_', 'x')[:32]
         env = dict(os.environ)
         env.update({
             'GOOSE_PATH_ROOT': home,
-            'GOOSE_SERVER__SECRET_KEY': key,
+            'GOOSE_SERVER__SECRET_KEY': key_secret,
             'GOOSE_DISABLE_KEYRING': '1',
             'GOOSE_TELEMETRY_ENABLED': 'false',
             'GOOSE_DISABLE_UPDATE_CHECK': '1',
         })
         env.update(STATE['extra_env'])
+        env.update(env_extra or {})
         cmd = [STATE['goose'], 'serve', '--host', '127.0.0.1', '--port', str(port),
                '--platform', 'desktop']
         if STATE['public_origin']:
             cmd += ['--allowed-origin', STATE['public_origin']]
-        log(f'starting worker user={user} port={port} home={home}')
+        log(f'starting worker key={cache_key} user={user} port={port} home={home} '
+            f'model={env.get("GOOSE_MODEL", "-")}')
         proc = subprocess.Popen(cmd, env=env, cwd=home,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         STATE['pids'].append(proc.pid)
-        w = {'proc': proc, 'port': port, 'key': key, 'home': home, 'started': time.time()}
+        w = {'proc': proc, 'port': port, 'key': key_secret, 'home': home, 'started': time.time()}
         # Do not hand out a worker that is not listening yet: the first prompt would just fail.
         deadline = time.time() + 60
         while time.time() < deadline:
             if proc.poll() is not None:
-                log(f'worker user={user} DIED exit={proc.returncode}')
-                raise RuntimeError(f'goose serve exited ({proc.returncode}) for {user}')
+                log(f'worker key={cache_key} DIED exit={proc.returncode}')
+                raise RuntimeError(f'goose serve exited ({proc.returncode}) for {cache_key}')
             try:
                 c = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
                 c.request('GET', '/health')
@@ -142,9 +150,9 @@ def worker_for(user):
             time.sleep(0.25)
         else:
             proc.terminate()
-            raise RuntimeError(f'goose serve never became healthy for {user}')
-        WORKERS[user] = w
-        log(f'worker ready user={user} in {time.time() - w["started"]:.1f}s')
+            raise RuntimeError(f'goose serve never became healthy for {cache_key}')
+        WORKERS[cache_key] = w
+        log(f'worker ready key={cache_key} in {time.time() - w["started"]:.1f}s')
         return w
 
 
