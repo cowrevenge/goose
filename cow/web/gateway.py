@@ -57,9 +57,10 @@ STRIP_ALWAYS = {'cookie', 'x-auth-request-user', 'x-forwarded-user', 'x-remote-u
 
 WORKERS = {}                  # user -> dict(proc, port, key, home, started)
 LAST_FORWARD = []              # what we actually sent to a worker - see /gateway/debug-forwarded
+THINK_STAMPS = []              # the last enable_thinking decisions - see /gateway/debug-thinking
 LOCK = threading.Lock()
 STATE = {'goose': '', 'homes': '', 'public_origin': '', 'static': '', 'extra_env': {},
-         'profiles': {}, 'pids': []}
+         'profiles': {}, 'thinking': {}, 'pids': []}
 
 
 def log(*a):
@@ -230,6 +231,46 @@ def record_forward(kind, user, port, headers):
     del LAST_FORWARD[:-20]
 
 
+def stamp_thinking(user, method, path, body):
+    """Put the profile's thinking choice on EVERY prompt, not just the ones our own page sends.
+
+    Why here: staff now use Goose Desktop's renderer, whose prompts go straight to the worker over the
+    gateway's ACP relay - backend.py's per-request _meta never sees them. vLLM's Qwen models read
+    chat_template_kwargs.enable_thinking per request (a worker-level env would make the whole profile
+    agree forever), so the gateway stamps it as the request passes, merging with anything the client
+    already set. profiles.yaml stays the single source of truth (thinking_default per profile).
+    """
+    if method != 'POST' or not body:
+        return body, None
+    try:
+        msg = json.loads(body)
+    except Exception:
+        return body, None
+    if not isinstance(msg, dict) or not str(msg.get('method', '')).endswith('session/prompt'):
+        return body, None
+    profile = profile_of(path)
+    want = STATE['thinking'].get(profile, True)
+    params = msg.get('params')
+    if not isinstance(params, dict):
+        return body, None
+    meta = params.get('_meta')
+    if not isinstance(meta, dict):
+        meta = {}
+        params['_meta'] = meta
+    kwargs = meta.get('chat_template_kwargs')
+    if not isinstance(kwargs, dict):
+        kwargs = {}
+        meta['chat_template_kwargs'] = kwargs
+    if 'enable_thinking' not in kwargs:
+        kwargs['enable_thinking'] = bool(want)
+    log(f'thinking stamped user={user} profile={profile} enable_thinking={kwargs["enable_thinking"]}')
+    with LOCK:
+        THINK_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
+                             'enable_thinking': kwargs['enable_thinking'],
+                             'prompt_id': msg.get('id')})
+    return json.dumps(msg).encode(), kwargs['enable_thinking']
+
+
 def forward_http(user, method, path, headers, body):
     """One request to the user's worker. Returns (worker, connection, response)."""
     w, _used = worker_for_profile(user, profile_of(path))
@@ -290,6 +331,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/gateway/debug-forwarded':
             # Loopback-only in the nginx site file; it names users.
             return self._send(200, json.dumps(LAST_FORWARD, indent=2))
+        if path == '/gateway/debug-thinking':
+            # Loopback-only in practice: it names users. This is how the thinking stamp is proved
+            # without reading the journal - the proof asks the same process that made the decision.
+            return self._send(200, json.dumps(THINK_STAMPS[-20:], indent=2))
         if path == '/cow-config.js':
             # Pre-configure ACP UI so staff see a chat box, not a settings page. The schema is the
             # web host's own: acp-ui/src/lib/host/index.ts keeps {agents:{name:{transport,url,headers}}}
@@ -329,6 +374,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 'or a cookie cow_user=<name>, or ?as=<name> '
                                                 'for the local proof'}))
         body = self._read_body() if method in ('POST', 'PUT') else b''
+        body, _stamped = stamp_thinking(user, method, self.path, body)
         try:
             w, conn, resp = forward_http(user, method, self.path, self.headers, body)
         except Exception as e:
@@ -487,6 +533,10 @@ def main():
                 # openai_def.rs:61-64), so this is the spelling that actually lands.
                 env.update({'OPENAI_HOST': p['host'], 'GOOSE_MODEL': p['model']})
                 STATE['profiles'][p['name']] = {k: str(v) for k, v in env.items() if v is not None}
+                # profiles.yaml spells it 'thinking: on|off'; that string is the source of truth for the
+                # per-request enable_thinking stamp.
+                STATE['thinking'][p['name']] = str(p.get('thinking', 'on')).lower() in (
+                    'on', 'true', 'yes', '1')
             log(f"profiles honour ?profile=: {sorted(STATE['profiles'])}")
         except Exception as e:
             log(f'WARNING: --profiles {a.profiles} not loaded ({e!r}); ?profile= falls back to default')

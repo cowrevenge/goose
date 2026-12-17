@@ -92,6 +92,10 @@ JS_STATE = r"""(() => {
     image_disabled: !!(img && (img.getAttribute('data-disabled-by-admin') === 'true'
                                || img.getAttribute('aria-disabled') === 'true')),
     image_text: img ? t(img) : null,
+    chip: (() => { const c = document.querySelector('[data-testid=web-model-chip]');
+                   return c ? t(c) : null; })(),
+    chip_items: Array.from(document.querySelectorAll('[data-testid^=web-model-]'))
+        .map(e => e.getAttribute('data-testid')).filter(x => x !== 'web-model-chip'),
     thinking_blocks: document.querySelectorAll('[data-state], .collapsible-content').length,
     body_chars: bodyText.length,
   });
@@ -103,6 +107,8 @@ def main():
     ap.add_argument('--url', default='http://10.0.0.93/')
     ap.add_argument('--out', default=os.path.join(tempfile.gettempdir(), 'cowweb_desktop_proof.png'))
     ap.add_argument('--timeout', type=int, default=240)
+    ap.add_argument('--gateway', default='http://10.0.0.93:3281',
+                    help='gateway origin, to ask it what it stamped on the prompt')
     a = ap.parse_args()
 
     exe = chrome_exe()
@@ -163,9 +169,20 @@ def main():
         offered = [h for h in HIDDEN if h in st.get('buttons', [])]
         note('sidebar-trimmed', not offered, f'still offered={offered}')
         note('image-chip-inert', st.get('image_disabled'), f'chip says {st.get("image_text")!r}')
-        note('model-chip', any('/' in b and any(k in b.lower() for k in ('qwen', 'openai', 'fast', 'deep', 'flash'))
-                               for b in st.get('buttons', [])),
-             [b for b in st.get('buttons', []) if '/' in b][:2])
+        note('model-chip', str(st.get('chip') or '').startswith('sg.gs/'), st.get('chip'))
+        # open it: clicking must list the profiles our backend says are available
+        cdp.eval("""(() => {const c=document.querySelector('[data-testid=web-model-chip]');
+                          if(c) c.click();})()""")
+        time.sleep(1.5)
+        st2 = json.loads(cdp.eval(JS_STATE) or '{}')
+        items = [i for i in (st2.get('chip_items') or []) if i.startswith('web-model-')]
+        want = {'web-model-Fast', 'web-model-Deep', 'web-model-Flash'}
+        note('chip-lists-profiles', want.issubset(set(items)), f'items={items}')
+        # choose Flash from the list - thinking is OFF for that profile, which the stamp arm proves
+        chose = cdp.eval("""(() => {const i=document.querySelector('[data-testid=web-model-Flash]');
+                          if(i){i.click(); return 'clicked Flash';} return 'no Flash item';})()""")
+        print(f'  .. chip select: {chose}', flush=True)
+        time.sleep(1.2)
 
         # send a message that needs a tool and a token only the reply carries.
         # Focus the composer, then use REAL input events (Input.insertText + key events): React's own
@@ -275,6 +292,16 @@ def main():
         note('agent-replies', last.get('agent_reply'), f'token {REPLY_TOKEN} outside the composer')
         note('tools-ran', bool(last.get('tool_rows')) and last.get('has_cmd_output'),
              f'rows={last.get("tool_rows")} cmd_output_leaves={last.get("has_cmd_output")}')
+        # The thinking decision is proved by asking the process that made it, not by reading my code.
+        try:
+            stamps = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-thinking', timeout=10))
+        except Exception as e:
+            stamps = []
+            print(f'  .. debug-thinking unavailable: {e!r}', flush=True)
+        mine = [s for s in stamps if s.get('user') == 'staff01']
+        last_stamp = mine[-1] if mine else None
+        note('thinking-stamped', bool(last_stamp) and last_stamp.get('enable_thinking') is False,
+             f'last={last_stamp}')
         print(f'  .. copy buttons on the page: {last.get("copy_buttons")}; '
               f'collapsible nodes: {last.get("thinking_blocks")}')
 

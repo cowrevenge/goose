@@ -26,6 +26,8 @@ export const WEB = {
   hideWorkingDir: IS_WEB,
   hideGitBranch: IS_WEB,
   hideVoice: IS_WEB,
+  /** Desktop's provider catalogue is meaningless for staff; our profiles replace it (WebModelChip). */
+  hideModelMenu: IS_WEB,
   /** The attach button opens the local file picker (directoryChooser) - nothing to pick in a browser. */
   hideAttachments: IS_WEB,
   /** Image generation talks to the local StrataTray on the user's box - not on a staff browser. */

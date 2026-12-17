@@ -599,7 +599,12 @@ class Handler(BaseHTTPRequestHandler):
                 ok, detail = probe_health(p)
                 out.append({'name': p['name'], 'hint': p.get('hint', ''), 'available': ok,
                             'reason': None if ok else detail,
-                            'thinking_default': p.get('thinking', 'on')})
+                            'thinking_default': p.get('thinking', 'on'),
+                            # what the composer chip shows. Server-composed from the model we chose, so
+                            # staff see 'sg.gs/qwen4-35b-a3b' and NOT a box or a port; the key is 'label'
+                            # on purpose - the leak arm forbids 'host'/'model' reaching the browser.
+                            'label': f"sg.gs/{p.get('model', p['name'])}",
+                            'active': p['name'] == (USER_PREF.get(user) if user else None)})
             return self._send(200, json.dumps({'profiles': out, 'default': CONFIG['default']}))
         if path == '/healthz':
             workers = {k: {'port': w['port'], 'alive': w['proc'].poll() is None}

@@ -15,6 +15,7 @@ import { BottomMenuExtensionSelection } from './bottom_menu/BottomMenuExtensionS
 import { LoopToggle } from './bottom_menu/LoopToggle';
 import { ImageModelPicker } from './bottom_menu/ImageModelPicker';
 import { WEB } from '../web/webFlags';
+import { WebModelChip } from '../web/WebModelChip';
 import { cn } from '../utils';
 import { useModelAndProvider } from './ModelAndProviderContext';
 import { acpGetProviderDetails } from '../acp/providers';
@@ -1898,22 +1899,27 @@ export default function ChatInput({
           window; the working dir name is shortened instead. */}
       <div ref={bottomBarRef} className="flex flex-col gap-1 px-3 py-2 relative">
         <div className="flex flex-row flex-wrap items-center gap-2">
-          {/* Row 1: model selector (with the thinking picker) */}
-          <Tooltip>
-            <div>
-              <ModelsBottomBar
-                sessionId={sessionId}
-                dropdownRef={dropdownRef}
-                setView={setView}
-                sessionModel={effectiveModel}
-                sessionProvider={effectiveProvider}
-                latestInference={latestInference}
-                onModelChanged={setModelOverride}
-                sessionLoaded={sessionLoaded}
-                disabled={isSubmissionBusy || queueProcessingBlocked}
-              />
-            </div>
-          </Tooltip>
+          {/* Row 1: model selector (with the thinking picker) - on the web build our profiles replace
+              Desktop's provider catalogue (WebModelChip), styled with the same dropdown primitives. */}
+          {WEB.hideModelMenu ? (
+            <WebModelChip disabled={isSubmissionBusy || queueProcessingBlocked} />
+          ) : (
+            <Tooltip>
+              <div>
+                <ModelsBottomBar
+                  sessionId={sessionId}
+                  dropdownRef={dropdownRef}
+                  setView={setView}
+                  sessionModel={effectiveModel}
+                  sessionProvider={effectiveProvider}
+                  latestInference={latestInference}
+                  onModelChanged={setModelOverride}
+                  sessionLoaded={sessionLoaded}
+                  disabled={isSubmissionBusy || queueProcessingBlocked}
+                />
+              </div>
+            </Tooltip>
+          )}
 
           {/* Row 1: image model (the local image server's, switched through StrataTray) */}
           <ImageModelPicker isLoading={isLoading} />
