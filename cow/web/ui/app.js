@@ -57,9 +57,72 @@
       li.setAttribute('aria-current', String(s.id === state.session));
       li.title = `${s.profile} - ${new Date(s.updated * 1000).toLocaleString()}`;
       li.onclick = () => { state.session = s.id; $('send').disabled = false; loadSessions();
-                           $('log').innerHTML = ''; fail(''); };
+                           $('log').innerHTML = ''; state.agentNode = null; fail('');
+                           loadMessages(s.id); reattach(s.id); };
       ul.appendChild(li);
     }
+  }
+
+  // History comes from goose (session/load), not from a table of ours - so an F5 or a phone locking
+  // restores the transcript, and the backend stays the only place that knows ACP.
+  async function loadMessages(sid) {
+    try {
+      const d = await api(`/api/sessions/${sid}/messages`);
+      for (const u of d.updates || []) {
+        if (u.sessionUpdate === 'user_message_chunk') {
+          state.agentNode = null;
+          $('log').appendChild(el('div', 'msg user', ((u.content || {}).text) || ''));
+        } else {
+          renderUpdate(u);
+        }
+      }
+    } catch (e) { fail(`could not load this chat: ${e.message || e}`); }
+  }
+
+  // Re-attach to work already in flight (a reload must not orphan a running generation).
+  async function reattach(sid) {
+    try {
+      const d = await api(`/api/sessions/${sid}/jobs`);
+      for (const j of d.jobs || []) attach(j.job_id);
+    } catch (e) { /* no jobs is the normal case */ }
+  }
+
+  // Minimal markdown for streamed answers: escape first, then fenced code, bold, inline code. It is
+  // re-rendered from the accumulated raw text on every chunk, so a half-fenced block cannot leave the
+  // page with a broken <pre>. Copy buttons are added after each render.
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function mdToHtml(raw) {
+    const parts = String(raw).split('```');
+    let html = '';
+    for (let i = 0; i < parts.length; i++) {
+      if (i % 2 === 1) {                                   // code fence
+        const nl = parts[i].indexOf('\n');
+        const lang = nl > -1 ? parts[i].slice(0, nl).trim() : '';
+        const code = nl > -1 ? parts[i].slice(nl + 1) : parts[i];
+        html += `<pre class="code" data-lang="${esc(lang)}"><code>${esc(code)}</code>`
+              + `<button class="copy" type="button">copy</button></pre>`;
+      } else {
+        html += esc(parts[i])
+          .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+          .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+          .replace(/\n/g, '<br>');
+      }
+    }
+    return html;
+  }
+  function wireCopy(node) {
+    node.querySelectorAll('pre.code .copy').forEach(b => {
+      if (b.dataset.wired) return;
+      b.dataset.wired = '1';
+      b.onclick = () => {
+        const text = b.parentElement.querySelector('code').innerText;
+        navigator.clipboard.writeText(text).then(() => { b.textContent = 'copied';
+          setTimeout(() => { b.textContent = 'copy'; }, 1200); },
+          () => { b.textContent = 'ctrl+c'; });
+      };
+    });
   }
 
   function ensureAgentNode() {
@@ -75,10 +138,12 @@
     const kind = u.sessionUpdate;
     if (kind === 'agent_message_chunk') {
       const node = ensureAgentNode();
-      let pre = node.querySelector('pre.content');
-      if (!pre) { pre = el('pre', 'content'); node.appendChild(pre); }
+      let div = node.querySelector('div.content');
+      if (!div) { div = el('div', 'content'); node.appendChild(div); }
       // A thinking model can return content: null while it spends everything on reasoning. Tolerate it.
-      pre.textContent += ((u.content || {}).text) || '';
+      div.dataset.raw = (div.dataset.raw || '') + (((u.content || {}).text) || '');
+      div.innerHTML = mdToHtml(div.dataset.raw);
+      wireCopy(div);
     } else if (kind === 'agent_thought_chunk' || kind === 'agent_reasoning_chunk') {
       const node = ensureAgentNode();
       let d = node.querySelector('details.reasoning');
@@ -161,7 +226,10 @@
     try {
       const d = await api('/api/sessions', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ profile: $('profile').value }) });
+        body: JSON.stringify({ profile: $('profile').value,
+                               // The brief: no auto-approve by default. goose starts in `auto`, so we
+                               // only ask for `approve` when the user opted in on this toggle.
+                               mode: $('askmode').checked ? 'approve' : undefined }) });
       state.session = d.session_id;
       state.agentNode = null;
       $('log').innerHTML = '';
@@ -197,4 +265,8 @@
   api('/whoami').then(d => { $('who').textContent = d.user ? `signed in: ${d.user}` : 'not signed in'; })
                  .catch(() => { $('who').textContent = 'not signed in'; });
   loadProfiles().catch(e => fail(String(e.message || e)));
+  // Load the sidebar on a FRESH page too. The first version only refreshed it after New chat or a
+  // finished turn, so a reload showed an empty list and staff would think their chats were gone - the
+  // exact failure the reload arm above exists to catch.
+  loadSessions().catch(e => fail(String(e.message || e)));
 })();

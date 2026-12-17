@@ -121,7 +121,8 @@ and the browser proof, `python cow/web/prove_browser.py --mode ui` (real headles
 `VERDICT BROWSER CHAT WORKS` - page boots, `Fast - default - big context, agents` preselected, nothing to
 configure, session created, **the reply renders in the agent's own node**, 0 console errors. Screenshot has
 the user bubble on the right and the streamed agent answer on the left, with two auto-titled sessions in
-the sidebar.
+the sidebar. A later arm reloads the page and re-opens the chat: **content survives a page reload**, and
+the transcript comes from goose via `session/load`, not from a table of ours.
 
 ### Transport facts, measured against our own goose (these shaped backend.py)
 
@@ -152,17 +153,14 @@ the sidebar.
 
 ## Not done yet (do not quote as done)
 
-- **Permission and tool cards with a real model.** The stub never calls a tool, so
-  `session/request_permission` and `tool_call` rendering are wired but unproven end to end; that needs the
-  vLLM box (or a stub that emits a tool call).
+- **Permission and tool cards with a real model.** The stub never calls a tool, so the tool card and
+  `session/request_permission` renderers are wired (and "Ask before tools" now really sends
+  `session/set_mode: approve`), but no model has exercised them end to end yet.
 - **Real provider.** Everything above ran against the stub so the proof does not depend on a GPU. The first
   thing on the GUI box is `preflight.sh` (the three `/v1/models` checks prove routing), then point
   `profiles.yaml` at the real hosts.
 - **OIDC.** Only `--dev-user` and the nginx `X-Auth-Request-User` path have been exercised; the
   `auth.sg.gs` discovery + group-claim leg is wired but untested until the realm and client exist.
-- **Markdown/code blocks + copy buttons** (the brief asks for them; the page currently renders text only).
-- **Replay after a real page reload** (the control proves re-attach at the API level; the page's own
-  re-subscribe after F5 deserves its own arm).
 - `dist/` is gitignored; `build_ui.sh` (clone `formulahendry/acp-ui` @ cd9c3cb464a4, apply
   `patches/acp-ui-goose-token.patch`, `npm run build:web`) is still to be written. ACP UI is now only the
   dev harness - the product is `ui/`.

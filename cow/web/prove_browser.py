@@ -152,7 +152,7 @@ MODES = {
         'send': "document.querySelector('button#send')?.click()",
         # Scope the assertion to the AGENT's own node. Checking body.innerText passed while the only
         # text on screen was our own user bubble (which contains the marker) - an arm that cannot fail.
-        'check': "Array.from(document.querySelectorAll('#log .agent pre.content'))"
+        'check': "Array.from(document.querySelectorAll('#log .agent .content'))"
                  ".map(n => n.innerText).join('\\n')",
     },
 }
@@ -217,6 +217,19 @@ async def run(url, user, cwd, expect, shot, mode='acpui',
                             f"&& ({M['check']}).includes('MANGO-42')",
                             'the reply to render', reply_timeout)
         checks.append(('the reply renders in the DOM', ok))
+
+        if mode == 'ui':
+            # An F5 must not lose the conversation. Reload, open the chat from the sidebar, and the
+            # answer has to be there again - which also proves session/load (history comes from goose,
+            # not from a table of ours).
+            await cdp.call('Page.navigate', {'url': url})
+            ok2 = await wait_for(cdp, "!!document.querySelector('#sessions li')",
+                                 'the session list after a reload', nav_timeout)
+            if ok2:
+                await js(cdp, "document.querySelector('#sessions li')?.click()")
+                ok2 = await wait_for(cdp, f"({M['check']}).includes('MANGO-42')",
+                                     'the answer restored after reload', 90)
+            checks.append(('content survives a page reload', bool(ok2)))
 
         shot_png = await cdp.call('Page.captureScreenshot', {'format': 'png'})
         png = base64.b64decode(shot_png['data'])

@@ -107,6 +107,7 @@ class Acp:
         self.on_update = on_update or (lambda sid, upd: None)
         self.on_permission = on_permission or (lambda sid, rid, params: None)
         self.replies = {}                 # rpc id -> queue.Queue
+        self.history = None               # when set, session/update is also collected here (session/load)
         self._seq = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -173,7 +174,10 @@ class Acp:
             return
         if o.get('method') == 'session/update':
             p = o.get('params') or {}
-            self.on_update(p.get('sessionId'), p.get('update') or {})
+            upd = p.get('update') or {}
+            if self.history is not None:
+                self.history.append(upd)
+            self.on_update(p.get('sessionId'), upd)
 
     def set_session(self, sid):
         """Re-open the stream for this session.
@@ -259,7 +263,7 @@ def worker_key(user, profile):
     return f'{user}+{profile}'
 
 
-def ensure_session(user, profile_name, cwd=None):
+def ensure_session(user, profile_name, cwd=None, mode=None):
     p = profile_by_name(profile_name) or profile_by_name(CONFIG['default'])
     if not p:
         raise RuntimeError('no such profile')
@@ -304,6 +308,13 @@ def ensure_session(user, profile_name, cwd=None):
         raise RuntimeError(f'session/new failed: {r["error"]}')
     sid = r['result']['sessionId']
     acp.set_session(sid)                  # re-open the stream so this session's traffic routes to us
+    if mode and mode != 'auto':
+        # The brief: "No auto-approve by default." goose's default mode is auto, so asking for approve is
+        # what makes session/request_permission actually reach the UI instead of tools just running.
+        try:
+            acp.request('session/set_mode', {'sessionId': sid, 'modeId': mode}, timeout=30)
+        except Exception as e:
+            log(f'session/set_mode {mode} failed for {sid}: {e!r} (staying in the default mode)')
     SESSIONS_DB[sid] = {'user': user, 'profile': p['name'], 'title': None,
                         'acp': acp, 'cwd': cwd or root, 'jobs': [], 'updated': time.time()}
     log(f'session {sid} user={user} profile={p["name"]} worker={w["port"]}')
@@ -391,6 +402,26 @@ def start_prompt(user, sid, text):
                 JOBS[job_id]['state'] = 'done'
     threading.Thread(target=run, daemon=True).start()
     return job_id, state
+
+
+def load_history(user, sid):
+    """Replay a session's stored turns by asking goose (ACP session/load) - no DB of our own.
+
+    This is why sessions can outlive the tab: the transcript is goose's, in that user's home, and we
+    re-render it from the updates the agent sends back.
+    """
+    s = SESSIONS_DB.get(sid)
+    if not s:
+        raise KeyError('no such session')
+    if s['user'] != user:
+        raise PermissionError('not your session')
+    acp = s['acp']
+    acp.history = []
+    try:
+        acp.request('session/load', {'sessionId': sid, 'cwd': s['cwd'], 'mcpServers': []}, timeout=90)
+        return list(acp.history)
+    finally:
+        acp.history = None
 
 
 def stop_job(user, job_id):
@@ -516,6 +547,35 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/whoami':
             user = current_user(self)
             return self._send(200 if user else 401, json.dumps({'user': user}))
+        m = re.fullmatch(r'/api/sessions/([A-Za-z0-9_:-]+)/messages', path)
+        if m:
+            user = current_user(self)
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            try:
+                updates = load_history(user, m.group(1))
+            except PermissionError:
+                return self._send(403, '{"error":"not your session"}')
+            except Exception as e:
+                return self._send(502, json.dumps({'error': str(e)[:200]}))
+            return self._send(200, json.dumps({'updates': updates}))
+        m = re.fullmatch(r'/api/sessions/([A-Za-z0-9_:-]+)/jobs', path)
+        if m:
+            # Lets the page re-attach after its OWN reload: the jobs of this session that are still
+            # running or queued, with each job's event count so the client can ask for ?from=0.
+            user = current_user(self)
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            s = SESSIONS_DB.get(m.group(1))
+            if not s or s['user'] != user:
+                return self._send(403, '{"error":"not your session"}')
+            out = []
+            with LOCK:
+                for jid in s['jobs']:
+                    j = JOBS.get(jid)
+                    if j and not j['done']:
+                        out.append({'job_id': jid, 'state': j['state'], 'events': len(j['events'])})
+            return self._send(200, json.dumps({'jobs': out}))
         m = re.fullmatch(r'/api/jobs/([A-Za-z0-9]+)/stream', path)
         if m:
             return self.stream_job(m.group(1), q)
@@ -539,7 +599,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, '{"error":"sign in"}')
             b = self._json_body()
             try:
-                sid = ensure_session(user, b.get('profile'), b.get('cwd'))
+                sid = ensure_session(user, b.get('profile'), b.get('cwd'), b.get('mode'))
             except Exception as e:
                 return self._send(503, json.dumps({'error': str(e)[:300]}))
             return self._send(200, json.dumps({'session_id': sid}))
@@ -645,7 +705,10 @@ class Handler(BaseHTTPRequestHandler):
         ctype = ('text/html' if full.endswith('.html') else
                  'text/javascript' if full.endswith('.js') else
                  'text/css' if full.endswith('.css') else 'application/octet-stream')
-        return self._send(200, open(full, 'rb').read(), ctype)
+        # A stale app.js after a deploy is a support ticket: the page looks old only for some people.
+        # no-cache (not no-store) still allows a 304 when we add ETags later.
+        return self._send(200, open(full, 'rb').read(), ctype,
+                          extra={'Cache-Control': 'no-cache'})
 
 
 def main():
