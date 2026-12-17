@@ -12,6 +12,7 @@ Serves exactly what goose's openai provider uses:
 Everything else 404s loudly rather than returning HTML that would confuse the provider.
 """
 import json
+import os
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -68,6 +69,10 @@ class Handler(BaseHTTPRequestHandler):
         CALLS.append({'t': time.time(), 'model': req.get('model'),
                       'stream': bool(req.get('stream')), 'messages': len(msgs)})
         text = reply_text(msgs)
+        # A knob so a control can test the concurrency cap: a fast stub finishes before the third
+        # request even lands, and the arm then reports 'nothing queued' without ever being able to fail.
+        if 'SLOW-9' in json.dumps(msgs):
+            time.sleep(float(os.environ.get('STUB_SLOW_SECS', '6')))
         cid = f'chatcmpl-stub-{len(CALLS)}'
 
         if not req.get('stream'):

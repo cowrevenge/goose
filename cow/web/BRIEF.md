@@ -67,3 +67,18 @@ profiles and say so.
 Nothing has talked to `10.58.1.1 / 10.58.1.2 / 10.24.1.1` from this box yet — every proof so far ran
 our own goose against a stub model. The first thing done on the GUI box is the three `curl /v1/models`
 checks, then `goose --version` / `goose --help` there to confirm `serve` and its flags on that build.
+## Status after `backend.py` landed (17 Dec evening)
+
+Built and proven against our own goose 1.63.0 + a stub model (`web_up.sh backend` -> `VERDICT BACKEND OK`,
+10 arms; `prove_browser.py --mode ui` -> `VERDICT BROWSER CHAT WORKS` in headless Chrome): server-side ACP
+with a replayable job buffer (re-attach `?from=0` reproduces the events and still reaches `done`), `/acp`
+404 on the backend so the browser cannot speak ACP, `/api/profiles` leaking no host and no model id,
+cross-user 403, and a real per-user concurrency queue (`['running','running','queued']`).
+
+Two facts the brief got right that shaped the code: ACP answers most requests as **202 with the reply on
+the SSE stream** (so the backend must own that stream, exactly as it says), and the model endpoints carry
+**no API key**, which is why keeping their URLs server-side is a real control rather than decoration.
+
+Still open from the tables above: permission/tool cards against a model that actually calls a tool,
+markdown + copy buttons, the OIDC leg (dev mode exercised only), and the page re-subscribing after its own
+reload.

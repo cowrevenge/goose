@@ -101,26 +101,80 @@ python3 cow/web/tools/ipaudit.py /var/log/mail.log --geo file --db ~/geo/geo.csv
 - Shipped to the agent as a skill: `cow/linux/assets/skills/ip-audit/SKILL.md` (installed by
   `cow/linux/bootstrap.sh`), whose whole point is "do not hand-roll regexes over a log".
 
+## Proven, second pass: `backend.py` + our own page (17 Dec evening)
+
+`bash cow/web/web_up.sh backend` (our linux goose, stub model, no GPU) -> `VERDICT BACKEND OK`, 10 arms in
+`prove_backend.py`:
+
+```
+[PASS] profiles-hide-endpoints        names ['Fast','Deep','Flash']; leaked [] (no host, no model, no :8000)
+[PASS] acp-not-reachable-from-browser GET /acp 404, POST /acp 404   <- the brief's rule, enforced by code
+[PASS] no-identity-401                (run WITHOUT --dev-user: dev mode authenticates everyone, by design)
+[PASS] session-created / prompt-accepted / stream-to-done   14 events, text carries COW-WEBAPP-OK + echo
+[PASS] replay-after-drop + replay-reattaches-from-zero      drop the tab mid-stream, re-attach ?from=0,
+                                                            same events, still reaches done
+[PASS] other-user-cannot-read         bob streaming alice's job -> 403
+[PASS] concurrency-queues             states ['running','running','queued'] at per_user_concurrency=2
+```
+
+and the browser proof, `python cow/web/prove_browser.py --mode ui` (real headless Chrome):
+`VERDICT BROWSER CHAT WORKS` - page boots, `Fast - default - big context, agents` preselected, nothing to
+configure, session created, **the reply renders in the agent's own node**, 0 console errors. Screenshot has
+the user bubble on the right and the streamed agent answer on the left, with two auto-titled sessions in
+the sidebar.
+
+### Transport facts, measured against our own goose (these shaped backend.py)
+
+* `POST /acp initialize` -> **200 with the answer in the body**, and the server returns
+  `acp-connection-id`.
+* Every later request -> **202 Accepted with an empty body**; the JSON-RPC reply arrives on the
+  `GET /acp` **SSE** stream. A client that waits on the POST response hangs - which is how the first
+  version of my ACP client timed out.
+* The stream must be (re-)opened **carrying `Acp-Session-Id`**: opened before a session existed, it never
+  received the turn even though the model had answered. `Acp.set_session()` restarts it.
+* First `session/new` on a fresh `GOOSE_PATH_ROOT` is slow (goose fetches its model catalog) - hence
+  240 s timeouts and a visible queued/waiting state rather than a frozen spinner.
+* No WebSocket client is needed server-side, so the whole backend stays stdlib + PyYAML.
+
+### Arms that lied, and how they were caught
+
+* The browser check asserted `body.innerText` contains the marker - it passed while the only text on
+  screen was our **own user bubble** (which contains the marker). Scoping it to
+  `#log .agent pre.content` is what made it mean something; the tell was the session title still reading
+  "Untitled".
+* The concurrency arm reported "nothing queued" because the stub answers in 0.7 ms - it could never
+  fail. It now asks the stub to be slow (`SLOW-9`, 6 s) and shows `['running','running','queued']`.
+* The first queued implementation returned `state` after the worker thread had already overwritten it to
+  `running`; the state is now decided at accept time and returned from there.
+* `stop_mine` did not match `backend.py`, and the "backend up" check was answered by a **stale server on
+  the same port** while the new one died on `Address already in use` - it now kills by path across all
+  three tools, refuses to start behind a stranger, and verifies its own pid is alive.
+
 ## Not done yet (do not quote as done)
 
-- **Click-through chat in the browser.** The transport is proven from a browser-shaped client and the UI
-  boots preconfigured; the last mile - script `New Session`, type, see the reply render - is next.
-- **Real provider.** The proof used the stub so it does not depend on a GPU. Point it at the sg.gs vLLM
-  (`--env OPENAI_BASE_URL=... GOOSE_MODEL=...`) once flare's boxes are reachable.
-- **SSO wiring.** `deploy/nginx-goose-web.conf` needs their verifier endpoint. Needs to know: which IdP
-  (Authelia/Authentik/Keycloak/Cloudflare Access/LDAP?) and which host this lands on.
-- **The job itself:** the dovecot/exim -> unique IPs -> GeoIP -> "is it SG?" capability, and splitting
-  big files under the model context caps flare named (262k on the 3.8s, 1m on 4).
-- `dist/` is gitignored; `build_ui.sh` (clone `formulahendry/acp-ui` @ cd9c3cb464a4, apply the patch,
-  `npm run build:web`) is still to be written before this is reproducible on a fresh box.
+- **Permission and tool cards with a real model.** The stub never calls a tool, so
+  `session/request_permission` and `tool_call` rendering are wired but unproven end to end; that needs the
+  vLLM box (or a stub that emits a tool call).
+- **Real provider.** Everything above ran against the stub so the proof does not depend on a GPU. The first
+  thing on the GUI box is `preflight.sh` (the three `/v1/models` checks prove routing), then point
+  `profiles.yaml` at the real hosts.
+- **OIDC.** Only `--dev-user` and the nginx `X-Auth-Request-User` path have been exercised; the
+  `auth.sg.gs` discovery + group-claim leg is wired but untested until the realm and client exist.
+- **Markdown/code blocks + copy buttons** (the brief asks for them; the page currently renders text only).
+- **Replay after a real page reload** (the control proves re-attach at the API level; the page's own
+  re-subscribe after F5 deserves its own arm).
+- `dist/` is gitignored; `build_ui.sh` (clone `formulahendry/acp-ui` @ cd9c3cb464a4, apply
+  `patches/acp-ui-goose-token.patch`, `npm run build:web`) is still to be written. ACP UI is now only the
+  dev harness - the product is `ui/`.
 
-## Needs from Shane (blocking, one line each)
+## Needs from Shane (one line each)
 
-- **Which SSO** sits at sg.gs (Authelia / Authentik / Keycloak / Cloudflare Access / LDAP)? nginx needs a
-  verify endpoint that returns `X-Auth-Request-User`.
-- **Which box** runs this (there is proxmox at sg1/sg2 and `gitlab.sg.gs`; flare is adding SSH keys to the
-  vllm boxes gpu001-003.kenshin.sg).
-- **The sample log** he pasted in Discord ("that text file just can't be used on a public AI") - the
-  parser set is proven against synthetic lines with pinned answers; the real formats are the next test.
-- **A MaxMind license key** (free) if we want offline GeoLite2 on the server; otherwise `--geo api` runs
-  on ip-api.com with a cache.
+- **The GUI box**: IP/hostname + my key authorised. `preflight.sh` then answers "can this box host it"
+  before anything is installed.
+- **Keycloak realm + client** for `goose-web` with a `llm-users` group claim - or a realm-management token
+  so I create it and show you what I did. (Decision taken: stay on Keycloak, so devops-01/02/03 stay.)
+- **The sample log** he pasted in Discord ("that text file just can't be used on a public AI") -
+  `tools/ipaudit.py` is proven against synthetic lines with pinned answers (11/11 on Windows and Linux);
+  the real formats are the next test.
+- **A MaxMind license key** (free) if we want offline GeoLite2 on the server; otherwise `--geo api` runs on
+  ip-api.com with a cache.

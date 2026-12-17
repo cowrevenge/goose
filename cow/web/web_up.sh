@@ -43,8 +43,11 @@ need_goose() {
 }
 
 need_venv() {
-  if [ -x "$VENV/bin/python" ] && "$VENV/bin/python" -c 'import websockets' 2>/dev/null; then
+  # Check EVERY module the tools import. An early return that tests only one of them silently skips
+  # the install of the rest (that is how 'venv ok' shipped a backend that died on import yaml).
+  if [ -x "$VENV/bin/python" ] && "$VENV/bin/python" -c 'import websockets, yaml' 2>/dev/null; then
     echo "venv ok ($("$VENV/bin/python" -V 2>&1))"
+    echo "$VENV/bin/python" > "$RUN/py.path"
     return 0
   fi
   say 'making a venv for the control (websockets only)'
@@ -56,8 +59,8 @@ need_venv() {
     [ -x "$UV" ] || UV=uv
     "$UV" venv "$VENV" >>"$LOGS/venv.log" 2>&1 \
       || { echo 'FATAL: uv venv failed'; tail -20 "$LOGS/venv.log"; return 1; }
-    "$UV" pip install --python "$VENV/bin/python" --quiet websockets >>"$LOGS/venv.log" 2>&1 \
-      || { echo 'FATAL: uv pip install websockets failed'; tail -20 "$LOGS/venv.log"; return 1; }
+    "$UV" pip install --python "$VENV/bin/python" --quiet websockets pyyaml >>"$LOGS/venv.log" 2>&1 \
+      || { echo 'FATAL: uv pip install websockets/pyyaml failed'; tail -20 "$LOGS/venv.log"; return 1; }
   else
     # Fallback: the only other sudo-free route on a PEP 668 image.
     python3 -m pip install --user --break-system-packages --quiet websockets >>"$LOGS/venv.log" 2>&1 \
@@ -71,13 +74,13 @@ need_venv() {
 }
 
 stop_mine() {
-  for f in "$RUN"/gateway.pid "$RUN"/fake_llm.pid; do
+  for f in "$RUN"/gateway.pid "$RUN"/fake_llm.pid "$RUN"/backend.pid; do
     [ -f "$f" ] || continue
     pid=$(cat "$f")
     if kill -0 "$pid" 2>/dev/null; then
       # Only kill something whose command line is still ours - a recycled pid must not cost someone
       # their process.
-      if tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null | grep -qE 'gateway\.py|fake_llm\.py'; then
+      if tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null | grep -qE 'gateway\.py|fake_llm\.py|backend\.py'; then
         kill "$pid" 2>/dev/null; echo "stopped $(basename "$f" .pid) pid=$pid"
       fi
     fi
@@ -124,9 +127,75 @@ prove() {
   return $rc
 }
 
+start_backend() {
+  stop_mine
+  need_goose || return 1
+  need_venv || return 1
+  PY=$(cat "$RUN/py.path" 2>/dev/null || echo "$VENV/bin/python")
+  for f in backend.py profiles.yaml ui/index.html ui/app.js prove_backend.py; do
+    [ -f "$SRC/$f" ] || { echo "FATAL: $SRC/$f missing (ship it)"; return 1; }
+  done
+
+  say 'starting the stub model'
+  nohup python3 "$SRC/fake_llm.py" "$LLM_PORT" >"$LOGS/fake_llm.log" 2>&1 &
+  echo $! > "$RUN/fake_llm.pid"
+  for _ in $(seq 40); do
+    curl -sf "http://127.0.0.1:$LLM_PORT/v1/models" >/dev/null && break; sleep 0.25
+  done
+
+  say 'starting the BACKEND (browser talks only to /api/*; it owns the ACP socket)'
+  # Never start a server behind a stranger: an old instance on the same port would answer the control.
+  if ss -ltn 2>/dev/null | grep -q ":$GW_PORT "; then
+    echo "  port $GW_PORT busy; stopping our own tools by path"
+    pkill -f "$SRC/backend.py" 2>/dev/null
+    pkill -f "$SRC/gateway.py" 2>/dev/null
+    sleep 1
+  fi
+  if ss -ltn 2>/dev/null | grep -q ":$GW_PORT "; then
+    echo "FATAL: something we do not own is listening on $GW_PORT"; ss -ltnp 2>/dev/null | grep ":$GW_PORT "
+    return 1
+  fi
+  # profiles.yaml points at the stub for this proof run: copy it and rewrite the three hosts, so the
+  # arms below test the real code path (health probe, grey-out, OPENAI_HOST) without the fleet.
+  mkdir -p "$BASE/conf"
+  sed -e "s#http://10.58.1.2:8000#http://127.0.0.1:$LLM_PORT#" \
+      -e "s#http://10.58.1.1:8000#http://127.0.0.1:$LLM_PORT#" \
+      -e "s#http://10.24.1.1:8000#http://127.0.0.1:$LLM_PORT#" \
+      "$SRC/profiles.yaml" > "$BASE/conf/profiles.yaml"
+  nohup "$PY" "$SRC/backend.py" --port "$GW_PORT" --goose "$GOOSE_BIN" \
+      --homes "$BASE/homes" --profiles "$BASE/conf/profiles.yaml" --ui "$SRC/ui" \
+      --bind 10.0.0.0/24 ${DEV_USER:+--dev-user "$DEV_USER"} \
+      >"$LOGS/backend.log" 2>&1 &
+  BPID=$!
+  echo $BPID > "$RUN/backend.pid"
+  # Verify OUR process is the one answering. A stale server on the same port answers /healthz happily,
+  # and then 'backend up' means nothing (it did exactly that, while a dead-but-not-really-old instance
+  # served the previous build's error text).
+  for _ in $(seq 60); do
+    if ! kill -0 $BPID 2>/dev/null; then
+      echo 'FATAL: backend exited immediately'; tail -30 "$LOGS/backend.log"; return 1
+    fi
+    curl -sf "http://127.0.0.1:$GW_PORT/healthz" >/dev/null && { echo "backend up on $GW_PORT (pid $BPID)"; return 0; }
+    sleep 0.5
+  done
+  echo 'FATAL: backend never became healthy'; tail -30 "$LOGS/backend.log"; return 1
+}
+
+prove_backend() {
+  say 'running the BACKEND control'
+  PY=$(cat "$RUN/py.path" 2>/dev/null || echo "$VENV/bin/python")
+  GW_PORT="$GW_PORT" "$PY" "$SRC/prove_backend.py"
+  rc=$?
+  say 'backend log (last 25)'
+  tail -25 "$LOGS/backend.log"
+  return $rc
+}
+
 case "${1:-up}" in
-  up)    start_stack && prove ;;
-  prove) prove ;;
-  down)  stop_mine ;;
-  *)     echo 'usage: web_up.sh [up|prove|down]'; exit 2 ;;
+  up)        start_stack && prove ;;
+  backend)   start_backend && prove_backend ;;
+  prove)     prove ;;
+  prove-backend) prove_backend ;;
+  down)      stop_mine; [ -f "$RUN/backend.pid" ] && { kill "$(cat "$RUN/backend.pid")" 2>/dev/null; rm -f "$RUN/backend.pid"; } ;;
+  *)         echo 'usage: web_up.sh [up|backend|prove|prove-backend|down]'; exit 2 ;;
 esac

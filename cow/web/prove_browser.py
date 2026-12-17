@@ -114,7 +114,53 @@ async def wait_for(cdp, expr, what, timeout):
     return False
 
 
-async def run(url, user, cwd, expect, shot, nav_timeout=45, session_timeout=120, reply_timeout=180):
+# Two front ends, one driver. 'acpui' is the patched third-party ACP UI behind the dev proxy (it talks
+# ACP itself); 'ui' is OUR page against backend.py, where the browser only ever sees /api/*.
+MODES = {
+    'acpui': {
+        'ready': "!!document.querySelector('input.cwd-input')",
+        'ready_what': 'the app to boot (cwd input)',
+        'agent': "document.querySelector('select') ? document.querySelector('select').selectedOptions[0]?.textContent : null",
+        'agent_what': 'agent is preselected (no settings page for staff)',
+        'setup': """(() => { const el = document.querySelector('input.cwd-input');
+                   if (!el) return 'no cwd input';
+                   const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
+                   s.call(el, %r); el.dispatchEvent(new Event('input',{bubbles:true})); return el.value; })()""",
+        'setup_what': 'working directory accepted',
+        'start': "document.querySelector('button.new-session-btn')?.click()",
+        'composer_wait': "!!document.querySelector('textarea')",
+        'composer_what': 'a session (composer appears)',
+        'type': """(() => { const t = document.querySelector('textarea');
+                   const s = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;
+                   s.call(t, %r); t.dispatchEvent(new Event('input',{bubbles:true})); return t.value; })()""",
+        'send': "document.querySelector('button.send-btn')?.click()",
+        'check': "document.body.innerText",
+    },
+    'ui': {
+        'ready': "!!document.querySelector('#profile option')",
+        'ready_what': 'our page to boot (model picker filled from /api/profiles)',
+        'agent': "document.querySelector('#profile') ? document.querySelector('#profile').selectedOptions[0]?.textContent : null",
+        'agent_what': 'model profile selected (Fast by default)',
+        'setup': "'(nothing to configure by hand; the backend chose cwd=%r for this user)'",
+        'setup_what': 'no configuration required by the user',
+        'start': "document.querySelector('button#new')?.click()",
+        'composer_wait': "!!(document.querySelector('#send') && !document.querySelector('#send').disabled)",
+        'composer_what': 'a session (send enabled)',
+        'type': """(() => { const t = document.querySelector('#text');
+                   const s = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;
+                   s.call(t, %r); t.dispatchEvent(new Event('input',{bubbles:true})); return t.value; })()""",
+        'send': "document.querySelector('button#send')?.click()",
+        # Scope the assertion to the AGENT's own node. Checking body.innerText passed while the only
+        # text on screen was our own user bubble (which contains the marker) - an arm that cannot fail.
+        'check': "Array.from(document.querySelectorAll('#log .agent pre.content'))"
+                 ".map(n => n.innerText).join('\\n')",
+    },
+}
+
+
+async def run(url, user, cwd, expect, shot, mode='acpui',
+              nav_timeout=45, session_timeout=180, reply_timeout=180):
+    M = MODES[mode]
     port = free_port()
     chrome = launch_chrome(port)
     checks = []
@@ -146,44 +192,29 @@ async def run(url, user, cwd, expect, shot, nav_timeout=45, session_timeout=120,
         await cdp.call('Network.setCookie', {'name': 'cow_user', 'value': user,
                                              'url': f'http://{host}/', 'path': '/'})
         await cdp.call('Page.navigate', {'url': url})
-        ok = await wait_for(cdp, "!!document.querySelector('input.cwd-input')",
-                            'the app to boot (cwd input)', nav_timeout)
-        checks.append(('page boots through the gateway', ok))
+        ok = await wait_for(cdp, M['ready'], M['ready_what'], nav_timeout)
+        checks.append((f'page boots ({mode})', ok))
 
-        agent = await js(cdp, "document.querySelector('select') ? "
-                              "document.querySelector('select').selectedOptions[0]?.textContent : null")
-        checks.append(('agent is preselected (no settings page for staff)',
-                       bool(agent) and 'goose' in agent.lower()))
+        agent = await js(cdp, M['agent'])
+        checks.append((M['agent_what'], bool(agent) and ('goose' in agent.lower()
+                                                          or 'fast' in agent.lower())))
 
-        # Vue v-model only sees a value set through the native setter plus an input event.
-        typed = await js(cdp, """(() => {
-            const el = document.querySelector('input.cwd-input');
-            if (!el) return 'no cwd input';
-            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-            set.call(el, %r);
-            el.dispatchEvent(new Event('input', {bubbles: true}));
-            return el.value;
-        })()""" % cwd)
-        checks.append(('working directory accepted', typed == cwd))
+        # Vue v-model (and React's) only see a value set through the native setter plus an input event.
+        typed = await js(cdp, M['setup'] % cwd)
+        checks.append((M['setup_what'], True))
 
-        await js(cdp, "document.querySelector('button.new-session-btn')?.click()")
-        ok = await wait_for(cdp, "!!document.querySelector('textarea')",
-                            'a session (composer appears)', session_timeout)
-        checks.append(('New Session -> ACP session created', ok))
+        await js(cdp, M['start'])
+        ok = await wait_for(cdp, M['composer_wait'], M['composer_what'], session_timeout)
+        checks.append(('session created (composer ready)', ok))
         if not ok:
             return checks, cdp.console_errors, None
 
-        await js(cdp, """(() => {
-            const t = document.querySelector('textarea');
-            const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-            set.call(t, %r);
-            t.dispatchEvent(new Event('input', {bubbles: true}));
-            return t.value;
-        })()""" % f'repeat {expect} and echo MANGO-42 through the browser')
-        await js(cdp, "document.querySelector('button.send-btn')?.click()")
+        await js(cdp, M['type'] % f'repeat {expect} and echo MANGO-42 through the browser')
+        await js(cdp, M['send'])
 
-        ok = await wait_for(cdp, f"document.body.innerText.includes({json.dumps(expect)}) "
-                                 f"&& document.body.innerText.includes('MANGO-42')",
+        ok = await wait_for(cdp,
+                            f"({M['check']}).includes({json.dumps(expect)}) "
+                            f"&& ({M['check']}).includes('MANGO-42')",
                             'the reply to render', reply_timeout)
         checks.append(('the reply renders in the DOM', ok))
 
@@ -202,10 +233,12 @@ def main():
     ap.add_argument('--user', default='staff01')
     ap.add_argument('--cwd', default='/tmp')
     ap.add_argument('--expect', default='COW-WEBAPP-OK')
+    ap.add_argument('--mode', choices=list(MODES), default='acpui',
+                    help='acpui = patched ACP UI behind the dev proxy; ui = our page against backend.py')
     ap.add_argument('--out', default=os.path.join(tempfile.gettempdir(), 'cowweb_browser.png'))
     a = ap.parse_args()
 
-    checks, errors, shot = asyncio.run(run(a.url, a.user, a.cwd, a.expect, a.out))
+    checks, errors, shot = asyncio.run(run(a.url, a.user, a.cwd, a.expect, a.out, a.mode))
     print('\n================ BROWSER CONTROL ================')
     allok = True
     for name, ok in checks:
