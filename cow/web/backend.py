@@ -110,8 +110,20 @@ def probe_health(p, timeout=4):
 # instead of a server-wide switch. Until then the whole app is LAN-only and GOOSE_WEB_ADMIN_MODELS=1 is
 # the box default; the POST also requires a signed-in user, so an anonymous browser cannot write it.
 
-PANEL_FIELDS = ('hint', 'host', 'model', 'context', 'thinking', 'max_concurrency')
+PANEL_FIELDS = ('hint', 'host', 'model', 'context', 'thinking', 'effort', 'max_concurrency')
 NAME_RE = re.compile(r'^[A-Za-z0-9_-]{1,32}$')
+EFFORTS = ('off', 'low', 'medium', 'high')
+
+
+def normalised_effort(p):
+    """The level the composer's Thinking chip starts on for this profile. profiles.yaml may say it
+    outright; otherwise it follows the thinking flag, which is the same rule the gateway uses to stamp
+    enable_thinking, so the chip and what the model receives cannot disagree."""
+    e = str(p.get('effort', '') or '').strip().lower()
+    if e in EFFORTS:
+        return e
+    on = str(p.get('thinking', 'on')).lower() not in ('off', 'false', 'no', '0')
+    return 'high' if on else 'off'
 
 
 def validate_profiles(payload, original):
@@ -162,6 +174,12 @@ def validate_profiles(payload, original):
                 row[k] = iv
             elif k == 'thinking':
                 row[k] = 'off' if str(p.get(k, 'on')).lower() in ('off', 'false', 'no', '0') else 'on'
+            elif k == 'effort':
+                e = str(p.get(k, '') or '').strip().lower()
+                if e in EFFORTS:
+                    row[k] = e
+                else:
+                    row.pop(k, None)      # blank or unrecognised: follow the thinking flag instead
             else:
                 row[k] = str(p.get(k) or '')
         if bad:
@@ -790,6 +808,10 @@ class Handler(BaseHTTPRequestHandler):
                             'context': int(p['context']) if p.get('context') else None,
                             'thinking_default': 'off' if str(p.get('thinking', 'on')).lower()
                             in ('off', 'false', 'no', '0') else 'on',
+                            # the level the Thinking chip starts on for THIS profile. Same rule the
+                            # gateway uses to stamp enable_thinking, so the chip cannot show one thing
+                            # and send another (Shane's screenshot: hint said thinking off, chip said High).
+                            'effort': normalised_effort(p),
                             # what the composer chip shows. Server-composed from the model we chose, so
                             # staff see 'sg.gs/qwen4-35b-a3b' and NOT a box or a port; the key is 'label'
                             # on purpose - the leak arm forbids 'host'/'model' reaching the browser.

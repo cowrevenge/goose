@@ -2,20 +2,23 @@
  * The thinking / effort chip for the team web build.
  *
  * Desktop renders this inside ModelsBottomBar (settings/models/bottom_bar/ModelsBottomBar.tsx:410-439),
- * and we replaced that bar with our profiles - which silently took the control away with it. This chip is
- * the same control in the same place with the same three seams Desktop uses:
+ * and the web build replaced that bar with our profiles - which silently took the control away with it.
+ * This is the same control in the same place, using Desktop's own seam
+ * (`acpSetSessionThinkingEffort` → ACP session/set_config_option, configId 'thinking_effort'), so the
+ * level really reaches the worker: the gateway records what it forwarded (/gateway/debug-rpc) and that is
+ * what prove_desktop.py asserts on, not that a menu opened.
  *
- *   acpReadThinkingEffort()            goose preference 'gooseThinkingEffort' (persists per user home)
- *   acpSaveThinkingEffort(level)       same
- *   acpSetSessionThinkingEffort(id, l) ACP session/set_config_option with configId 'thinking_effort'
+ * WHY IT REMEMBERS PER PROFILE AND NOT GLOBALLY
+ * Desktop persists one value (`gooseThinkingEffort` in goose preferences - one per goose home). With three
+ * profiles answering from three different models that is wrong: choosing High on Fast would light up
+ * thinking on Flash, whose entire point is a quick no-reasoning answer. Shane caught exactly this on
+ * screen - the profile said 'thinking off' while the button said High. So the chip keeps
+ * `goose.web.thinking` in localStorage keyed by profile, and its starting value is OUR profile's
+ * `effort:` / `thinking:` from profiles.yaml. The gateway applies the same keying when it stamps
+ * enable_thinking, so what the chip shows and what the model receives are decided by one rule.
  *
- * so the level is not decoration: it goes to the worker over the same ACP connection the chat uses, and
- * the gateway records what it forwarded (/gateway/debug-rpc) which is what prove_desktop.py asserts on.
- *
- * Levels are Off/Low/Medium/High - what our vLLM Qwen servers answer to. Desktop filters the list by
- * asking the provider catalogue (`fetchModelThinking`), which staff do not have, and silently hides the
- * whole chip when the model is reported as non-reasoning; showing it always is the honest choice here
- * because the profiles are ours and they all reason.
+ * A new chat gets the level applied to it (Desktop does this itself for its own model/session config,
+ * ModelsBottomBar.tsx:293-299 - with the bar replaced, we must).
  */
 import { useCallback, useEffect, useState } from 'react';
 import { Brain, Check } from 'lucide-react';
@@ -25,13 +28,11 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../components/ui/dropdown-menu';
-import {
-  acpReadThinkingEffort,
-  acpSaveThinkingEffort,
-  acpSetSessionThinkingEffort,
-} from '../acp/providers';
+import { acpSetSessionThinkingEffort } from '../acp/providers';
+import type { ThinkingEffort } from '../types/providers';
 import { defineMessages, useIntl } from '../i18n';
 import { cn } from '../utils';
+import { webActiveProfile } from './webContextLimit';
 
 const i18n = defineMessages({
   thinking: { id: 'webThinking.thinking', defaultMessage: 'Thinking' },
@@ -49,6 +50,27 @@ const LABELS: Record<Level, keyof typeof i18n> = {
   medium: 'medium',
   high: 'high',
 };
+const STORE_KEY = '***';
+/** sessions we have already pushed a level to, so a re-render does not spam set_config_option */
+const applied = new Set<string>();
+
+function remembered(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function remember(profile: string, level: Level): void {
+  try {
+    const all = remembered();
+    all[profile] = level;
+    localStorage.setItem(STORE_KEY, JSON.stringify(all));
+  } catch {
+    /* no storage: the chip still works for this chat */
+  }
+}
 
 export function WebThinkingChip({
   sessionId,
@@ -59,21 +81,38 @@ export function WebThinkingChip({
 }) {
   const intl = useIntl();
   const [level, setLevel] = useState<Level>('off');
+  const [profile, setProfile] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const saved = await acpReadThinkingEffort();
-      if (saved && (LEVELS as readonly string[]).includes(saved)) setLevel(saved as Level);
-    } catch {
-      // Desktop's own picker falls back to the same default; a preferences read is not load-bearing.
+  const sync = useCallback(async () => {
+    const active = await webActiveProfile();
+    if (!active) return;
+    setProfile(active.name);
+    const stored = remembered()[active.name];
+    const next = ((LEVELS as readonly string[]).includes(String(stored))
+      ? stored
+      : active.effortDefault) as Level;
+    setLevel(next as Level);
+    // A chat opened before the profile was known (or before this component mounted) still needs the
+    // level the human chose; Desktop does the same for a new session it builds.
+    if (sessionId && !applied.has(sessionId)) {
+      applied.add(sessionId);
+      void acpSetSessionThinkingEffort(sessionId, next as ThinkingEffort).catch(() => {
+        applied.delete(sessionId);
+      });
     }
-  }, []);
+  }, [sessionId]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void sync();
+  }, [sync]);
+
+  useEffect(() => {
+    const onProfile = () => void sync();
+    window.addEventListener('cowweb:profile-changed', onProfile);
+    return () => window.removeEventListener('cowweb:profile-changed', onProfile);
+  }, [sync]);
 
   const pick = async (next: Level) => {
     if (busy || next === level) return;
@@ -81,11 +120,12 @@ export function WebThinkingChip({
     setBusy(true);
     setError(null);
     setLevel(next);
+    if (profile) remember(profile, next);
     try {
-      // exactly the order Desktop uses: the live session first, then the preference that a NEW session
-      // should start from (ModelsBottomBar.tsx:184-194).
-      if (sessionId) await acpSetSessionThinkingEffort(sessionId, next);
-      await acpSaveThinkingEffort(next);
+      if (sessionId) {
+        await acpSetSessionThinkingEffort(sessionId, next as ThinkingEffort);
+        applied.add(sessionId);
+      }
     } catch (e) {
       setLevel(previous);                       // never leave the chip lying about what the worker has
       setError(e instanceof Error ? e.message : 'thinking level not applied');
@@ -95,9 +135,10 @@ export function WebThinkingChip({
   };
 
   return (
-    <DropdownMenu onOpenChange={(open) => open && void load()}>
+    <DropdownMenu onOpenChange={(open) => open && void sync()}>
       <DropdownMenuTrigger
         data-testid="thinking-picker"
+        data-profile={profile || undefined}
         disabled={disabled || busy}
         title={error ?? intl.formatMessage(i18n.thinking)}
         className={cn(

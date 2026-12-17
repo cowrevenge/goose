@@ -41,6 +41,7 @@ import json
 import os
 import secrets
 import select
+import shutil
 import socket
 import subprocess
 import sys
@@ -60,6 +61,8 @@ LAST_FORWARD = []              # what we actually sent to a worker - see /gatewa
 THINK_STAMPS = []              # the last enable_thinking decisions - see /gateway/debug-thinking
 RPC_STAMPS = []                # the last ACP methods the browser asked the worker for - /gateway/debug-rpc
 SESSION_EFFORT = {}            # (user, sessionId) -> thinking_effort the human picked by hand
+STATE_EFFORT = {}              # profile -> the level profiles.yaml says to start on (thinking-derived)
+USER_EFFORT = {}               # user -> their last picked level; a NEW chat must keep honouring it
 LOCK = threading.Lock()
 STATE = {'goose': '', 'homes': '', 'public_origin': '', 'static': '', 'extra_env': {},
          'profiles': {}, 'thinking': {}, 'pids': [],
@@ -84,6 +87,7 @@ def load_profiles_into_state(path):
     data = yaml.safe_load(open(path, encoding='utf-8')) or {}
     worker_env = data.get('worker_env') or {}
     profiles, thinking = {}, {}
+    STATE_EFFORT.clear()
     for p in data.get('profiles') or []:
         if not (p.get('name') and p.get('host') and p.get('model')):
             raise ValueError(f'profile missing name/host/model: {p!r}')
@@ -100,6 +104,11 @@ def load_profiles_into_state(path):
         # profiles.yaml spells it 'thinking: on|off'; that string is the source of truth for the
         # per-request enable_thinking stamp.
         thinking[p['name']] = str(p.get('thinking', 'on')).lower() in ('on', 'true', 'yes', '1')
+        # and 'effort: off|low|medium|high' is the level the composer's Thinking chip starts on. Derived
+        # from thinking when not written, so one rule decides both what the chip shows and what we send.
+        eff = str(p.get('effort', '') or '').strip().lower()
+        STATE_EFFORT[p['name']] = eff if eff in ('off', 'low', 'medium', 'high') \
+            else ('high' if thinking[p['name']] else 'off')
     STATE['profiles'] = profiles
     STATE['thinking'] = thinking
     STATE['profiles_default'] = data.get('default')
@@ -192,7 +201,7 @@ def profile_of(path):
     return p or None
 
 
-def provision_home(home, spec):
+def provision_home(home, spec, user=None, profile=None):
     """Give a fresh goose home the tools staff need, so 'run a command' is a real tool call.
 
     Why here: a per-user GOOSE_PATH_ROOT starts empty, and goose serve enables no extensions until one
@@ -202,12 +211,27 @@ def provision_home(home, spec):
     looks like a broken GUI rather than an unconfigured agent.
 
     We write it once, only when absent, so an operator's edit to a home wins on every later start.
+    A NEW profile home inherits the user's existing config (their extension choices), then diverges -
+    see profile_home() for why config has to be per profile.
     """
     cfg_dir = os.path.join(home, 'config')
     cfg = os.path.join(cfg_dir, 'config.yaml')
     if os.path.exists(cfg):
         return False
     os.makedirs(cfg_dir, exist_ok=True)
+    # inherit: the user's base home, then any other profile home of theirs
+    if user:
+        for cand in ([os.path.join(STATE['homes'], user, 'config', 'config.yaml')]
+                     + [os.path.join(STATE['homes'], d, 'config', 'config.yaml')
+                        for d in sorted(os.listdir(STATE['homes']))
+                        if d.startswith(f'{user}__') and d != os.path.basename(home)]):
+            try:
+                if os.path.isfile(cand):
+                    shutil.copyfile(cand, cfg)
+                    log(f'seeded {cfg} from {cand}')
+                    return True
+            except OSError:
+                pass
     enabled = spec.get('enabled_extensions') or ['developer']
     body = {'extensions': {k: {'enabled': True, 'type': 'builtin', 'name': k} for k in enabled}}
     try:
@@ -225,15 +249,64 @@ def provision_home(home, spec):
 
 def worker_for_profile(user, profile):
     """(worker, profile_used). Two profiles for one user are two goose serve processes, because goose
-    reads its provider from the environment at startup (crates/goose/src/providers/factory.rs)."""
+    reads its provider from the environment at startup (crates/goose/src/providers/factory.rs).
+
+    And they are two HOMES, not two processes over one home. Measured on sggs-llm-webui after staff saw
+    `Resource not found (404) at http://10.58.1.2:8000/v1/chat/completions: The model qwen3.8-flash-next
+    does not exist`: both workers' /proc/<pid>/environ carried the RIGHT pair (Fast -> 10.58.1.2 +
+    qwen4-35b-a3b, Flash -> 10.24.1.1 + qwen3.8-flash-next) while GOOSE_PATH_ROOT was
+    /srv/goose-web/homes/staff01 for both. goose persists the model it uses in that home's config, so a
+    turn on Flash rewrote the model the Fast worker then read - host from one profile, model from the
+    other. One home per profile is what makes the pair travel together again; the chat history stays
+    shared through a symlinked data/sessions, because 'my conversations' is a person, not a model.
+    """
     refresh_profiles()        # 2s-throttled stat; the panel may have moved this profile to another host
     entry = STATE['profiles'].get(profile) if profile else None
     if not entry:
         return worker_for(user), None
-    return worker_for(user, env_extra=dict(entry), key=f'{user}+{profile}'), profile
+    return (worker_for(user, env_extra=dict(entry), key=f'{user}+{profile}',
+                       home=profile_home(user, profile), profile=profile), profile)
 
 
-def worker_for(user, env_extra=None, key=None):
+def profile_home(user, profile):
+    """homes/<user>__<profile> - a goose home holds the provider AND the model goose last used, so two
+    profiles over one home is one shared config with two different answers. Sanitised: the profile label
+    comes from the query string and must not be able to name a path."""
+    if not profile:
+        return os.path.join(STATE['homes'], user)
+    safe = ''.join(c for c in profile if c.isalnum() or c in '.-_')[:32] or 'default'
+    return os.path.join(STATE['homes'], f'{user}__{safe}')
+
+
+def link_shared_sessions(home, user):
+    """Sessions live in the user's base home so switching models does not hide yesterday's chat.
+    Only the sessions directory is shared; config and state (the things that carry a model) are not."""
+    shared = os.path.join(STATE['homes'], user, 'data', 'sessions')
+    own_parent = os.path.join(home, 'data')
+    own = os.path.join(own_parent, 'sessions')
+    try:
+        os.makedirs(shared, exist_ok=True)
+        os.makedirs(own_parent, exist_ok=True)
+        if home == os.path.join(STATE['homes'], user):
+            return                              # that IS the shared dir
+        if os.path.islink(own):
+            return
+        if os.path.isdir(own):
+            # a home created before this change: move its sessions into the shared dir, don't lose them
+            import shutil as _sh
+            backup = own + '.was-a-dir'
+            if os.path.exists(backup):
+                _sh.rmtree(backup)
+            os.rename(own, backup)
+            log(f'moved {own} aside to {backup} to share sessions across profiles')
+        os.symlink(shared, own)
+        log(f'{home}/data/sessions -> {shared}')
+    except OSError as e:
+        # Never fail a worker start over a convenience: worst case that profile keeps its own history.
+        log(f'WARNING: could not share sessions for {home} ({e!r})')
+
+
+def worker_for(user, env_extra=None, key=None, home=None, profile=None):
     """The user's goose serve, started on first use. One process per home is the isolation unit.
 
     env_extra lets a caller vary the worker environment per profile (OPENAI_HOST / GOOSE_MODEL) and
@@ -245,9 +318,11 @@ def worker_for(user, env_extra=None, key=None):
         w = WORKERS.get(cache_key)
         if w:
             return w
-        home = os.path.join(STATE['homes'], user)
+        home = home or os.path.join(STATE['homes'], user)
         os.makedirs(home, exist_ok=True)
-        provision_home(home, STATE.get('provision') or {})
+        if home != os.path.join(STATE['homes'], user):
+            link_shared_sessions(home, user)
+        provision_home(home, STATE.get('provision') or {}, user=user, profile=profile)
         port = free_port()
         key_secret = 'goose-acp-' + secrets.token_urlsafe(24).replace('-', 'x').replace('_', 'x')[:32]
         env = dict(os.environ)
@@ -332,8 +407,17 @@ def stamp_thinking(user, method, path, body):
         return body, None
     profile = profile_of(path)
     refresh_profiles()                # 'thinking' lives in profiles.yaml, which the panel may have just edited
-    want = STATE['thinking'].get(profile, True)
     params = msg.get('params')
+    if not isinstance(params, dict):
+        return body, None
+    # Same rule as the websocket path: a level the human picked for THIS profile wins, then the session's
+    # own choice, then the profile's default in profiles.yaml. Keyed by profile so a High chosen on Fast
+    # does not turn thinking on for Flash.
+    with LOCK:
+        chosen = (SESSION_EFFORT.get((user, params.get('sessionId')))
+                  or USER_EFFORT.get((user, profile))
+                  or STATE_EFFORT.get(profile or ''))
+    want = (chosen != 'off') if chosen else bool(STATE['thinking'].get(profile, True))
     if not isinstance(params, dict):
         return body, None
     meta = params.get('_meta')
@@ -436,6 +520,7 @@ def ws_stamp_stream(user, profile, buf):
             # that they rendered. Names only plus the two fields we act on; never the prompt text.
             if method and isinstance(params, dict):
                 interesting = (method.endswith('session/set_config_option')
+                               or method.endswith('session/prompt')
                                or 'xtension' in method or 'grind' in method.lower())
                 if interesting:
                     with LOCK:
@@ -452,9 +537,16 @@ def ws_stamp_stream(user, profile, buf):
                 if method.endswith('session/set_config_option') and params.get('configId') == 'thinking_effort':
                     eff = str(params.get('value') or '').strip().lower()
                     sid = params.get('sessionId')
-                    if sid and eff in ('off', 'none', 'low', 'medium', 'high', 'max', 'xhigh'):
+                    if eff in ('off', 'none', 'low', 'medium', 'high', 'max', 'xhigh'):
+                        level = 'off' if eff in ('off', 'none') else eff
                         with LOCK:
-                            SESSION_EFFORT[(user, sid)] = 'off' if eff in ('off', 'none') else eff
+                            # keyed by PROFILE too: choosing High on Fast must not silently turn thinking
+                            # on for Flash, whose whole point is a quick no-reasoning answer. That
+                            # mismatch is what Shane caught in a screenshot ('the hint says thinking off
+                            # but the button is not off').
+                            USER_EFFORT[(user, profile)] = level
+                            if sid:
+                                SESSION_EFFORT[(user, sid)] = level
             if method.endswith('session/prompt') and isinstance(params, dict):
                 meta = params.get('_meta')
                 if not isinstance(meta, dict):
@@ -466,13 +558,18 @@ def ws_stamp_stream(user, profile, buf):
                     meta['chat_template_kwargs'] = kwargs
                 if 'enable_thinking' not in kwargs:
                     with LOCK:
-                        chosen = SESSION_EFFORT.get((user, params.get('sessionId')))
+                        chosen = (SESSION_EFFORT.get((user, params.get('sessionId')))
+                                  or USER_EFFORT.get((user, profile))
+                                  or STATE_EFFORT.get(profile or ''))
                     kwargs['enable_thinking'] = (chosen != 'off') if chosen \
                         else bool(STATE['thinking'].get(profile, True))
                 with LOCK:
+                    eff_now = (SESSION_EFFORT.get((user, params.get('sessionId')))
+                               or USER_EFFORT.get((user, profile))
+                               or STATE_EFFORT.get(profile or ''))
                     THINK_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
                                          'enable_thinking': kwargs['enable_thinking'],
-                                         'effort': SESSION_EFFORT.get((user, params.get('sessionId'))),
+                                         'effort': eff_now,
                                          'via': 'websocket', 'prompt_id': msg.get('id')})
                 log(f'thinking stamped (ws) user={user} profile={profile} '
                     f'enable_thinking={kwargs["enable_thinking"]}')
@@ -575,6 +672,31 @@ class Handler(BaseHTTPRequestHandler):
                 'extensions': {k: {'enabled': bool((v or {}).get('enabled')),
                                    'type': (v or {}).get('type')}
                                for k, v in ext.items() if isinstance(v, dict)}}, indent=2))
+        if path == '/gateway/debug-homes':
+            # The proof for the 404 story: every profile must answer from ITS OWN home, so the model goose
+            # persisted there can only ever be that profile's model. Shows the home path and the few keys
+            # that decide which model a turn uses.
+            who = (q.get('user') or [''])[0]
+            if not safe_user(who):
+                return self._send(400, json.dumps({'error': f'bad user {who!r}'}))
+            out = {}
+            for name in sorted(STATE['profiles']):
+                home = profile_home(who, name)
+                cfg = os.path.join(home, 'config', 'config.yaml')
+                info = {'home': home, 'exists': os.path.isdir(home), 'config': None,
+                        'sessions_link': os.path.realpath(os.path.join(home, 'data', 'sessions'))
+                        if os.path.exists(os.path.join(home, 'data', 'sessions')) else None}
+                if os.path.isfile(cfg):
+                    try:
+                        import yaml
+                        data = yaml.safe_load(open(cfg, encoding='utf-8')) or {}
+                        info['config'] = {k: v for k, v in data.items()
+                                          if any(t in str(k).upper()
+                                                 for t in ('MODEL', 'PROVIDER', 'HOST', 'CONTEXT'))}
+                    except Exception as e:
+                        info['config_error'] = repr(e)[:120]
+                out[name] = info
+            return self._send(200, json.dumps({'user': who, 'profiles': out}, indent=2))
         if path == '/cow-config.js':
             # Pre-configure ACP UI so staff see a chat box, not a settings page. The schema is the
             # web host's own: acp-ui/src/lib/host/index.ts keeps {agents:{name:{transport,url,headers}}}

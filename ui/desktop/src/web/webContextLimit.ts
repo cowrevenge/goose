@@ -10,37 +10,61 @@
  * /api/profiles is the staff endpoint: names, hints and a server-composed label, no hosts
  * (prove_backend.py has an arm on that). 'context' is a token count, not an endpoint.
  */
-let cached: { at: number; limits: Record<string, number>; active: string } | null = null;
+let info: { at: number; profile: ActiveProfile | null } | null = null;
 const TTL_MS = 30_000;
 
-export async function webProfileContextLimit(): Promise<number | null> {
+export interface ActiveProfile {
+  name: string;
+  context: number | null;
+  thinkingDefault: 'on' | 'off';
+  /** what the Thinking chip shows before the user chooses: the level OUR admin set for this profile. */
+  effortDefault: 'off' | 'low' | 'medium' | 'high';
+  label: string;
+}
+
+/** The profile the backend says THIS user is on, with the numbers that belong to it. One fetch, cached
+ *  30s; the profile chip invalidates it when it switches. */
+export async function webActiveProfile(): Promise<ActiveProfile | null> {
   const now = Date.now();
-  if (cached && now - cached.at < TTL_MS) {
-    return cached.limits[cached.active] ?? null;
-  }
+  if (info && now - info.at < TTL_MS) return info.profile;
   try {
     const res = await fetch('/api/profiles', { credentials: 'same-origin' });
-    if (!res.ok) return cached?.limits[cached.active] ?? null;
+    if (!res.ok) return info?.profile ?? null;
     const data = (await res.json()) as {
-      profiles?: { name: string; active?: boolean; context?: number | string }[];
+      profiles?: { name: string; active?: boolean; context?: number | string;
+                   thinking_default?: string; effort?: string; label?: string }[];
       default?: string;
     };
-    const limits: Record<string, number> = {};
-    let active = '';
-    for (const p of data.profiles || []) {
-      const n = Number(p.context);
-      if (Number.isFinite(n) && n > 0) limits[p.name] = n;
-      if (p.active) active = p.name;
-    }
-    if (!active) active = data.default || Object.keys(limits)[0] || '';
-    if (Object.keys(limits).length) cached = { at: now, limits, active };
-    return limits[active] ?? null;
+    const list = data.profiles || [];
+    const chosen = list.find((p) => p.active) || list.find((p) => p.name === data.default) || list[0];
+    if (!chosen) return null;
+    const ctx = Number(chosen.context);
+    const eff = String(chosen.effort || '').toLowerCase();
+    const thinkingDefault = ['off', 'false', 'no', '0'].includes(String(chosen.thinking_default).toLowerCase())
+      ? 'off' : 'on';
+    const profile: ActiveProfile = {
+      name: chosen.name,
+      context: Number.isFinite(ctx) && ctx > 0 ? ctx : null,
+      thinkingDefault,
+      // No effort configured: reason from the thinking flag rather than inventing a level - off means
+      // off, on means the model's own default, which the chip shows as High for our Qwen servers.
+      effortDefault: (['off', 'low', 'medium', 'high'].includes(eff)
+        ? eff : (thinkingDefault === 'off' ? 'off' : 'high')) as ActiveProfile['effortDefault'],
+      label: chosen.label || `sg.gs/${chosen.name.toLowerCase()}`,
+    };
+    info = { at: now, profile };
+    return profile;
   } catch {
-    return cached?.limits[cached.active] ?? null;
+    return info?.profile ?? null;
   }
 }
 
-/** Called by the profile chip after a switch so the counter is not stale for 30s. */
+export async function webProfileContextLimit(): Promise<number | null> {
+  const p = await webActiveProfile();
+  return p?.context ?? null;
+}
+
+/** Called by the profile chip after a switch so the counter and the thinking chip are not stale. */
 export function invalidateWebProfileContext(): void {
-  cached = null;
+  info = null;
 }

@@ -620,6 +620,30 @@ def main():
                  f'tabs={after.get("tabs")}')
 
         # ---- the four things Shane asked for, read off the chat page ---------------------------
+        # Settings is an OVERLAY inside the same page: ChatInput stays mounted underneath it, so facts
+        # read now describe covered elements - the thinking trigger has a box but a click lands on the
+        # overlay, and the composer's counter is not the visible text. Close it first and prove it closed.
+        for typ in ('keyDown', 'keyUp'):
+            cdp.send('Input.dispatchKeyEvent', {'type': typ, 'key': 'Escape', 'code': 'Escape',
+                                                'windowsVirtualKeyCode': 27, 'nativeVirtualKeyCode': 27})
+        time.sleep(1.5)
+        closed = cdp.eval(r"""(() => document.querySelectorAll('[role=tab]').length)()""")
+        print(f'  .. closed settings (role=tab count now {closed})', flush=True)
+
+        def wait_idle(label, timeout=150):
+            """Desktop hides the composer's left cluster while a turn runs ('goose is working on it'),
+            so facts or a click taken during a turn read a half-built bar. Wait for the quiet moment."""
+            end = time.time() + timeout
+            while time.time() < end:
+                busy = cdp.eval(r"""(() => /is working on it|Thinking\.\.\.|Running a command/i.test(
+                              (document.body.innerText || '')))()""")
+                if busy is False:
+                    return True
+                time.sleep(2)
+            print(f'  .. {label}: still busy after {timeout}s', flush=True)
+            return False
+
+        wait_idle('before composer facts')
         facts = json.loads(cdp.eval(js_page_facts()) or '{}')
         note('thinking-chip-present',
              str(facts.get('thinking_chip') or '') in ('Off', 'Low', 'Medium', 'High'),
@@ -774,6 +798,72 @@ def main():
 
         ok_on, state_on = set_developer(True)
         note('extensions-back-on', ok_on, f'developer enabled now = {state_on}')
+
+        # ---- switching the model must change WHICH model answers (the 404 Shane hit) --------------
+        # Each switch opens the chip, picks a profile, starts a NEW chat and reads the answer. The tell
+        # for the bug is in the reply text itself ('Resource not found ... does not exist'), and the
+        # authority for which worker served it is the gateway that forwarded the call.
+        def pick_profile(name):
+            cdp_click(cdp, '[data-testid=web-model-chip]', f'open chip for {name}')
+            time.sleep(1.2)
+            got = cdp_click(cdp, f'[data-testid=web-model-{name}]', f'choose {name}')
+            time.sleep(1.5)
+            return got
+
+        switch_rows = {}
+        for want in ('Deep', 'Flash', 'Fast'):
+            marker = f'SWITCH-{want.upper()}-{int(time.time())}'
+            picked = pick_profile(want)
+            cdp.eval(r"""(async () => {
+              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+              try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
+              catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+            })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker} and nothing else.')))
+            answered, errored = False, None
+            deadline4 = time.time() + 150
+            while time.time() < deadline4:
+                time.sleep(3)
+                probe = cdp.eval(r"""(() => {
+                  const leaves = [...document.querySelectorAll('div,p,span,pre')]
+                      .filter((e) => !e.children.length);
+                  const hit = leaves.some((e) => (e.innerText || '').includes(%MARK%));
+                  const bad = leaves.map((e) => (e.innerText || ''))
+                      .find((s) => /Resource not found|does not exist|404|no way on/i.test(s));
+                  return JSON.stringify({ hit, bad: bad ? bad.slice(0, 160) : null });
+                })()""".replace('%MARK%', json.dumps(marker)))
+                pr = json.loads(probe or '{}')
+                if pr.get('bad'):
+                    errored = pr['bad']
+                    break
+                if pr.get('hit'):
+                    answered = True
+                    break
+            try:
+                rpc4 = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
+            except Exception:
+                rpc4 = []
+            prompts = [r for r in rpc4 if r.get('user') == 'staff01'
+                       and str(r.get('method', '')).endswith('session/prompt')]
+            served = prompts[-1].get('profile') if prompts else None
+            try:
+                homes = json.load(urllib.request.urlopen(
+                    f'{a.gateway}/gateway/debug-homes?user=staff01', timeout=10)).get('profiles', {})
+            except Exception:
+                homes = {}
+            home = (homes.get(want) or {}).get('home') or ''
+            switch_rows[want] = {'picked': picked, 'answered': answered, 'error': errored,
+                                 'gateway_served': served, 'home': home.rsplit('/', 1)[-1]}
+            print(f'  .. switch {want}: {switch_rows[want]}', flush=True)
+            note(f'switch-{want}-answered', answered and not errored,
+                 f'error={errored} gateway_served={served}')
+            note(f'switch-{want}-routed-to-its-own-home',
+                 served == want and home.endswith(f'__{want}'),
+                 f'gateway said profile={served} home={home}')
+        homes_all = {k: (v or {}).get('home') for k, v in (homes or {}).items()}
+        note('profile-homes-are-isolated',
+             len(set(homes_all.values())) == len(homes_all) and all(
+                 v and v.endswith(f'__{k}') for k, v in homes_all.items()),
+             f'homes={homes_all}')
 
         shot = cdp.send('Page.captureScreenshot', {'format': 'png'})
         with open(a.out, 'wb') as fh:

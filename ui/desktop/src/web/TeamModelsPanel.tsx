@@ -41,6 +41,12 @@ const i18n = defineMessages({
   loading: { id: 'settings.webModels.loading', defaultMessage: 'Loading models...' },
   empty: { id: 'settings.webModels.empty', defaultMessage: 'No models yet - add one.' },
   thinking: { id: 'settings.webModels.thinking', defaultMessage: 'Thinking' },
+  effort: { id: 'settings.webModels.effort', defaultMessage: 'Effort' },
+  effortAuto: { id: 'settings.webModels.effortAuto', defaultMessage: 'Auto' },
+  effort_off: { id: 'settings.webModels.effortOff', defaultMessage: 'Off' },
+  effort_low: { id: 'settings.webModels.effortLow', defaultMessage: 'Low' },
+  effort_medium: { id: 'settings.webModels.effortMedium', defaultMessage: 'Medium' },
+  effort_high: { id: 'settings.webModels.effortHigh', defaultMessage: 'High' },
   thinkingHint: {
     id: 'settings.webModels.thinkingHint',
     defaultMessage: 'Send the model reasoning tokens with each message',
@@ -66,6 +72,8 @@ interface Row {
   model: string;
   context?: number | string;
   thinking?: string;
+  /** the level the composer's Thinking chip starts on for this profile; blank = derive from thinking */
+  effort?: string;
   max_concurrency?: number | string;
   available?: boolean;
   reason?: string | null;
@@ -78,6 +86,7 @@ const blank = (): Row => ({
   model: '',
   context: '',
   thinking: 'on',
+  effort: '',
   max_concurrency: '',
 });
 
@@ -163,6 +172,7 @@ export function TeamModelsPanel() {
             model: String(r.model || '').trim(),
             ...(r.context !== '' && r.context != null ? { context: Number(r.context) } : {}),
             thinking: thinkingOff(r.thinking) ? 'off' : 'on',
+            ...(r.effort ? { effort: String(r.effort) } : {}),
             ...(r.max_concurrency !== '' && r.max_concurrency != null
               ? { max_concurrency: Number(r.max_concurrency) }
               : {}),
@@ -343,7 +353,10 @@ export function TeamModelsPanel() {
                     />
                   </Field>
                 </div>
-                <div className="mt-3 flex items-center gap-2">
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-text-secondary">
+                    {intl.formatMessage(i18n.thinking)}
+                  </span>
                   <Switch
                     checked={!thinkingOff(r.thinking)}
                     onCheckedChange={(v: boolean) => patch(i, 'thinking', v ? 'on' : 'off')}
@@ -357,15 +370,33 @@ export function TeamModelsPanel() {
                        visible pair (white track / black thumb in dark), so staff can read the state. */
                     variant="mono"
                   />
-                  <label
-                    htmlFor={`team-model-thinking-${i}`}
-                    className="text-sm text-text-primary"
-                  >
-                    {intl.formatMessage(i18n.thinking)}
-                  </label>
                   <span className="text-xs text-text-secondary">
                     {intl.formatMessage(i18n.thinkingHint)}
                   </span>
+                  {/* The level the composer's Thinking chip starts on. It lives here, next to the flag
+                      that decides it, because the two disagreeing on screen is what made Shane ask
+                      'which one is wrong'. Empty = derive from Thinking. */}
+                  <span className="ml-2 text-xs text-text-secondary">
+                    {intl.formatMessage(i18n.effort)}
+                  </span>
+                  {(['', 'off', 'low', 'medium', 'high'] as const).map((e) => (
+                    <button
+                      key={e || 'auto'}
+                      type="button"
+                      disabled={saving || !canEdit}
+                      data-testid={`team-model-effort-${r.name || i}-${e || 'auto'}`}
+                      onClick={() => patch(i, 'effort', e)}
+                      className={cn(
+                        'rounded-full border px-2 py-0.5 text-[11px] transition-colors',
+                        String(r.effort || '') === e
+                          ? 'border-border-primary bg-background-tertiary text-text-primary'
+                          : 'border-transparent text-text-secondary hover:bg-background-tertiary/60'
+                      )}
+                    >
+                      {e ? intl.formatMessage(i18n[`effort_${e}` as 'effort_off'])
+                         : intl.formatMessage(i18n.effortAuto)}
+                    </button>
+                  ))}
                 </div>
               </div>
             ))
