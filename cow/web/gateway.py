@@ -608,6 +608,117 @@ def forward_http(user, method, path, headers, body):
     return w, conn, resp
 
 
+LIST_METHOD = '_goose/unstable/config/extensions/list'
+SET_ENABLED_METHOD = '_goose/unstable/config/extensions/set-enabled'
+
+
+def acp_live_probe(user, profile, calls, timeout=15):
+    """Ask the WORKER itself an ACP question and hand back its raw replies.
+
+    Why this exists: the Extensions page rendered every extension as disabled while the config file in the
+    home that very worker was started with said developer enabled: true, and the gateway had only ever seen
+    the REQUESTS (RPC_STAMPS). Page, file, or worker - one of the three is wrong, and reading two of them
+    cannot tell you which. This speaks the worker's own protocol: initialize (answered in the POST body,
+    and it hands back acp-connection-id), then every later request answered on the GET /acp SSE stream -
+    both measured facts recorded in backend.py's header comment.
+
+    Fail-safe on purpose: any surprise comes back as a field. A debug route must never take the gateway
+    down mid-conversation, so nothing here raises out.
+    """
+    out = {'user': user, 'profile': profile, 'replies': []}
+    try:
+        w, _used = worker_for_profile(user, profile)
+    except Exception as e:
+        out['error'] = f'worker_for_profile: {e!r}'
+        return out
+    out['port'] = w['port']
+    out['home'] = w['home']
+    replies = {}
+    stop = threading.Event()
+
+    def stream(cid):
+        # The reply to a JSON-RPC request is NOT on the POST response; it arrives here. Same shape as
+        # backend.Acp._read_stream, kept tiny and local so a bug cannot reach the real session path.
+        conn = None
+        try:
+            conn = http.client.HTTPConnection('127.0.0.1', w['port'], timeout=None)
+            conn.request('GET', '/acp', headers={'X-Secret-Key': w['key'],
+                                                 'Acp-Connection-Id': cid,
+                                                 'Accept': 'text/event-stream'})
+            r = conn.getresponse()
+            while not stop.is_set():
+                line = r.readline()
+                if not line:
+                    break
+                line = line.decode('utf-8', 'replace').strip()
+                if not line.startswith('data:'):
+                    continue
+                try:
+                    o = json.loads(line[5:].strip())
+                except Exception:
+                    continue
+                if isinstance(o, dict) and 'id' in o and 'method' not in o:
+                    replies[o['id']] = o
+        except Exception as e:
+            replies['stream_error'] = repr(e)[:200]
+        finally:
+            try:
+                if conn:
+                    conn.close()
+            except Exception:
+                pass
+
+    def post(payload, cid=None):
+        conn = None
+        try:
+            conn = http.client.HTTPConnection('127.0.0.1', w['port'], timeout=timeout)
+            h = {'X-Secret-Key': w['key'], 'Content-Type': 'application/json',
+                 'Accept': 'application/json, text/event-stream'}
+            if cid:
+                h['Acp-Connection-Id'] = cid
+            conn.request('POST', '/acp', body=json.dumps(payload), headers=h)
+            r = conn.getresponse()
+            body = r.read()
+            got = r.getheader('Acp-Connection-Id')
+            return r.status, body.decode('utf-8', 'replace'), got
+        except Exception as e:
+            return 0, repr(e)[:200], None
+        finally:
+            try:
+                if conn:
+                    conn.close()
+            except Exception:
+                pass
+
+    try:
+        status, body, cid = post({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+                                  'params': {'protocolVersion': 1,
+                                             'clientCapabilities': {
+                                                 'fs': {'readTextFile': False,
+                                                        'writeTextFile': False}}}})
+        out['initialize'] = {'status': status, 'body': _brief(body, 300)}
+        if not cid:
+            out['error'] = 'worker gave no Acp-Connection-Id'
+            return out
+        threading.Thread(target=stream, args=(cid,), daemon=True).start()
+        rid = 1
+        for method, params in calls:
+            rid += 1
+            post({'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': params}, cid)
+            waited = 0.0
+            while rid not in replies and waited < timeout:
+                time.sleep(0.2)
+                waited += 0.2
+            out['replies'].append({'method': method, 'params': params,
+                                   'reply': replies.get(rid),
+                                   'waited_s': round(waited, 1)})
+    except Exception as e:
+        out['error'] = repr(e)[:200]
+    finally:
+        stop.set()
+    return out
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     server_version = 'cow-goose-gateway/1'
@@ -665,26 +776,55 @@ class Handler(BaseHTTPRequestHandler):
             # loop). The control asserts on this instead of trusting that a rendered button works.
             return self._send(200, json.dumps(RPC_STAMPS[-40:], indent=2))
         if path == '/gateway/debug-extensions':
-            # Server-side truth for an Extensions switch: goose persists enabled/disabled in the user's
-            # own home (config/config.yaml), which is the file the worker reads. ?user= is validated the
-            # same way the worker pool validates it, so this cannot be pointed at an arbitrary path.
+            # Server-side truth for an Extensions switch. With ONE GOOSE HOME PER PROFILE there is no single
+            # file: the switch writes into the home of the worker that answered, so report every home that
+            # user has (?profile= narrows it to one). The control asserts on this, not on a switch that
+            # only moved on screen - and the first version of this route read only the base home, which is
+            # exactly why it kept saying enabled=True after a real switch.
             who = (q.get('user') or [''])[0]
             if not safe_user(who):
                 return self._send(400, json.dumps({'error': f'bad user {who!r}'}))
-            cfg = os.path.join(STATE['homes'], who, 'config', 'config.yaml')
-            if not os.path.exists(cfg):
-                return self._send(200, json.dumps({'user': who, 'config': cfg, 'exists': False}))
-            try:
-                import yaml
-                data = yaml.safe_load(open(cfg, encoding='utf-8')) or {}
-            except Exception as e:
-                return self._send(500, json.dumps({'error': repr(e)[:160]}))
-            ext = data.get('extensions') or {}
-            return self._send(200, json.dumps({
-                'user': who, 'exists': True, 'path': cfg,
-                'extensions': {k: {'enabled': bool((v or {}).get('enabled')),
-                                   'type': (v or {}).get('type')}
-                               for k, v in ext.items() if isinstance(v, dict)}}, indent=2))
+            want = (q.get('profile') or [''])[0] or None
+            # the base home is keyed 'base' and is NOT a profile name: sort the names first, then append
+            # it. sorted(names + [None]) is a TypeError ('<' between NoneType and str) that killed the
+            # whole request - caught by curling this route before running the 30-arm control.
+            names = [want] if want else (sorted((STATE.get('profiles') or {})) + [None])
+            out = {}
+            for name in names:
+                home = profile_home(who, name)
+                cfg = os.path.join(home, 'config', 'config.yaml')
+                key = name or 'base'
+                if not os.path.isfile(cfg):
+                    out[key] = {'exists': False, 'path': cfg}
+                    continue
+                try:
+                    import yaml
+                    data = yaml.safe_load(open(cfg, encoding='utf-8')) or {}
+                except Exception as e:
+                    out[key] = {'exists': True, 'path': cfg, 'error': repr(e)[:160]}
+                    continue
+                ext = data.get('extensions') or {}
+                out[key] = {'exists': True, 'path': cfg,
+                            'extensions': {k: {'enabled': bool((v or {}).get('enabled')),
+                                               'type': (v or {}).get('type')}
+                                           for k, v in ext.items() if isinstance(v, dict)}}
+            return self._send(200, json.dumps({'user': who, 'homes': out}, indent=2))
+        if path == '/gateway/debug-extensions-live':
+            # The tie-breaker between page / file / worker. ?profile= names whose worker to ask, and
+            # ?set=<name>:<on|off> performs a real switch through the SAME protocol the page uses, then
+            # lists again - so 'the switch writes nothing' becomes an observation instead of an inference.
+            who = (q.get('user') or [''])[0]
+            if not safe_user(who):
+                return self._send(400, json.dumps({'error': f'bad user {who!r}'}))
+            prof = (q.get('profile') or [''])[0] or None
+            calls = [(LIST_METHOD, {})]
+            spec = (q.get('set') or [''])[0]
+            if spec:
+                name, _, want = spec.partition(':')
+                calls.insert(0, (SET_ENABLED_METHOD,
+                                 {'configKey': name,
+                                  'enabled': str(want).lower() in ('1', 'true', 'on', 'yes')}))
+            return self._send(200, json.dumps(acp_live_probe(who, prof, calls), indent=2))
         if path == '/gateway/debug-homes':
             # The proof for the 404 story: every profile must answer from ITS OWN home, so the model goose
             # persisted there can only ever be that profile's model. Shows the home path and the few keys

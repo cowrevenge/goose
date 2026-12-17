@@ -27,11 +27,23 @@ Every arm states the evidence it looked at, and each can say NO:
                         Desktop's 128000 fallback
   extensions-page / extensions-catalogue-hidden
                         the Extensions page is there with Default + Available sections, and the 'Add
-                        custom extension' / 'Browse extensions' buttons are not
-  extensions-switch-persisted / extensions-change-the-agent / extensions-back-on
-                        flipping the Developer card's switch rewrites that user's own goose config
-                        (the gateway reads the file the worker uses), the next turn produces NO tool
-                        card, and switching it back on restores it
+                        custom extension' / 'Browse extensions' buttons are not. Desktop only renders the
+                        'Default Extensions' heading when something is enabled (ExtensionList.tsx:74), so
+                        this is read AFTER a proven switch-on precondition.
+  extensions-switch-on / extensions-switch-persisted / extensions-back-on
+                        flipping the Developer card's switch rewrites the config of the home the ACTIVE
+                        profile's worker actually reads (?profile= on /gateway/debug-extensions - with one
+                        home per profile the base home is no longer the truth). The two arms that must
+                        MOVE the file assert the state before them, so a switch that only animates fails.
+  extensions-change-the-agent
+                        with the tool off, a NEW chat asked to run `echo <mark>` produces no tool card.
+                        Read from the hub: the chat view has to be mounted to render one.
+  switch-<PROFILE>-answered / -routed-to-its-own-home / profile-homes-are-isolated
+                        every profile switch starts at the hub (the composer does not exist on the
+                        Extensions page and is collapsed mid-turn), pick_profile must make the bar read
+                        sg.gs/<model>, the gateway must name that profile on the prompt it forwarded, and
+                        the worker home must be homes/<user>__<PROFILE> - the shared-home bug that made a
+                        Flash turn ask Fast's server for Flash's model (404 'model does not exist').
 """
 import argparse
 import base64
@@ -91,11 +103,17 @@ def js_page_facts():
         image_text: img ? t(img) : null,
         image_disabled: !!(img && img.getAttribute('data-disabled-by-admin') === 'true'),
         thinking_chip: think ? t(think) : null,
+        // which profile the bar says is active. Asserted after a switch, because a menu item that
+        // 'clicked' without changing the bar is the bug Shane hit (the GUI not sending the other model).
+        model_chip: (() => { const c = document.querySelector('[data-testid=web-model-chip]');
+                             return c ? (c.innerText || '').trim() : null; })(),
         thinking_items: Array.from(document.querySelectorAll('[data-testid^=web-thinking-]'))
             .map((e) => e.getAttribute('data-testid')),
         loop_text: loop ? t(loop).slice(0, 40) : null,
         mic_buttons: mic.map((e) => norm(e)).slice(0, 5),
         token_counter: counter,
+        composer_text: (() => { const f = document.querySelector('form');
+                                return f ? (f.innerText || '').replace(/\s+/g, ' ').slice(-160) : null; })(),
         has_default_extensions: (document.body.innerText || '').includes('Default Extensions'),
         has_available_extensions: (document.body.innerText || '').includes('Available Extensions'),
         has_add_custom: (document.body.innerText || '').includes('Add custom extension'),
@@ -126,19 +144,57 @@ def api_json(base, path, user=None, method='GET', body=None, timeout=25):
         return 0, {'error': repr(e)[:160]}
 
 
+def _brief_reply(probe):
+    """Condense a /gateway/debug-extensions-live answer into {extension: enabled}, as the WORKER reported
+    it. configKey is what the client switches by, so prefer it; fall back to the name the extension
+    carries, including the mcp shape where the name lives under server."""
+    if not isinstance(probe, dict):
+        return str(probe)[:120]
+    if probe.get('error'):
+        return {'error': probe['error'], 'initialize': probe.get('initialize')}
+    brief = {}
+    for r in probe.get('replies') or []:
+        exts = ((((r.get('reply') or {}).get('result')) or {}).get('extensions')) or []
+        got = {}
+        for e in exts:
+            if not isinstance(e, dict):
+                continue
+            ext = e.get('extension') or {}
+            name = e.get('configKey') or ext.get('name') \
+                or (ext.get('server') or {}).get('name') or '?'
+            got[name] = e.get('enabled')
+        tag = str(r.get('method', '')).rsplit('/', 1)[-1] or 'call'
+        if not got:
+            got = {'no extensions in reply': str(r.get('reply'))[:80]}
+        brief[f"{tag}({r.get('waited_s')}s)"] = got
+    return brief
+
+
 def cdp_click(cdp, selector, label):
-    """Click by real pointer events: Radix tabs/menus answer pointer events, not element.click()."""
-    box = cdp.eval(f"""(() => {{const e=document.querySelector({json.dumps(selector)});
-                        if(!e) return null; const b=e.getBoundingClientRect();
-                        if(!b.width || !b.height) return null;
-                        return JSON.stringify({{x:b.x+b.width/2, y:b.y+b.height/2}});}})()""")
-    if not box:
-        return f'{label}: no element for {selector}'
-    pt = json.loads(box)
-    for mtype in ('mousePressed', 'mouseReleased'):
-        cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': pt['x'], 'y': pt['y'],
-                                              'button': 'left', 'clickCount': 1})
-    return f'{label}: clicked'
+    """Click by real pointer events: Radix tabs/menus answer pointer events, not element.click().
+    Scrolls into view first and retries, because a control in the composer can be below the fold or not
+    yet laid out, and 'no element' vs 'wrong coordinates' are different bugs worth printing."""
+    for attempt in range(3):
+        box = cdp.eval(f"""(() => {{
+          const e = document.querySelector({json.dumps(selector)});
+          if (!e) return JSON.stringify({{why: 'not in DOM'}});
+          try {{ e.scrollIntoView({{block: 'center', inline: 'center'}}); }} catch (err) {{}}
+          const b = e.getBoundingClientRect();
+          return JSON.stringify({{x: b.x + b.width / 2, y: b.y + b.height / 2,
+                                  w: b.width, h: b.height,
+                                  vw: innerWidth, vh: innerHeight}});
+        }})()""")
+        pt = json.loads(box) if box else None
+        if pt and pt.get('w') and pt.get('h') and 0 <= pt['x'] < pt.get('vw', 0) and 0 <= pt['y'] < pt.get('vh', 0):
+            for mtype in ('mousePressed', 'mouseReleased'):
+                cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': pt['x'], 'y': pt['y'],
+                                                      'button': 'left', 'clickCount': 1})
+            if attempt:
+                print(f'  .. {label}: clicked on attempt {attempt + 1} at {pt}', flush=True)
+            return f'{label}: clicked at {int(pt["x"])},{int(pt["y"])}'
+        print(f'  .. {label}: attempt {attempt + 1} no good box: {pt}', flush=True)
+        time.sleep(1.0)
+    return f'{label}: never clickable ({pt})'
 
 
 def cdp_set_input(cdp, selector, value):
@@ -632,7 +688,7 @@ def main():
 
         def wait_idle(label, timeout=150):
             """Desktop hides the composer's left cluster while a turn runs ('goose is working on it'),
-            so facts or a click taken during a turn read a half-built bar. Wait for the quiet moment."""
+            so facts or a click taken then describe a half-built bar. Wait for the quiet moment."""
             end = time.time() + timeout
             while time.time() < end:
                 busy = cdp.eval(r"""(() => /is working on it|Thinking\.\.\.|Running a command/i.test(
@@ -643,14 +699,52 @@ def main():
             print(f'  .. {label}: still busy after {timeout}s', flush=True)
             return False
 
+        PROFILE_LABEL = {}
+        try:
+            _code, _payload = api_json(a.url, '/api/profiles', user='staff01')
+            for r in (_payload or {}).get('profiles') or []:
+                PROFILE_LABEL[r['name']] = r.get('label') or f"sg.gs/{r['name']}"
+        except Exception as e:
+            print(f'  .. profile labels unavailable: {e!r}', flush=True)
+
+        def go_hub(why):
+            """Desktop's composer (where the model chip and the thinking chip live) is NOT on the
+            Extensions page and is collapsed while a turn runs, so anything clicked from either place
+            measures 'never clickable' - that is what the switch arms did. Go to the hub, at rest."""
+            print(f'  .. to the hub before {why}:', cdp.eval(r"""(() => {
+                  const t=(e)=>(e.innerText||'').trim();
+                  const b=Array.from(document.querySelectorAll('button,[role=button]'))
+                      .find(x=>/^new chat$/i.test(t(x)));
+                  if (b) { b.click(); return 'clicked New Chat'; }
+                  window.location.hash = '#/'; return 'set hash #/';
+                })()"""), flush=True)
+            time.sleep(2.0)
+            wait_idle(f'hub before {why}', 60)
+
+        def open_extensions():
+            return cdp.eval(r"""(() => {
+              const t=(e)=>(e.innerText||'').trim();
+              const b=Array.from(document.querySelectorAll('button,[role=button],a'))
+                  .find(x=>/^extensions$/i.test(t(x)));
+              if(!b) return 'no Extensions nav item';
+              b.click(); return 'clicked';
+            })()""")
+
+        # Read the composer where it is actually laid out: the HUB, like Shane's screenshots. In a chat
+        # mid-turn the bar is collapsed and every box reads 0x0, which is how 'thinking menu will not
+        # open' looked like a Radix bug when it was a measurement taken at the wrong moment.
+        print('  .. going to the hub:', cdp.eval(r"""(() => {
+              const t=(e)=>(e.innerText||'').trim();
+              const b=Array.from(document.querySelectorAll('button,[role=button]')).find(x=>/^new chat$/i.test(t(x)));
+              if (b) { b.click(); return 'clicked New Chat'; }
+              window.location.hash = '#/'; return 'set hash #/';
+            })()"""), flush=True)
+        time.sleep(2.5)
         wait_idle('before composer facts')
         facts = json.loads(cdp.eval(js_page_facts()) or '{}')
         note('thinking-chip-present',
              str(facts.get('thinking_chip') or '') in ('Off', 'Low', 'Medium', 'High'),
              f'chip={facts.get("thinking_chip")!r}')
-        note('loop-toggle-present',
-             bool(facts.get('loop_text')) and 'loop' in str(facts.get('loop_text')).lower(),
-             f'loop={facts.get("loop_text")!r}')
         note('dictation-not-shown', not facts.get('mic_buttons'),
              f'mic buttons={facts.get("mic_buttons")}')
         note('image-says-off-only',
@@ -661,69 +755,86 @@ def main():
         note('context-from-the-model',
              bool(facts.get('token_counter')) and '128k' not in facts['token_counter']
              and '262k' in facts['token_counter'],
-             f'counter={facts.get("token_counter")} (Flash context is 262144)')
+             f'counter={facts.get("token_counter")} composer={str(facts.get("composer_text"))[-120:]!r}'
+             f' (Flash context is 262144)')
 
         # ---- the thinking chip must change what the worker is sent ------------------------------
-        picked = cdp_click(cdp, '[data-testid=thinking-picker]', 'open thinking')
-        print(f'  .. {picked}', flush=True)
+        # On the hub there is no session yet, so the chip only records the choice here; sending the next
+        # message mounts the composer WITH a sessionId, which is when acpSetSessionThinkingEffort fires
+        # (Desktop does the same for a session it builds). So assert after the turn, not before it.
+        print('  ..', cdp_click(cdp, '[data-testid=thinking-picker]', 'open thinking'), flush=True)
         time.sleep(1.2)
         opened = json.loads(cdp.eval(js_page_facts()) or '{}')
         note('thinking-menu-opens', {'web-thinking-high', 'web-thinking-low'}
              .issubset(set(opened.get('thinking_items') or [])), f'items={opened.get("thinking_items")}')
-        cdp_click(cdp, '[data-testid=web-thinking-high]', 'choose High')
-        # prove it crossed the boundary: the gateway is the process that forwards to the worker, and it
-        # records the ACP methods it saw (never the prompt text).
+        print('  ..', cdp_click(cdp, '[data-testid=web-thinking-high]', 'choose High'), flush=True)
+        time.sleep(1.0)
+        chose = json.loads(cdp.eval(js_page_facts()) or '{}')
+        note('thinking-chip-shows-the-choice', str(chose.get('thinking_chip')) == 'High',
+             f'chip now={chose.get("thinking_chip")!r}')
+
+        marker = f'HIGHCHOICE-{int(time.time())}'
+        cdp.eval(r"""(async () => {
+          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+          try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
+          catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+        })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker} and nothing else.')))
+        answered = False
+        deadline2 = time.time() + 150
+        while time.time() < deadline2:
+            time.sleep(3)
+            hit = cdp.eval(r"""(() => [...document.querySelectorAll('div,p,span,pre')]
+                          .filter((e) => !e.children.length)
+                          .some((e) => (e.innerText || '').includes(%MARK%)))()"""
+                           .replace('%MARK%', json.dumps(marker)))
+            if hit:
+                answered = True
+                break
+        # the gateway is the process that forwarded it, and it records the ACP methods it saw (never the
+        # prompt text) - that is the authority, not my reading of the component
         effort_seen = None
         for _ in range(10):
-            time.sleep(1.0)
             try:
                 rpc = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
             except Exception as e:
-                rpc = []
                 print(f'  .. debug-rpc unavailable: {e!r}', flush=True)
                 break
             mine = [r for r in rpc if r.get('user') == 'staff01'
-                    and r.get('config_id') == 'thinking_effort']
-            if mine and mine[-1].get('value') == 'high':
+                    and r.get('config_id') == 'thinking_effort' and r.get('value') == 'high']
+            if mine:
                 effort_seen = mine[-1]
                 break
+            time.sleep(1.0)
         note('thinking-reaches-the-worker', bool(effort_seen), f'last={effort_seen}')
-        # and it must be SENT WITH THE TURN: choosing High on a profile whose default is thinking off
-        # (Flash) has to flip enable_thinking on the next prompt, or the control is a decoration.
-        hook2 = cdp.eval(r"""(async () => {
-          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
-          try { return 'started=' + String(await window.__gooseWebSend('Reply with the word BANANA41 only.', [])); }
-          catch (e) { return 'failed: ' + String(e).slice(0, 120); }
-        })()""")
-        print(f'  .. turn after choosing High: {hook2}', flush=True)
+        # and it must be SENT WITH THE TURN: Flash's profile default is thinking off, so choosing High has
+        # to flip enable_thinking true on the next prompt or the control is a decoration.
         stamp_after = None
-        deadline2 = time.time() + 120
-        while time.time() < deadline2:
-            time.sleep(2)
+        for _ in range(10):
             try:
                 stamps2 = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-thinking', timeout=10))
             except Exception:
                 break
-            mine2 = [s for s in stamps2 if s.get('user') == 'staff01']
-            if mine2 and mine2[-1].get('effort') == 'high':
-                stamp_after = mine2[-1]
+            hits = [s for s in stamps2 if s.get('user') == 'staff01' and s.get('effort') == 'high']
+            if hits:
+                stamp_after = hits[-1]
                 break
+            time.sleep(2)
         note('thinking-sent-with-each-token',
-             bool(stamp_after) and stamp_after.get('enable_thinking') is True,
-             f'stamp={stamp_after}')
+             answered and bool(stamp_after) and stamp_after.get('enable_thinking') is True,
+             f'answered={answered} stamp={stamp_after}')
+
+        # Loop lives in a chat (Desktop's own `sessionId && <LoopToggle/>`), so it is checked here, on the
+        # page that has a session - not on the hub, where Desktop has no loop either.
+        wait_idle('before the loop check')
+        chat_facts = json.loads(cdp.eval(js_page_facts()) or '{}')
+        note('loop-toggle-present',
+             bool(chat_facts.get('loop_text')) and 'loop' in str(chat_facts.get('loop_text')).lower(),
+             f'loop={chat_facts.get("loop_text")!r} counter={chat_facts.get("token_counter")}')
 
         # ---- Extensions: the page, the switches, and whether they change the agent ---------------
-        print('  .. opening Extensions:', cdp.eval(r"""(() => {
-          const t=(e)=>(e.innerText||'').trim();
-          const b=Array.from(document.querySelectorAll('button,[role=button],a')).find(x=>/^extensions$/i.test(t(x)));
-          if(!b) return 'no Extensions nav item';
-          b.click(); return 'clicked';
-        })()"""), flush=True)
+        print('  .. opening Extensions:', open_extensions(), flush=True)
         time.sleep(3.0)
         ex = json.loads(cdp.eval(js_page_facts()) or '{}')
-        note('extensions-page',
-             ex.get('has_default_extensions') and ex.get('has_available_extensions'),
-             f'default={ex.get("has_default_extensions")} available={ex.get("has_available_extensions")}')
         note('extensions-catalogue-hidden',
              not ex.get('has_add_custom') and not ex.get('has_browse'),
              f'add_custom={ex.get("has_add_custom")} browse={ex.get("has_browse")}')
@@ -731,44 +842,120 @@ def main():
         def dev_switch():
             return json.loads(cdp.eval(JS_EXTENSIONS.replace('%NAME%', json.dumps('Developer'))) or '{}')
 
-        def api_extensions():
+        def api_extensions(profile=None):
+            # WITH ONE HOME PER PROFILE there is no single config file: an extension switch is an ACP call,
+            # so it lands in the home of the worker that answered. Ask for THAT home (?profile=); the
+            # first version of this asked the gateway's base home and then reported a real switch as
+            # 'still enabled' - a lying instrument, not a broken product.
+            target = f'{a.gateway}/gateway/debug-extensions?user=staff01'
+            if profile:
+                target += f'&profile={profile}'
             try:
-                return json.load(urllib.request.urlopen(
-                    f'{a.gateway}/gateway/debug-extensions?user=staff01', timeout=10))
+                return json.load(urllib.request.urlopen(target, timeout=10))
             except Exception as e:
                 print(f'  .. debug-extensions unavailable: {e!r}', flush=True)
                 return {}
 
-        def developer_enabled():
-            return (api_extensions().get('extensions') or {}).get('developer', {}).get('enabled')
+        def active_profile():
+            try:
+                _code, payload = api_json(a.url, '/api/profiles', user='staff01')
+                payload = payload or {}
+                rows = payload.get('profiles') or []
+            except Exception as e:
+                print(f'  .. /api/profiles unreadable: {e!r}', flush=True)
+                return None
+            for r in rows:
+                if r.get('active'):
+                    return r.get('name')
+            return payload.get('default') or (rows[0].get('name') if rows else None)
+
+        ACTIVE = active_profile()
+
+        def developer_state():
+            """(True | False | None) for the ONE home the switch can write, plus the file facts.
+            None means 'the config does not name developer at all' - which is NOT 'off'. Treating a
+            missing entry as off is how an arm can pass with the switch never having fired."""
+            homes = (api_extensions(ACTIVE).get('homes') or {})
+            v = homes.get(ACTIVE) or {}
+            if not ACTIVE:
+                return None, {'why': 'no active profile', 'homes': sorted(homes)}
+            if not v.get('exists'):
+                return None, {'why': 'config not written yet', 'path': v.get('path')}
+            if 'error' in v:
+                return None, {'why': v['error'], 'path': v.get('path')}
+            entry = (v.get('extensions') or {}).get('developer')
+            if entry is None:
+                return None, {'why': 'no developer entry', 'path': v.get('path'),
+                              'named': sorted((v.get('extensions') or {}).keys())[:6]}
+            return bool(entry.get('enabled')), {'path': v.get('path'),
+                                                'enabled': bool(entry.get('enabled'))}
+
+        def live_probe():
+            """Ask the worker in its own protocol. Used only when the file disagrees with the page, so a
+            FAIL names which party lied instead of leaving me to guess between the UI and goose."""
+            target = f'{a.gateway}/gateway/debug-extensions-live?user=staff01'
+            if ACTIVE:
+                target += f'&profile={ACTIVE}'
+            try:
+                return json.load(urllib.request.urlopen(target, timeout=60))
+            except Exception as e:
+                return {'error': repr(e)[:160]}
 
         def set_developer(want):
-            """Click the card's switch until the WORKER HOME says what we asked for. The server file is
-            the authority - the page could show a switch that never wrote anything."""
+            """Click the card's switch until THAT HOME'S config file literally says what we asked for.
+            The file is the authority; a switch that only moved on screen is the failure mode."""
+            last = None
             for _ in range(3):
-                if bool(developer_enabled()) is want:
-                    return True, developer_enabled()
+                state, last = developer_state()
+                if state is want:
+                    return True, last
                 s = dev_switch()
                 if not s.get('ok'):
-                    return False, s.get('why')
+                    return False, {'why': s.get('why'), 'read': last}
                 for mtype in ('mousePressed', 'mouseReleased'):
                     cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': s['x'], 'y': s['y'],
                                                           'button': 'left', 'clickCount': 1})
                 for _ in range(15):
                     time.sleep(1.0)
-                    if bool(developer_enabled()) is want:
-                        return True, developer_enabled()
-            return False, developer_enabled()
+                    state, last = developer_state()
+                    if state is want:
+                        return True, last
+            # never matched: bring the worker's own answer into the FAIL line. If the page and the file
+            # disagree, this says which one goose agrees with - the difference between a UI bug, a write
+            # bug, and a control that read the wrong home.
+            return False, {'read': last, 'worker_says': _brief_reply(live_probe())}
 
-        print(f'  .. server says developer enabled={developer_enabled()} '
-              f'(config exists={api_extensions().get("exists")})', flush=True)
+        start_state, start_detail = developer_state()
+        print(f'  .. active profile={ACTIVE}; developer state before={start_state} {start_detail}',
+              flush=True)
+        # ON first, as a PRECONDITION. Provisioned homes already ship developer enabled (measured on the
+        # box: staff01__Fast and staff01__Flash both say true), so this arm is not the write proof - it
+        # guarantees the OFF below has a real True->False to perform and the last one a False->True. It
+        # also puts the card under 'Default Extensions', whose heading Desktop renders ONLY when at least
+        # one extension is enabled (ExtensionList.tsx:74); asking for that heading before this graded the
+        # page against an empty list and blamed the product for a measurement order.
+        ok_on_first, on_detail = set_developer(True)
+        time.sleep(2.0)
+        ex = json.loads(cdp.eval(js_page_facts()) or '{}')
+        note('extensions-page',
+             bool(ex.get('has_default_extensions')) and bool(ex.get('has_available_extensions')),
+             f'default={ex.get("has_default_extensions")} '
+             f'available={ex.get("has_available_extensions")} (home after ON={on_detail})')
+        note('extensions-switch-on', ok_on_first,
+             f'precondition (start was {start_state}): worker home after ON = {on_detail}')
+
+        # the OFF is the first arm that must MOVE the file: assert it was not already off, or a page whose
+        # switch does nothing still passes.
+        pre_off_state, pre_off_detail = developer_state()
         ok_off, state_off = set_developer(False)
-        note('extensions-switch-persisted', ok_off,
-             f'developer enabled in the worker home after the switch = {state_off}')
+        note('extensions-switch-persisted', ok_off and pre_off_state is not False,
+             f'developer enabled went {pre_off_state} -> {state_off} (read={pre_off_detail})')
 
         if ok_off:
             # the behavioural half: with the tool gone, the same request must not produce a card.
-            # A NEW chat is started, so no tool row from the earlier turn can satisfy this by mistake.
+            # A NEW chat is started (hub + __gooseWebSend creates the session), so no tool row from an
+            # earlier turn can satisfy this by mistake - and the chat view must be mounted to render one.
+            go_hub('the developer-OFF tool probe')
             mark = f'{EXT_OFF_MARK}-{int(time.time())}'
             cdp.eval(r"""(async () => {
               if (typeof window.__gooseWebSend !== 'function') return 'no hook';
@@ -796,19 +983,40 @@ def main():
         else:
             note('extensions-change-the-agent', False, 'never got the switch off')
 
+        # the switch only exists on the Extensions page, and the probe just navigated away to the hub:
+        # go back before asking for the third write.
+        print('  .. back to Extensions:', open_extensions(), flush=True)
+        time.sleep(3.0)
+        pre_on_state, _pre_on_detail = developer_state()
         ok_on, state_on = set_developer(True)
-        note('extensions-back-on', ok_on, f'developer enabled now = {state_on}')
+        note('extensions-back-on', ok_on and pre_on_state is not True,
+             f'developer enabled went {pre_on_state} -> {state_on}')
 
         # ---- switching the model must change WHICH model answers (the 404 Shane hit) --------------
         # Each switch opens the chip, picks a profile, starts a NEW chat and reads the answer. The tell
         # for the bug is in the reply text itself ('Resource not found ... does not exist'), and the
         # authority for which worker served it is the gateway that forwarded the call.
         def pick_profile(name):
-            cdp_click(cdp, '[data-testid=web-model-chip]', f'open chip for {name}')
+            """Open the chip, choose the row, and prove THE BAR NOW SAYS THAT PROFILE. Clicking something
+            that did not change the bar is exactly the bug reported (the GUI kept sending the old model),
+            so this returns a string the arm prints and the routing note can be trusted to mean a real
+            selection happened."""
+            go_hub(f'picking {name}')
+            got = cdp_click(cdp, '[data-testid=web-model-chip]', f'open chip for {name}')
+            if 'clicked' not in str(got):
+                return f'chip not clickable ({got})'
             time.sleep(1.2)
             got = cdp_click(cdp, f'[data-testid=web-model-{name}]', f'choose {name}')
-            time.sleep(1.5)
-            return got
+            if 'clicked' not in str(got):
+                return f'menu row not clickable ({got})'
+            want_label = PROFILE_LABEL.get(name) or f'sg.gs/{name}'
+            seen = None
+            for _ in range(8):
+                time.sleep(1.0)
+                seen = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('model_chip')
+                if str(seen or '').strip() == want_label:
+                    return f'chip={seen}'
+            return f'chip never became {want_label} (it says {seen!r})'
 
         switch_rows = {}
         for want in ('Deep', 'Flash', 'Fast'):
@@ -855,10 +1063,10 @@ def main():
                                  'gateway_served': served, 'home': home.rsplit('/', 1)[-1]}
             print(f'  .. switch {want}: {switch_rows[want]}', flush=True)
             note(f'switch-{want}-answered', answered and not errored,
-                 f'error={errored} gateway_served={served}')
+                 f'selected={picked} error={errored} gateway_served={served}')
             note(f'switch-{want}-routed-to-its-own-home',
-                 served == want and home.endswith(f'__{want}'),
-                 f'gateway said profile={served} home={home}')
+                 'chip=' in str(picked) and served == want and home.endswith(f'__{want}'),
+                 f'selected={picked} gateway said profile={served} home={home}')
         homes_all = {k: (v or {}).get('home') for k, v in (homes or {}).items()}
         note('profile-homes-are-isolated',
              len(set(homes_all.values())) == len(homes_all) and all(

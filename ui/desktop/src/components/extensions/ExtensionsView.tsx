@@ -174,12 +174,19 @@ export default function ExtensionsView({
             onSearch={(term) => setSearchTerm(term)}
             placeholder={intl.formatMessage(i18n.searchPlaceholder)}
           >
+            {/* hideButtons is ours (no Add custom / Browse). disableConfiguration is deliberately NOT
+                passed: it is the recipe editor's mode, where `enabled` stops meaning "this extension is
+                on" and starts meaning "this extension is selected for THIS recipe"
+                (ExtensionsSection.tsx:99 - `selectedExtensions.includes(ext.name)`). With no
+                selectedExtensions every card rendered off, 'Default Extensions' never appeared, and the
+                toggle computed its direction from that fake off, so it only ever wrote enabled:true -
+                the exact failure the browser control caught. ExtensionItem never reads that prop for the
+                gear (ExtensionList drops it), so hiding the catalogue needed hideButtons alone. */}
             <ExtensionsSection
               key={refreshKey}
               deepLinkConfig={viewOptions.deepLinkConfig}
               showEnvVars={viewOptions.showEnvVars}
               hideButtons={true}
-              disableConfiguration={WEB.hideExtensionCatalog || undefined}
               searchTerm={searchTerm}
               onModalClose={(extensionName: string) => {
                 scrollToExtension(extensionName);
