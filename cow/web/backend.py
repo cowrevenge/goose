@@ -810,6 +810,10 @@ class Handler(BaseHTTPRequestHandler):
             for p in CONFIG['profiles']:
                 ok, detail = probe_health(p)
                 row = {k: p.get(k) for k in ('name',) + PANEL_FIELDS if p.get(k) is not None}
+                # YAML parses unquoted `thinking: off` as the BOOLEAN False, so hand the panel a string
+                # it can trust; otherwise the Switch renders Flash's thinking as ON (measured).
+                row['thinking'] = 'off' if str(p.get('thinking', 'on')).lower() in (
+                    'off', 'false', 'no', '0') else 'on'
                 row['available'] = ok
                 row['reason'] = None if ok else detail
                 out.append(row)

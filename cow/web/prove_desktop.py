@@ -105,6 +105,10 @@ JS_SETTINGS = r"""(() => {
                     return s ? t(s) : null; })(),
     shows_our_labels: allText.includes('sg.gs/'),
     shows_hosts: allText.includes('%HOST%'),
+    // the thinking Switch per row: aria-checked is the honest read of a Radix switch (innerText of a
+    // button is empty), and profiles.yaml says Fast=on, Flash=off, so this can fail in both directions.
+    switches: Array.from(document.querySelectorAll('[data-testid^=team-model-thinking-]'))
+        .map((e) => [e.getAttribute('data-testid'), e.getAttribute('aria-checked')]),
   });
 })()"""
 
@@ -470,6 +474,13 @@ def main():
             with open(a.out + '.models.png', 'wb') as fh:
                 fh.write(base64.b64decode(shot2['data']))
             print('  .. settings screenshot:', a.out + '.models.png', flush=True)
+
+            # the switch state is a claim about profiles.yaml, so read it off the page, not my code
+            sw = {k: v for k, v in (s2.get('switches') or [])}
+            want_sw = {'team-model-thinking-Fast': 'true', 'team-model-thinking-Flash': 'false'}
+            note('settings-thinking-shown',
+                 all(sw.get(k) == v for k, v in want_sw.items()) and len(sw) == len(names_before),
+                 f'switches={sw} profiles={len(names_before)}')
 
             # write through the panel, then confirm in the file the gateway reads, then restore
             marker = f'proof-{int(time.time())}'

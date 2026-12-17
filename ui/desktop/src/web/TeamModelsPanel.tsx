@@ -81,6 +81,14 @@ const blank = (): Row => ({
   max_concurrency: '',
 });
 
+/**
+ * profiles.yaml spells thinking unquoted, and YAML reads `thinking: off` as the BOOLEAN False, so this
+ * accepts both spellings. Without it the Switch showed Flash (thinking off) as ON, because
+ * `false !== 'off'` is true - a wrong toggle on the one control the brief asks staff to trust.
+ */
+const thinkingOff = (v: unknown): boolean =>
+  v === false || (typeof v === 'string' && ['off', 'false', 'no', '0'].includes(v.trim().toLowerCase()));
+
 export function TeamModelsPanel() {
   const intl = useIntl();
   const [rows, setRows] = useState<Row[]>([]);
@@ -154,7 +162,7 @@ export function TeamModelsPanel() {
             host: String(r.host || '').trim(),
             model: String(r.model || '').trim(),
             ...(r.context !== '' && r.context != null ? { context: Number(r.context) } : {}),
-            thinking: r.thinking === 'off' ? 'off' : 'on',
+            thinking: thinkingOff(r.thinking) ? 'off' : 'on',
             ...(r.max_concurrency !== '' && r.max_concurrency != null
               ? { max_concurrency: Number(r.max_concurrency) }
               : {}),
@@ -337,7 +345,7 @@ export function TeamModelsPanel() {
                 </div>
                 <div className="mt-3 flex items-center gap-2">
                   <Switch
-                    checked={(r.thinking ?? 'on') !== 'off'}
+                    checked={!thinkingOff(r.thinking)}
                     onCheckedChange={(v: boolean) => patch(i, 'thinking', v ? 'on' : 'off')}
                     disabled={saving || !canEdit}
                     data-testid={`team-model-thinking-${r.name || i}`}
