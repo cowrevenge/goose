@@ -54,7 +54,10 @@ worker_env:
 
 limits:
   per_user_concurrency: 2
-  # jobs stay buffered this long after finishing so a refresh can re-attach and replay
-  job_buffer_ttl_s: 900
+  # jobs stay buffered this long after finishing so a refresh can re-attach and replay.
+  # The brief says jobs are 30-60 min and must survive a closed tab or an expired token, so the buffer
+  # has to outlive the longest turn plus time to reopen: 900 s was too short (a 40-minute job lost its
+  # replay window before the staff member came back). backend.py reaps only DONE jobs at this age.
+  job_buffer_ttl_s: 7200
   # the brief: sessions are listed per user only, from that user's own goose home
   session_list_limit: 50

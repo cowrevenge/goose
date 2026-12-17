@@ -37,7 +37,20 @@ want() {  # want <label> <cmd...> : PASS/FAIL with the command's own output snip
 echo "== OS / runtime"
 row "os" "$(grep -o 'PRETTY_NAME="[^"]*"' /etc/os-release 2>/dev/null | cut -d'"' -f2)"
 want "python3 >= $PY_MIN" python3 -c "import sys;assert sys.version_info[:2]>=($PY_MIN//1, $PY_MIN%1);print(sys.version.split()[0])"
-want "port 3280 free" bash -c "! ss -ltn 2>/dev/null | grep -q ':3280 '"
+# Port 3280: on a box where goose-web is INSTALLED this is held by our own service, so "in use" is not
+# a failure - it is proof the service is up. Failing here would make preflight unusable after install
+# (measured on sggs-llm-webui: VERDICT 1 failed, and the only failure was this row while the service ran).
+if ss -ltn 2>/dev/null | grep -q ':3280 '; then
+  if systemctl is-active --quiet goose-web 2>/dev/null; then
+    row "port 3280" "PASS held by goose-web (service is running)"
+  else
+    row "port 3280" "FAIL in use by something that is not goose-web"
+    fails=$((fails+1))
+    ss -ltnp 2>/dev/null | grep ':3280 ' | head -1 | sed 's/^/       /'
+  fi
+else
+  row "port 3280 free" "PASS"
+fi
 avail=$(df -P / | awk 'NR==2{print int($4/1024/1024)}')
 row "free GB on / (need >= $NEED_DISK_GB)" "$([ "$avail" -ge "$NEED_DISK_GB" ] && echo "PASS $avail GB" || echo "FAIL $avail GB")"
 [ "$avail" -ge "$NEED_DISK_GB" ] || fails=$((fails+1))

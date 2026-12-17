@@ -260,6 +260,43 @@ class Acp:
 SESSIONS_DB = {}     # session_id -> {'user','profile','title','acp','cwd','updated'}
 
 
+def reap_finished_jobs():
+    """Drop job buffers that are DONE and older than job_buffer_ttl_s. Never a live job.
+
+    Why: the seq-numbered buffer is what lets a closed tab re-attach (the brief's long-run rule), so it
+    has to outlive a 30-60 minute turn - but it is also unbounded memory in a process that restarts
+    rarely. Only finished jobs are reaped, so a client can always re-attach to a turn that is still
+    running; a session's transcript is not lost either, because history comes from goose (session/load),
+    not from this buffer.
+    """
+    ttl = int((CONFIG['limits'] or {}).get('job_buffer_ttl_s', 7200))
+    cutoff = time.time() - ttl
+    dropped = 0
+    with LOCK:
+        for jid, j in list(JOBS.items()):
+            if j.get('done') and j.get('created', 0) < cutoff:
+                JOBS.pop(jid, None)
+                s = SESSIONS_DB.get(j.get('session'))
+                if s and jid in s.get('jobs', []):
+                    s['jobs'].remove(jid)
+                lst = USER_JOBS.get(j.get('user')) or []
+                if j in lst:
+                    lst.remove(j)
+                dropped += 1
+    if dropped:
+        log(f'reaped {dropped} finished job buffer(s) older than {ttl}s')
+    return dropped
+
+
+def reap_loop():
+    while True:
+        time.sleep(300)
+        try:
+            reap_finished_jobs()
+        except Exception as e:                       # a bad TTL must not kill the reaper
+            log(f'reap error: {e!r}')
+
+
 def worker_key(user, profile):
     return f'{user}+{profile}'
 
@@ -794,6 +831,7 @@ def main():
     # GOOSE_WEB_BIND is a CIDR (10.0.0.0/24) to say 'this box is LAN-only' - we cannot bind a CIDR, so
     # it guards dev mode above and we bind all interfaces here. Name an ADDRESS to pin the socket.
     bind_host = a.bind.split('/')[0] if '/' not in a.bind else '0.0.0.0'
+    threading.Thread(target=reap_loop, daemon=True).start()
     srv = ThreadingHTTPServer((bind_host, a.port), Handler)
     log(f'listening on {bind_host}:{a.port}  ui={a.ui or "(none)"}  profiles='
         f'{[p["name"] for p in CONFIG["profiles"]]}  default={CONFIG["default"]}')
