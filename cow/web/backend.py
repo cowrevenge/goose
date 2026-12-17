@@ -245,7 +245,16 @@ def write_profiles(path, doc):
 def apply_profiles_edit(payload, user):
     """Validate, keep the keys the panel never saw, write, and tell the gateway who to drop.
     Returns (status_code, body_dict) so the handler stays thin and this is testable."""
-    before = {p.get('name'): (p.get('host'), p.get('model')) for p in CONFIG['profiles']}
+    # What decides whether a worker has to go is the ENVIRONMENT it was started with, not the panel's
+    # field list: goose fixes provider, model AND the context window at exec (GOOSE_PATH_ROOT /
+    # OPENAI_HOST / GOOSE_MODEL / GOOSE_CONTEXT_LIMIT). The first version compared only host+model, so an
+    # edit that changed just `context` updated the file and left every running worker compacting against
+    # the old window - the panel looked like it worked. Snapshot the gateway's own build before and after.
+    try:
+        before = gateway.env_snapshot()
+    except Exception as e:
+        log(f'WARNING: env snapshot unavailable before the edit ({e!r}); falling back to host/model')
+        before = {p.get('name'): (p.get('host'), p.get('model')) for p in CONFIG['profiles']}
     # Read the file FIRST: if anyone (this panel or an operator with a shell) changed it since startup,
     # the edit must be validated against, and merged into, the CURRENT document - not a stale one.
     doc = reload_profiles(force=True) or {}
@@ -258,7 +267,13 @@ def apply_profiles_edit(payload, user):
         write_profiles(CONFIG['profiles_path'], doc)
     except Exception as e:
         return 500, {'error': f'write failed: {e!r}'}
-    after = {p['name']: (p.get('host'), p.get('model')) for p in rows}
+    try:
+        # we just wrote it, so the 2 s stat throttle must not answer 'nothing moved'
+        gateway.refresh_profiles(force=True)
+        after = gateway.env_snapshot()
+    except Exception as e:
+        log(f'WARNING: env snapshot unavailable after the edit ({e!r}); falling back to host/model')
+        after = {p['name']: (p.get('host'), p.get('model')) for p in rows}
     changed = [n for n in set(before) | set(after) if before.get(n) != after.get(n)]
     for n in changed:
         try:

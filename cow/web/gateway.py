@@ -116,14 +116,17 @@ def load_profiles_into_state(path):
     return data
 
 
-def refresh_profiles():
+def refresh_profiles(force=False):
     """Re-read profiles.yaml if it moved. Never raises: a bad edit by another operator must not take
-    the socket down mid-conversation, so we keep the last good catalogue and log."""
+    the socket down mid-conversation, so we keep the last good catalogue and log.
+
+    force=True bypasses the 2 s throttle for the one caller that just WROTE the file and needs the new
+    answer in the same request (backend.apply_profiles_edit deciding which workers to drop)."""
     path = STATE.get('profiles_path')
     if not path or not os.path.exists(path):
         return False
     now = time.time()
-    if now - STATE.get('profiles_check', 0.0) < 2.0:
+    if not force and now - STATE.get('profiles_check', 0.0) < 2.0:
         return False                                   # at most one stat every 2s, per request path
     STATE['profiles_check'] = now
     try:
@@ -135,6 +138,22 @@ def refresh_profiles():
     except Exception as e:
         log(f'WARNING: profiles reload refused ({e!r}); keeping {sorted(STATE["profiles"])}')
         return False
+
+
+def env_snapshot(name=None):
+    """The environment the gateway WOULD bake into a worker for each profile - what
+    load_profiles_into_state built (OPENAI_HOST, GOOSE_MODEL, GOOSE_CONTEXT_LIMIT plus worker_env).
+
+    This exists so 'did this profile change?' can be asked about the thing that is actually frozen at
+    exec. Comparing only host/model (the first version) missed a profile edit that changed just `context`,
+    so the panel could set a window and the running worker kept compacting against the old one -
+    prove_compaction.py's worker-sees-our-limit arm is what caught it.
+    """
+    refresh_profiles()
+    profiles = STATE.get('profiles') or {}
+    if name is None:
+        return {k: dict(v) for k, v in profiles.items()}
+    return dict(profiles.get(name) or {})
 
 
 def invalidate_profile(name):
