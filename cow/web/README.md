@@ -71,6 +71,32 @@ browser --HTTPS/SSO--> nginx --auth_request--> SSO verifier
 * goose still enforces Origin (`crates/goose/src/acp/transport/mod.rs` `enforce_websocket_origin`), so
   the gateway runs workers with `--allowed-origin <public origin>`.
 
+## The job it exists for: `tools/ipaudit.py`
+
+flare's team does this constantly and LibreChat can't (broken code exec, no geoip DB), so the
+deterministic half is code and the agent only chooses options and interprets the table.
+
+```
+python3 cow/web/tools/ipaudit.py /var/log/mail.log --geo file --db ~/geo/geo.csv --country SG --out md
+```
+
+- Auto-detects **dovecot / exim / postfix / nginx per line** (mixed files are the normal case), extracts
+  IPs, counts, **first/last seen**, the `user=`/`sasl_username=` behind each IP, and excludes private
+  ranges by default.
+- Geo three ways: `--geo file` (a `prefix,country` CSV - deterministic and offline, what the control
+  uses), `--geo api` (batched `ip-api.com`, cached in `--cache`), or `--geo none`. An unresolved IP is
+  **`??` and kept**, never dropped - dropping is how "no SG hits" lies.
+- `--country SG` (repeatable), `--top N`, `--out md|csv|json`, `--write file`,
+  `--include-private`, `--ipv6`, and `--split-under 262000` to print how a big file must be chunked for
+  the caps flare named (262k on the 3.8s, 1m on the 4).
+- `--selftest` is the known-answer control: 11 claims (dedupe, counts, SG filter, most-specific prefix
+  wins, private excluded, users attributed, timestamps captured) - **PASS 11/11 on Windows and 11/11 on
+  Linux/WSL**. That cross-OS run is not ceremony: syslog carries no year, `strptime` fills **1900**, and
+  Windows `.timestamp()` **raises** for pre-1970 - so every dovecot/postfix first/last seen was silently
+  `-` on Windows and looked fine on Linux.
+- Shipped to the agent as a skill: `cow/linux/assets/skills/ip-audit/SKILL.md` (installed by
+  `cow/linux/bootstrap.sh`), whose whole point is "do not hand-roll regexes over a log".
+
 ## Not done yet (do not quote as done)
 
 - **Click-through chat in the browser.** The transport is proven from a browser-shaped client and the UI
@@ -83,3 +109,14 @@ browser --HTTPS/SSO--> nginx --auth_request--> SSO verifier
   big files under the model context caps flare named (262k on the 3.8s, 1m on 4).
 - `dist/` is gitignored; `build_ui.sh` (clone `formulahendry/acp-ui` @ cd9c3cb464a4, apply the patch,
   `npm run build:web`) is still to be written before this is reproducible on a fresh box.
+
+## Needs from Shane (blocking, one line each)
+
+- **Which SSO** sits at sg.gs (Authelia / Authentik / Keycloak / Cloudflare Access / LDAP)? nginx needs a
+  verify endpoint that returns `X-Auth-Request-User`.
+- **Which box** runs this (there is proxmox at sg1/sg2 and `gitlab.sg.gs`; flare is adding SSH keys to the
+  vllm boxes gpu001-003.kenshin.sg).
+- **The sample log** he pasted in Discord ("that text file just can't be used on a public AI") - the
+  parser set is proven against synthetic lines with pinned answers; the real formats are the next test.
+- **A MaxMind license key** (free) if we want offline GeoLite2 on the server; otherwise `--geo api` runs
+  on ip-api.com with a cache.
