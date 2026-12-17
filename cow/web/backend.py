@@ -606,7 +606,7 @@ def ensure_session(user, profile_name, cwd=None, mode=None):
     return sid
 
 
-def redial_session(user, sid):
+def redial_session(user, sid, force=False):
     """Give a session a live worker, or hand back the one it already has.
 
     A session holds an Acp bound to ONE worker's port. An admin edit in Settings > Models (or a crash)
@@ -626,7 +626,7 @@ def redial_session(user, sid):
         log(f'WARNING: could not re-resolve a worker for session {sid} ({e!r}); keeping the old client')
         return s.get('acp')
     acp_old = s.get('acp')
-    if acp_old is not None and getattr(acp_old, 'port', None) == w['port'] \
+    if not force and acp_old is not None and getattr(acp_old, 'port', None) == w['port'] \
             and getattr(acp_old, 'key', None) == w['key']:
         return acp_old
 
@@ -752,13 +752,33 @@ def start_prompt(user, sid, text):
         else:
             with LOCK:
                 JOBS[job_id]['state'] = 'running'
+        def ask(client, secs):
+            return client.request('session/prompt', params, timeout=secs)
+
         try:
-            r = acp.request('session/prompt', params, timeout=600)
+            try:
+                r = ask(acp, 600)
+                failed = bool(r.get('error'))
+            except Exception as e:
+                log(f'session/prompt on {sid} raised {e!r}; re-dialling once and retrying')
+                r, failed = None, True
+            if failed or r is None:
+                # One retry, over a FRESH client. Measured: the first turn after an admin edit killed this
+                # session's worker sat until my control gave up at 300s - the connection belonged to the
+                # dead process, so nothing could answer it. Forcing the re-dial (not just when the port
+                # differs) is what turns that into a slow-but-successful message.
+                try:
+                    acp = redial_session(user, sid, force=True) or acp
+                    r = ask(acp, 180)
+                except Exception as e2:
+                    with LOCK:
+                        JOBS[job_id]['error'] = f'{repr(e2)[:160]} (after one re-dial)'
+                    return
             with LOCK:
                 j = JOBS[job_id]
-                j['events'].append({'seq': len(j['events']), 'event': 'result', 'result': r.get('result'),
-                                    'error': r.get('error')})
-                if r.get('error'):
+                j['events'].append({'seq': len(j['events']), 'event': 'result', 'result': (r or {}).get('result'),
+                                    'error': (r or {}).get('error')})
+                if (r or {}).get('error'):
                     j['error'] = str(r['error'].get('message'))[:200]
         except Exception as e:
             with LOCK:
@@ -1030,7 +1050,9 @@ class Handler(BaseHTTPRequestHandler):
         return self.serve_ui(path)
 
     def do_POST(self):
-        path = urllib.parse.urlparse(self.path).path
+        parsed_post = urllib.parse.urlparse(self.path)
+        path = parsed_post.path
+        q = urllib.parse.parse_qs(parsed_post.query)   # /api/internal/drop-workers?profile= reads this
         user = current_user(self)
         if path == '/api/profile':
             # The composer's model chip switching profiles. Applied from the NEXT message on: an
@@ -1094,6 +1116,29 @@ class Handler(BaseHTTPRequestHandler):
             b = self._json_body()
             ok = answer_permission(user, m.group(1), b.get('request_id'), b.get('option_id'))
             return self._send(200 if ok else 404, json.dumps({'answered': ok}))
+        if path == '/api/internal/drop-workers':
+            # The mirror of the gateway's /gateway/internal/drop, for THIS process's worker cache. The two
+            # services each import gateway.py as a library, so each holds its own WORKERS dict; the browser
+            # path needs the gateway to drop, and this path (our own page, /api/sessions jobs) needs the
+            # backend. Loopback + optional shared token, because a drop interrupts a live agent.
+            peer = str(getattr(self, 'client_address', ('',))[0] or '')
+            if not peer.startswith('127.') and peer not in ('::1', 'localhost'):
+                return self._send(403, '{"error":"loopback only"}')
+            tok = (os.environ.get('GOOSE_WEB_INTERNAL_TOKEN') or '').strip()
+            if tok and self.headers.get('X-Cow-Internal') != tok:
+                return self._send(401, '{"error":"bad token"}')
+            prof = (q.get('profile') or [''])[0]
+            if not prof or prof == '*':
+                return self._send(400, json.dumps({'error': 'profile required, and not *'}))
+            reload_profiles(force=True)          # the file is the truth; the workers must match it
+            dropped = 0
+            try:
+                dropped = gateway.invalidate_profile(prof)
+            except Exception as e:
+                log(f'WARNING: internal drop-workers for {prof} failed ({e!r})')
+            # a session whose worker just went away re-dials on its next prompt (redial_session)
+            log(f'internal drop-workers profile={prof} dropped={dropped}')
+            return self._send(200, json.dumps({'dropped': dropped, 'profile': prof}))
         if path == '/api/logout':
             return self._send(200, '{"ok":true}')
         return self._send(404, '{"error":"not found"}')
