@@ -1,0 +1,51 @@
+# goose-web - systemd unit for the team GUI box (Linux, no container)
+#
+# Two decisions in here that are about the brief's security rules, not tidiness:
+#   User=goose-web + HOME=/var/lib/goose-web/empty  -> the agent runs as an account with NO ssh keys and
+#       no credentials for any SG.GS host. If a tool is ever tricked into looking for a key, it finds
+#       an empty directory instead of a fleet key.
+#   ProtectSystem=strict + ReadWritePaths only under /srv/goose-web -> a runaway tool cannot write over
+#       the OS. The per-user GOOSE_PATH_ROOT homes live there and are the only writable ground.
+# It binds LAN-only by default; public exposure is the load balancer's job later (trust X-Forwarded-*
+# only from the LB address, which backend.py takes as --trusted-lb).
+
+[Unit]
+Description=goose team web (backend + static UI, talks ACP to per-user goose serve workers)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=goose-web
+Group=goose-web
+WorkingDirectory=/opt/goose-web
+Environment=HOME=/var/lib/goose-web/empty
+Environment=XDG_CACHE_HOME=/var/lib/goose-web/cache
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-/etc/default/goose-web
+ExecStart=/usr/bin/python3 /opt/goose-web/backend.py \
+    --homes /srv/goose-web/homes \
+    --profiles /etc/goose-web/profiles.yaml \
+    --ui /opt/goose-web/ui \
+    --bind ${GOOSE_WEB_BIND:-10.0.0.0/24} \
+    --port ${GOOSE_WEB_PORT:-3280} \
+    ${GOOSE_WEB_OIDC:+--oidc ${GOOSE_WEB_OIDC}} \
+    ${GOOSE_WEB_ISSUER:+--issuer ${GOOSE_WEB_ISSUER}} \
+    ${GOOSE_WEB_CLIENT:+--client-id ${GOOSE_WEB_CLIENT}} \
+    ${GOOSE_WEB_DEV_USER:+--dev-user ${GOOSE_WEB_DEV_USER}}
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=yes
+ReadWritePaths=/srv/goose-web /var/lib/goose-web
+StateDirectory=goose-web
+MemoryHigh=6G
+MemoryMax=7G
+TasksMax=4096
+
+[Install]
+WantedBy=multi-user.target
