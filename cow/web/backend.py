@@ -1142,6 +1142,20 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _drain_body(self, n):
+        """Throw a request body away without holding it, so a refusal can still be answered on a
+        keep-alive connection. Bounded by what the client declared; a lie there costs us a read loop."""
+        left = max(0, int(n or 0))
+        while left > 0:
+            chunk = min(left, 256 * 1024)
+            try:
+                got = self.rfile.read(chunk)
+            except Exception:
+                break
+            if not got:
+                break
+            left -= len(got)
+
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         path, q = u.path, urllib.parse.parse_qs(u.query)
@@ -1348,6 +1362,10 @@ class Handler(BaseHTTPRequestHandler):
             if declared > int(MAX_UPLOAD_BYTES * 4 / 3) + 8192:
                 log(f'{user} tried to upload {declared} bytes of JSON (cap '
                     f'{MAX_UPLOAD_BYTES} bytes of file); refused')
+                # Answer on a keep-alive connection only AFTER the request body is consumed, or the client
+                # is left holding a half-written request and never sees this answer (measured: a 27 MB POST
+                # raised a connection error instead of returning our message). Drained, never buffered.
+                self._drain_body(declared)
                 self._send(413, json.dumps({'error': too_big(int(declared * 3 / 4))}))
                 return
             b = self._json_body()

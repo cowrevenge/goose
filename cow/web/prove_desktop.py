@@ -445,7 +445,15 @@ def main():
         offered = [h for h in HIDDEN if h in st.get('buttons', [])]
         note('sidebar-trimmed', not offered, f'still offered={offered}')
         note('image-chip-inert', st.get('image_disabled'), f'chip says {st.get("image_text")!r}')
-        note('model-chip', str(st.get('chip') or '').startswith('sg.gs/'), st.get('chip'))
+        # the chip label is filled by an async /api/profiles, so read it until it lands - a single early
+        # read once printed chip=None and 'failed' a feature that was working
+        chip = str(st.get('chip') or '')
+        for _ in range(12):
+            if chip.startswith('sg.gs/'):
+                break
+            time.sleep(1.5)
+            chip = str((json.loads(cdp.eval(JS_STATE) or '{}')).get('chip') or '')
+        note('model-chip', chip.startswith('sg.gs/'), chip)
         # open it: Radix menus answer POINTER events, not a bare .click() (that produced items=[] and
         # nearly convinced me the chip was broken)
         box = cdp.eval("""(() => {const c=document.querySelector('[data-testid=web-model-chip]');
@@ -647,8 +655,15 @@ def main():
                  f'tabs={s1.get("tabs")}')
 
             print('  ..', click_text('tab', 'Models'), flush=True)
-            time.sleep(1.5)
+            # the panel fetches /api/admin/profiles, so poll for the rows instead of reading once: an empty
+            # read here once 'proved' the panel was broken when it was only slow (and the hint arm below
+            # silently reported [] too)
             s2 = json.loads(cdp.eval(js) or '{}')
+            for _ in range(10):
+                if (s2.get('team_rows') or []) and s2.get('has_save'):
+                    break
+                time.sleep(1.5)
+                s2 = json.loads(cdp.eval(js) or '{}')
             want_rows = {f'team-model-row-{n}' for n in names_before}
             note('settings-models-ours',
                  want_rows.issubset(set(s2.get('team_rows') or []))
@@ -1382,32 +1397,40 @@ def main():
         with open(big_local, 'wb') as fh:                     # 27 MB, over the 25 MB default
             fh.write(b'x' * 1024 * 1024 * 27)
         try:
+            go_hub('the size check')
             print('  ..', set_attach_files([big_local]), flush=True)
-            time.sleep(4.0)
-            body_big = cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
-            row_big = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('attachment_row') or ''
-            said = 'too big' in body_big.lower() or 'too big' in row_big.lower()
+            # poll: the refusal is a toast AND a row, and toasts are transient. One 4s sleep read an EMPTY
+            # body once (the page was mid-render), which would have failed a working feature.
+            said, body_big, row_big = False, '', ''
+            for _ in range(14):
+                time.sleep(1.0)
+                body_big = cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
+                row_big = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('attachment_row') or ''
+                if 'too big' in body_big.lower() or 'too big' in row_big.lower():
+                    said = True
+                    break
             code, payload = api_json(a.url, '/api/files', user='staff01')
             rows = (payload or {}).get('files') or []
             stored = any(BIG_STEM in (r.get('name') or '') for r in rows)
             note('attach-too-big-tells-the-user', said and not stored,
-                 f'said-too-big={said} stored-anyway={stored} text={body_big[-220:]!r}')
+                 f'said-too-big={said} stored-anyway={stored} page_chars={len(body_big)} '
+                 f'row={row_big[:120]!r} tail={body_big[-200:]!r}')
         except Exception as e:
-            note('attach-too-big-tells-the-user', False, f'probe raised {e!r}')
+            note('attach-too-big-tells-the-user', False, f'probe raised {type(e).__name__}: {e!r}')
 
         # and the SERVER must refuse the same file from a client that never checked
         server_refused, refused_detail = False, ''
         try:
             with open(big_local, 'rb') as fh:
                 blob = fh.read()
-            code, payload = api_json(a.url, '/api/attachments', user='staff01', method='POST',
+            code, payload = api_json(a.base, '/api/attachments', user='staff01', method='POST',
                                      body={'name': f'{BIG_STEM}-direct.txt',
                                            'content_base64': base64.b64encode(blob).decode()},
-                                     timeout=120)
-            refused_detail = f'{code} {str(payload)[:160]}'
+                                     timeout=180)
+            refused_detail = f'{code} {str(payload)[:200]}'
             server_refused = code in (400, 413) and 'too big' in str(payload).lower()
         except Exception as e:
-            refused_detail = repr(e)[:180]
+            refused_detail = f'{type(e).__name__}: {e!r}'[:220]
         note('server-refuses-an-oversized-upload', server_refused, refused_detail)
         try:
             os.remove(big_local)
