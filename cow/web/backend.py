@@ -771,7 +771,7 @@ def main():
     # The same probe the greyed-out dropdown uses, printed once at startup so 'why is Fast unavailable'
     # is answered by the journal instead of by a user's report.
     for p in CONFIG['profiles']:
-        ok, why = probe_health(p['host'], (p.get('health') or {}).get('timeout_s', 4))
+        ok, why = probe_health(p, (p.get('health') or {}).get('timeout_s', 4))
         log(f'profile {p["name"]:<8} {p["host"]} -> {"reachable" if ok else why}')
         if not ok:
             log(f'  model for {p["name"]} could not be confirmed: {why}')
