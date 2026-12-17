@@ -22,6 +22,10 @@ WorkingDirectory=/opt/goose-web
 Environment=HOME=/var/lib/goose-web/empty
 Environment=XDG_CACHE_HOME=/var/lib/goose-web/cache
 Environment=PYTHONUNBUFFERED=1
+# Our goose binary is staged next to the app so the service does not depend on anything being on PATH,
+# and GOOSE_BIN names it explicitly for backend.py's find_goose().
+Environment=PATH=/opt/goose-web/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=GOOSE_BIN=/opt/goose-web/bin/goose
 EnvironmentFile=-/etc/default/goose-web
 ExecStart=/usr/bin/python3 /opt/goose-web/backend.py \
     --homes /srv/goose-web/homes \

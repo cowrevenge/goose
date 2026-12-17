@@ -6,6 +6,13 @@
 # service needs backend.py, and starting something that cannot serve would just page someone.
 # Config under /etc is never overwritten unless --force (so an operator's profiles.yaml survives an
 # upgrade - the thing that bites people on re-runs).
+#
+# Two inputs the box cannot fetch by itself, both passed in rather than guessed:
+#   GOOSE_TGZ=/path/goose-cow-<ver>-linux-x64.tar.gz   our own artifact, staged to $OPT/bin/goose.
+#       The box has no GitHub credential, so we do not pretend it can download a release.
+#   GOOSE_WEB_VENV=/home/<user>/webui-venv              a venv holding PyYAML. backend.py imports yaml,
+#       and Ubuntu's system python has no pip by default, so we add PYTHONPATH to the environment file
+#       instead of installing packages into the system interpreter under a system service.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -38,6 +45,25 @@ for f in gateway.py fake_llm.py prove_goose_web.py prove_browser.py backend.py p
 done
 install -m 0644 "$SRC/tools/ipaudit.py" "$OPT/tools/"
 install -m 0755 "$SRC/deploy/preflight.sh" "$OPT/deploy/"
+install -m 0644 "$SRC/README.md" "$OPT/" 2>/dev/null || true
+install -m 0644 "$SRC/BRIEF.md" "$OPT/" 2>/dev/null || true
+
+say 'goose binary (the one the workers run)'
+install -d -m 0755 "$OPT/bin"
+if [ -n "${GOOSE_TGZ:-}" ] && [ -f "${GOOSE_TGZ}" ]; then
+  tmp=$(mktemp -d)
+  tar -xzf "$GOOSE_TGZ" -C "$tmp" || fail "could not unpack $GOOSE_TGZ"
+  found=$(find "$tmp" -type f -name goose | head -1)
+  [ -n "$found" ] || fail "$GOOSE_TGZ has no goose binary in it"
+  install -m 0755 "$found" "$OPT/bin/goose"
+  rm -rf "$tmp"
+  echo "  staged $OPT/bin/goose from ${GOOSE_TGZ}"
+elif [ -x "$OPT/bin/goose" ]; then
+  echo "  kept the existing $OPT/bin/goose"
+else
+  echo "  NOT PRESENT: pass GOOSE_TGZ=/path/goose-cow-<ver>-linux-x64.tar.gz and re-run,"
+  echo "  or put a goose on PATH. Workers cannot start without it (preflight will say so)."
+fi
 
 say 'config (never clobbered without --force)'
 if [ -f "$ETC/profiles.yaml" ] && [ $FORCE -eq 0 ]; then
@@ -52,9 +78,11 @@ if [ ! -f /etc/default/goose-web ]; then
 # LAN-only by default. backend.py REFUSES --dev-user with a non-LAN bind.
 GOOSE_WEB_BIND=10.0.0.0/24
 GOOSE_WEB_PORT=3280
+# The goose binary the per-user workers run (staged by this script from GOOSE_TGZ).
+GOOSE_BIN=/opt/goose-web/bin/goose
 # OIDC (Keycloak on the devops cluster). Leave DEV_USER set to stay in dev mode without SSO.
-#GOOSE_WEB_OIDC=https://auth.sg.gs/realms/sggs/.well-known/openid-configuration
-#GOOSE_WEB_ISSUER=https://auth.sg.gs/realms/sggs
+#GOOSE_WEB_OIDC=http://10.0.0.90:32080/realms/sggs/.well-known/openid-configuration
+#GOOSE_WEB_ISSUER=http://10.0.0.90:32080/realms/sggs
 #GOOSE_WEB_CLIENT=goose-web
 #GOOSE_WEB_CLIENT_SECRET=
 GOOSE_WEB_DEV_USER=
@@ -62,6 +90,27 @@ ENV
   echo "  wrote /etc/default/goose-web"
 else
   echo "  kept /etc/default/goose-web"
+fi
+# Make sure GOOSE_BIN is present even in a file written by an earlier version of this script, and record
+# the venv we were given so backend.py can import PyYAML without touching the system interpreter.
+grep -q '^GOOSE_BIN=' /etc/default/goose-web || echo 'GOOSE_BIN=/opt/goose-web/bin/goose' >> /etc/default/goose-web
+if [ -n "${GOOSE_WEB_VENV:-}" ]; then
+  SP=$(ls -d "$GOOSE_WEB_VENV"/lib/python3.*/site-packages 2>/dev/null | head -1)
+  [ -n "$SP" ] || fail "GOOSE_WEB_VENV=$GOOSE_WEB_VENV has no lib/python3.*/site-packages"
+  grep -q '^PYTHONPATH=' /etc/default/goose-web || echo "PYTHONPATH=$SP" >> /etc/default/goose-web
+  echo "  PYTHONPATH=$SP (so the service imports PyYAML from the venv, not the system python)"
+fi
+
+say 'python deps for the service'
+if [ -n "${GOOSE_WEB_VENV:-}" ]; then
+  SP=$(ls -d "$GOOSE_WEB_VENV"/lib/python3.*/site-packages 2>/dev/null | head -1)
+  PYTHONPATH="$SP" python3 -c 'import yaml' 2>/dev/null \
+    && echo "  yaml: OK from $SP" \
+    || echo "  yaml: MISSING in that venv - $GOOSE_WEB_VENV/bin/pip install pyyaml before starting"
+else
+  python3 -c 'import yaml' 2>/dev/null \
+    && echo '  yaml: OK from the system python' \
+    || echo '  yaml: MISSING from the system python - sudo apt-get install -y python3-yaml, or pass GOOSE_WEB_VENV=<venv>'
 fi
 
 say 'systemd unit'
@@ -74,7 +123,7 @@ chown -R "$USER_NAME:$USER_NAME" "$STATE" /var/lib/goose-web
 chown -R root:"$USER_NAME" "$ETC" && chmod 0640 "$ETC"/* 2>/dev/null || true
 
 say 'preflight on this box'
-bash "$OPT/deploy/preflight.sh"
+GOOSE="$OPT/bin/goose" bash "$OPT/deploy/preflight.sh"
 rc=$?
 echo
 echo "installed to $OPT (preflight rc=$rc)"

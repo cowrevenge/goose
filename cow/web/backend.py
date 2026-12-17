@@ -34,6 +34,7 @@ import os
 import queue
 import re
 import secrets
+import shutil
 import threading
 import time
 import urllib.parse
@@ -711,10 +712,32 @@ class Handler(BaseHTTPRequestHandler):
                           extra={'Cache-Control': 'no-cache'})
 
 
+def startup_checks(a):
+    """Fail HERE, in the journal, with the fix in the message.
+
+    Each of these was a confusing failure on the real box: Ubuntu's system python has no PyYAML, and a
+    service account does not have our goose binary on its PATH. Discovered at the first chat, both look
+    like 'the model is broken'; discovered here they name the command to run.
+    """
+    try:
+        import yaml  # noqa: F401  - the one third-party import in this file
+    except ImportError:
+        raise SystemExit('FATAL: PyYAML is missing. sudo apt-get install -y python3-yaml, or put it in '
+                         'the venv that PYTHONPATH names (see /etc/default/goose-web).')
+    goose = a.goose or ''
+    if not (goose and (os.path.exists(goose) or shutil.which(goose))):
+        raise SystemExit('FATAL: no goose binary. Set GOOSE_BIN=/opt/goose-web/bin/goose in '
+                         '/etc/default/goose-web, or stage it with GOOSE_TGZ=<our linux artifact> '
+                         'bash deploy/install.sh.')
+    log(f'goose binary: {goose}')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=3280)
-    ap.add_argument('--goose', required=True)
+    # The unit does not pass --goose: a service account has no login PATH, so the binary location comes
+    # from GOOSE_BIN in the environment file (staged by deploy/install.sh) and this is only the fallback.
+    ap.add_argument('--goose', default=os.environ.get('GOOSE_BIN') or shutil.which('goose') or '')
     ap.add_argument('--homes', required=True)
     ap.add_argument('--profiles', required=True)
     ap.add_argument('--ui', default='')
@@ -735,6 +758,7 @@ def main():
                    'client_id': a.client_id, 'dev_user': a.dev_user})
     gateway.STATE['goose'] = a.goose
     gateway.STATE['homes'] = a.homes
+    startup_checks(a)
 
     if a.dev_user and not is_lan(a.bind if '/' not in a.bind else '10.0.0.1'):
         raise SystemExit(f'FATAL: --dev-user with a non-LAN bind ({a.bind}) would hand goose to the '
@@ -743,6 +767,14 @@ def main():
         log(f'DEV MODE: every request is {a.dev_user!r}; LAN bind only ({a.bind})')
     if not a.dev_user and not a.oidc:
         log('WARNING: no --oidc and no --dev-user; only an SSO header from nginx will identify users')
+
+    # The same probe the greyed-out dropdown uses, printed once at startup so 'why is Fast unavailable'
+    # is answered by the journal instead of by a user's report.
+    for p in CONFIG['profiles']:
+        ok, why = probe_health(p['host'], (p.get('health') or {}).get('timeout_s', 4))
+        log(f'profile {p["name"]:<8} {p["host"]} -> {"reachable" if ok else why}')
+        if not ok:
+            log(f'  model for {p["name"]} could not be confirmed: {why}')
 
     srv = ThreadingHTTPServer(('0.0.0.0', a.port), Handler)
     log(f'listening on 0.0.0.0:{a.port}  ui={a.ui or "(none)"}  profiles='
