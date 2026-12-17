@@ -69,8 +69,12 @@ JS_STATE = r"""(() => {
   const inComposer = (e) => !!e.closest('form');
   const buttons = Array.from(document.querySelectorAll('button')).map(t).filter(Boolean);
   const bodyText = document.body.innerText || '';
-  const agentHas = (needle) => Array.from(document.querySelectorAll('div,p,span,pre'))
-      .filter(e => !inComposer(e)).some(e => (e.innerText || '').includes(needle));
+  // Occurrences at LEAF level, so the user's own bubble cannot satisfy an arm meant to prove the
+  // AGENT answered (this exact false pass bit the simple page's control earlier).
+  const leafHits = (needle) => Array.from(document.querySelectorAll('div,p,span,pre,li'))
+      .filter(e => !inComposer(e))
+      .filter(e => (e.innerText || '').includes(needle))
+      .filter(e => !Array.from(e.children).some(c => (c.innerText || '').includes(needle))).length;
   const toolRow = Array.from(document.querySelectorAll('div,button'))
       .filter(e => !inComposer(e))
       .filter(e => /^(Ran|Edited|Used)\b/i.test((e.innerText || '').trim().slice(0, 40)))
@@ -81,9 +85,9 @@ JS_STATE = r"""(() => {
   return JSON.stringify({
     buttons,
     editables: Array.from(document.querySelectorAll('textarea,[contenteditable=true]')).length,
-    agent_reply: agentHas(%TOKEN%),
+    agent_reply: leafHits(%TOKEN%) >= 2,
     tool_rows: toolRow.slice(0, 6),
-    has_cmd_output: agentHas(%CMD%),
+    has_cmd_output: leafHits(%CMD%) >= 2,
     copy_buttons: copyBtns,
     image_disabled: !!(img && (img.getAttribute('data-disabled-by-admin') === 'true'
                                || img.getAttribute('aria-disabled') === 'true')),
@@ -215,6 +219,18 @@ def main():
               flush=True)
         print(f'  .. transport evidence: websockets={ws_seen} acp_http={net_seen[:6]}', flush=True)
 
+        # Second chance, and the deterministic one: the web build's own submit seam
+        # (window.__gooseWebSend from src/web/webSubmit.ts) runs Desktop's createSession +
+        # ADD_ACTIVE_SESSION, so a real turn starts without depending on synthetic keystrokes.
+        hook = cdp.eval(r"""(async () => {
+          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+          try {
+            const id = await window.__gooseWebSend(%TXT%, []);
+            return 'hook started session=' + String(id).slice(0, 24);
+          } catch (e) { return 'hook failed: ' + String(e).slice(0, 140); }
+        })()""".replace('%TXT%', json.dumps(text)))
+        print(f'  .. submit: {hook}', flush=True)
+
         deadline = time.time() + a.timeout
         last = {}
         while time.time() < deadline:
@@ -256,8 +272,8 @@ def main():
         print(f'  .. page says: {str(d.get("body_tail"))[:600]}', flush=True)
 
         note('agent-replies', last.get('agent_reply'), f'token {REPLY_TOKEN} outside the composer')
-        note('tools-ran', bool(last.get('tool_rows')) or last.get('has_cmd_output'),
-             f'rows={last.get("tool_rows")} cmd_output={last.get("has_cmd_output")}')
+        note('tools-ran', bool(last.get('tool_rows')) and last.get('has_cmd_output'),
+             f'rows={last.get("tool_rows")} cmd_output_leaves={last.get("has_cmd_output")}')
         print(f'  .. copy buttons on the page: {last.get("copy_buttons")}; '
               f'collapsible nodes: {last.get("thinking_blocks")}')
 

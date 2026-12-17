@@ -15,9 +15,12 @@ import SuspenseLoader from '../suspense-loader';
 import { applyThemeTokens } from '../theme/theme-tokens';
 import { currentLocale, currentMessageLocale, loadMessages } from '../i18n';
 import { installElectronShim } from './preloadShim';
+import { installWebSubmit } from './webSubmit';
 
 // Before anything reads window.electron (theme tokens call getSetting).
 installElectronShim();
+// One documented entry point for automation and deep links (see webSubmit.ts).
+installWebSubmit();
 
 interface Boot {
   apiBase: string;

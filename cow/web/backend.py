@@ -573,7 +573,11 @@ class Handler(BaseHTTPRequestHandler):
             user = current_user(self)
             if not user:
                 return self._send(401, '{"error":"sign in"}')
-            return self._send(200, json.dumps({'apiBase': '', 'user': user}))
+            return self._send(200, json.dumps({'apiBase': '', 'user': user,
+                                               # the agent's working directory on THIS box, decided by us
+                                               # (goose requires an absolute path; the per-user home is the
+                                               # honest one and is already writable by the worker)
+                                               'workingDir': os.path.join(CONFIG['homes'], user)}))
         if path == '/api/acp-info':
             # Desktop's renderer calls window.electron.getAcpConnectionInfo() and dials this URL
             # (acp/acpConnection.ts:142). It is our gateway's socket, keyed to THIS user and their
