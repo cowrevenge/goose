@@ -13,6 +13,15 @@ WEB = r'C:\goose-src\cow\web'
 PIDF = os.path.join(WEB, 'run_ctl.pid')
 LOGF = os.path.join(WEB, 'run_ctl.log')
 
+# the POLL can die on the very line it is reporting: a control that prints a page chip (?? U+1F4C4)
+# blows up my cp1252 console in poll() -> print(l) and the run looks hung with no output. Replace, do
+# not raise; the log file itself is already utf-8.
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+
 
 def start(script, args=()):
     log = open(LOGF, 'w', encoding='utf-8', errors='replace')

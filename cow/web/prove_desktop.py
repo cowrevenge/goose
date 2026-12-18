@@ -1954,6 +1954,20 @@ def main():
         # ---- 'this "goose" logo points to goose website and is in the way of stuff. simply find and delete
         # it.' It was an <a href=https://goose-docs.ai> absolutely positioned top-right at z-[60], i.e. on
         # top of the Chat-files button. Two claims: it is gone, and the button under it can actually be hit.
+        # 'covered' is only a claim about the WATERMARK while nothing else is open. The Chat-files drawer is
+        # z-40 and the toggle is z-30, so a panel an EARLIER arm left open legitimately covers it and offers
+        # its own close button - build/covered_probe.py measured exactly that (CLOSED covered=false, OPEN
+        # covered=true topmost=BUTTON#web-files-close, RECLOSED covered=false). Close everything, wait until
+        # the page agrees, then measure; if a panel will not shut, say so instead of blaming the watermark.
+        shut_wm = 0
+        for _try in range(6):
+            cdp.eval(r"""(() => { window.dispatchEvent(new CustomEvent('cow:files-panel-close'));
+                                  return 'closed'; })()""")
+            time.sleep(0.7)
+            shut_wm = int(cdp.eval(
+                r"""(() => document.querySelectorAll('[data-testid=web-files-panel]').length)()""") or 0)
+            if shut_wm == 0:
+                break
         wm = json.loads(cdp.eval(r"""(() => {
           const links = Array.from(document.querySelectorAll('a[href*="goose-docs.ai"]'));
           const t = document.querySelector('[data-testid=web-files-toggle]');
@@ -1968,9 +1982,9 @@ def main():
           }
           return JSON.stringify({ links: links.length, toggle: !!t, covered, top }); })()""") or '{}')
         note('goose-watermark-gone-and-button-reachable',
-             wm.get('links') == 0 and wm.get('toggle') and wm.get('covered') is False,
+             wm.get('links') == 0 and wm.get('toggle') and wm.get('covered') is False and shut_wm == 0,
              f'watermark_links={wm.get("links")} toggle={wm.get("toggle")} '
-             f'covered={wm.get("covered")} topmost={wm.get("top")}')
+             f'covered={wm.get("covered")} topmost={wm.get("top")} panels_open={shut_wm}')
 
         # ---- the composer line must NOT be a user-wide list any more
         composer_strip = cdp.eval(r"""(() => {
