@@ -33,6 +33,11 @@ export default function WebAdminLauncher() {
   if (!admin) return null;
   return (
     <>
+      {/* The Team button lives on the RIGHT of the chat bar, next to Chat files - not in the top-left
+          corner. It used to sit at `left-3 top-3`, which is exactly where Desktop paints its own
+          navigation-collapse button (`zIndex: Z_INDEX.HEADER`), so the two icons overlapped and the drawer
+          looked buried (Shane, 18 Dec, screenshot of the sidebar header). The chat bar's right edge is
+          free, it is where the other panel toggle already lives, and it does not fight Desktop's chrome. */}
       <button
         type="button"
         title="Team"
@@ -42,7 +47,7 @@ export default function WebAdminLauncher() {
           setOpen((v) => !v);
           window.dispatchEvent(new CustomEvent('cow:files-panel-close'));
         }}
-        className="absolute left-3 top-3 z-30 rounded-md border border-border/60 bg-background/70 p-1.5 text-muted-foreground backdrop-blur transition-colors hover:bg-muted/70 hover:text-foreground"
+        className="absolute right-16 top-3 z-30 rounded-md border border-border/60 bg-background/70 p-1.5 text-muted-foreground backdrop-blur transition-colors hover:bg-muted/70 hover:text-foreground"
       >
         <Users className="h-4 w-4" />
       </button>
