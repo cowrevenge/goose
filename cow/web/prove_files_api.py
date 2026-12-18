@@ -18,7 +18,9 @@ import argparse
 import base64
 import json
 import os
+import shutil
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -168,6 +170,60 @@ def main():
 
     code, _h, mineraw = call(a.base, '/api/sessions', a.user)
     ids_before = {s.get('id') for s in (json.loads(mineraw or b'{}').get('sessions') or [])}
+
+    # 'the chats stay on server/history' is a claim about GOOSE's store, not our record - that is what the
+    # sidebar reloads from. This control runs as root on the box, so ask the store itself. Read the copy
+    # WITH its -wal (opening immutable=1 makes SQLite ignore goose's recent writes and the counts lie -
+    # the mistake cow/web/probe_delete.py made first).
+    def db_rows(sid):
+        import sqlite3
+        base = os.path.join(a.homes, a.user, 'data', 'sessions', 'sessions.db')
+        if not os.path.exists(base):
+            return None
+        tmp = f'/tmp/cow-proof-{os.getpid()}.db'
+        for suffix in ('', '-wal', '-shm'):
+            if os.path.exists(base + suffix):
+                shutil.copy(base + suffix, tmp + suffix)
+            elif os.path.exists(tmp + suffix):
+                os.remove(tmp + suffix)
+        out = [None, None]
+        try:
+            con = sqlite3.connect(tmp)
+            try:
+                out[0] = 1 if con.execute('select 1 from sessions where id = ? limit 1',
+                                          (sid,)).fetchone() else 0
+                try:
+                    out[1] = con.execute('select count(*) from messages where session_id = ?',
+                                         (sid,)).fetchone()[0]
+                except sqlite3.Error:
+                    out[1] = -1          # no such table: say so instead of claiming a purge
+            finally:
+                con.close()
+        except Exception as e:
+            return f'error {e!r}'[:120]
+        finally:
+            for suffix in ('', '-wal', '-shm'):
+                try:
+                    if os.path.exists(tmp + suffix):
+                        os.remove(tmp + suffix)
+                except OSError:
+                    pass
+        return tuple(out)
+
+    before = db_rows(sid2)
+    if not (isinstance(before, tuple) and before[0] == 1):
+        # A chat nobody ever prompted never reached goose's store, so 'was in the store before delete'
+        # would be an arm that cannot fail. Give it a real turn - which is also the only state a staff
+        # member ever deletes a chat from.
+        call(a.base, '/api/sessions/' + urllib.parse.quote(sid2) + '/prompt', a.user,
+             'POST', {'text': 'Reply with the single word HISTORYPROOF and nothing else.'}, timeout=240)
+        deadline = time.time() + 150
+        while time.time() < deadline:
+            b2 = db_rows(sid2)
+            if isinstance(b2, tuple) and b2[0] == 1 and (b2[1] or 0) > 0:
+                before = b2
+                break
+            time.sleep(5)
     code, _h, raw = call(a.base, '/api/sessions/' + urllib.parse.quote(sid2), a.user, 'DELETE')
     out = json.loads(raw or b'{}')
     note('delete-answered', code == 200 and out.get('deleted') == sid2, f'{code} {str(out)[:180]}')
@@ -178,6 +234,15 @@ def main():
     ids_after2 = {s.get('id') for s in (json.loads(mineraw2 or b'{}').get('sessions') or [])}
     note('delete-removed-it-from-the-list', sid2 not in ids_after2 and sid1 in ids_after2,
          f'before={len(ids_before)} after={len(ids_after2)}')
+    note('the-chat-was-in-goose-store-before-delete', isinstance(before, tuple) and before[0] == 1,
+         f'(session, messages)={before}')
+    after = db_rows(sid2)
+    note('delete-purged-it-from-goose-store',
+         isinstance(after, tuple) and after[0] == 0 and after[1] in (0, -1),
+         f'(session, messages)={after} - this is what session/list reads')
+    keep = db_rows(sid1)
+    note('delete-left-the-other-chats-row-alone',
+         isinstance(keep, tuple) and keep[0] == 1, f'other chat still stored={keep}')
 
     print()
     print('VERDICT', 'FILE API OK' if not FAILS else f'FILE API BROKEN: {FAILS}')

@@ -314,12 +314,20 @@ def open_all_panels(cdp):
                                if (b) b.click(); return 'ok'; })(%D%)"""
                  .replace('%D%', str(i)))
         time.sleep(0.6)
-    time.sleep(2.0)
-    return json.loads(cdp.eval(r"""(() => JSON.stringify(
-        Array.from(document.querySelectorAll('[data-testid=web-files-panel]')).map((p) =>
-            Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'))
-                .map((r) => r.getAttribute('data-testid').replace('web-files-row-', '')))))()""")
-        or '[]')
+    # Each click now opens exactly ITS panel (WebFilesPanel filters the event by session id). Wait for the
+    # fetches rather than assuming 2 seconds is enough - a cold /api/files?session= on a fresh chat can be
+    # slower than the panel's first paint, and reading too early looks identical to 'the feature is broken'.
+    panels = []
+    for _ in range(8):
+        time.sleep(1.2)
+        panels = json.loads(cdp.eval(r"""(() => JSON.stringify(
+            Array.from(document.querySelectorAll('[data-testid=web-files-panel]')).map((p) =>
+                Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'))
+                    .map((r) => r.getAttribute('data-testid').replace('web-files-row-', '')))))()""")
+            or '[]')
+        if panels:
+            break
+    return panels
 
 
 def chrome_exe():
@@ -1606,6 +1614,30 @@ def main():
         note('chat-files-panel-counts-what-it-shows',
              any(len(p) >= 1 for p in all_panels), f'panels={all_panels}')
 
+        # THE bug that made all of this invisible: every mounted panel listened to one bare window event,
+        # so a click in chat A also opened chat B's panel - and an even number of clicks (what a control
+        # clicking every toggle produces) left them all shut and looked like a missing feature. One click
+        # must open exactly one panel, the one for THAT chat.
+        cdp.eval(r"""(() => { window.dispatchEvent(new CustomEvent('cow:files-panel-close'));
+                              return 'closed'; })()""")
+        time.sleep(1.2)
+        shut = cdp.eval(r"""(() => document.querySelectorAll('[data-testid=web-files-panel]').length)()""")
+        mounted = cdp.eval(r"""(() => document.querySelectorAll('[data-testid=web-files-toggle]').length)()""")
+        cdp.eval(r"""(() => { const b = document.querySelectorAll('[data-testid=web-files-toggle]')[0];
+                              if (b) b.click(); return b ? 'clicked' : 'no button'; })()""")
+        time.sleep(2.5)
+        solo = json.loads(cdp.eval(r"""(() => JSON.stringify(
+            Array.from(document.querySelectorAll('[data-testid=web-files-panel]')).map((p) =>
+                Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'))
+                    .map((r) => r.getAttribute('data-testid').replace('web-files-row-', '')))))()""")
+            or '[]')
+        # only a page with MORE THAN ONE chat mounted can exercise this - with one toggle the claim is
+        # trivially true, so say in the detail whether the arm was actually testing anything.
+        note('one-click-opens-exactly-one-panel',
+             str(shut) == '0' and len(solo) == 1 and int(mounted or 0) >= 2,
+             f'mounted_chats={mounted} panels_after_close={shut} '
+             f'panels_after_one_click={len(solo)} rows={solo}')
+
         # the composer line must NOT be a user-wide list any more
         composer_strip = cdp.eval(r"""(() => {
           const s = document.querySelector('[data-testid=web-file-strip]');
@@ -1616,8 +1648,20 @@ def main():
         # deleting a chat must remove it SERVER-side. Drive the REAL buttons (Desktop's sidebar rows carry
         # no testid; the delete is a button with aria-label 'Delete chat' behind a confirmation modal), then
         # ask the server what is left - the UI clearing its own list is not evidence of anything.
+        #
+        # And it has to be a list that COULD have been non-empty: browser-created chats never enter our
+        # in-memory SESSIONS_DB (the browser talks ACP to the worker, not to POST /api/sessions), so
+        # /api/sessions is empty for them and 'B is not in it' passes without the delete doing anything. The
+        # two claims that can fail are the FILES (which the harness allocated a folder for) and goose's own
+        # STORE (which is what the sidebar reloads from). Ask both.
         code, mine_before = api_json(a.base, '/api/sessions', user='staff01')
         ids_before = {s.get('id') for s in (mine_before.get('sessions') or [])}
+        _cb, pf_before = api_json(a.base, '/api/files?session=' + urllib.parse.quote(sidB), user='staff01')
+        files_before = [r.get('name') for r in ((pf_before or {}).get('files') or [])]
+        note('the-chat-we-delete-actually-has-a-file',
+             any(FILES_STEM_B in n for n in files_before),
+             f'files in {sidB} before delete={files_before} '
+             '(this is the arm that keeps the next one from passing vacuously)')
         clicked = cdp.eval(r"""(() => {
           const hit = (b) => {
             const t = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') +
@@ -1665,9 +1709,20 @@ def main():
                     _c, pf = api_json(a.base, '/api/files?session=' + urllib.parse.quote(sidB),
                                       user='staff01')
                     files_left = [r.get('name') for r in ((pf or {}).get('files') or [])]
-                    deleted_ok = (sidB not in ids_after) and not files_left
-                    deleted_detail += (f' B_gone={sidB not in ids_after} removed={len(ids_before - ids_after)} '
-                                       f'files_left={files_left}')
+                    # THE claim he made: 'the chats stay on server/history'. So reload the page and look -
+                    # a chat that is really gone does not come back, and this needs no endpoint of ours to
+                    # trust (our /api/sessions only holds backend-created chats and would pass vacuously).
+                    cdp.send('Page.navigate', {'url': a.url})
+                    time.sleep(7)
+                    sidebar = cdp.eval(r"""(() => {
+                      const nav = document.querySelector('nav, [class*=sidebar], [class*=Navigation]')
+                                  || document.body;
+                      return (nav.innerText || '').replace(/\s+/g, ' ').slice(0, 6000); })()""") or ''
+                    back_in_history = BRAVO_MARK in sidebar
+                    deleted_ok = (not files_left) and (not back_in_history) and bool(files_before)
+                    deleted_detail += (f' files_before={files_before} files_left={files_left} '
+                                       f'back_after_reload={back_in_history} '
+                                       f'B_gone_from_our_list={sidB not in ids_after}')
         except Exception as e:
             deleted_detail = f'{type(e).__name__}: {e!r}'[:200]
         note('delete-chat-removes-it-server-side', deleted_ok, deleted_detail or clicked[:120])

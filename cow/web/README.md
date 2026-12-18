@@ -350,6 +350,14 @@ Proved by `two-chats-were-created`, `chat-files-panel-shows-only-this-chats-file
 and **not** B's, and the reverse), `composer-no-longer-lists-all-my-files`, and on the box by
 `files-list-is-scoped-to-one-chat` + `upload-lands-in-the-chat-folder`.
 
+**The event has to carry the session id.** `WebFilesPanel` opens on a window event, and the first version
+used a bare `cow:files-panel-toggle` with no filter - but the pair view keeps **several chats mounted**
+(measured three sets of `web-files-toggle` in the DOM), so one click flipped every chat's panel: opening
+chat A's files also revealed chat B's. It also ate my own control, which clicks every toggle and so closed
+all the panels whenever the mounted count was even - `panels=[]` on a working feature. Opening is now
+matched by session id; closing stays permissive (hiding a panel reveals nothing). Arm:
+`one-click-opens-exactly-one-panel` (requires **two or more** chats mounted, or it would pass trivially).
+
 **Which process owns the folder is the part that was wrong first.** The per-chat folder began life in
 `backend.ensure_session`, which only runs for `POST /api/sessions`. The browser never calls that route:
 `/api/acp-info` hands it the **gateway's** socket (`backend.py:1421` → `ws://<box>:3281/acp`) and Desktop
@@ -371,6 +379,14 @@ a worse surprise than a slightly incomplete panel.
 ### Delete a chat: it has to go
 
 **'the delete chat button clears the user chat.. but the chats stay on server/history... fix that.'**
+The arm that first 'proved' this was lying, and it is worth naming because it is the trap in every arm
+here: it asserted `chat not in /api/sessions`, which is **always empty for browser-created chats** - the
+browser speaks ACP to the worker and never touches our in-memory `SESSIONS_DB`. An arm that cannot be
+non-empty cannot fail. It now requires the chat to **have a file before** the click, then asserts the
+folder is empty **and that the chat does not come back after a real page reload** (the sidebar reloads
+from goose's store, which is the thing he was complaining about). `prove_files_api.py`, which runs as root
+on the box, adds the third question - the sqlite row and its `messages` children, read from a copy made
+**with** the `-wal`.
 Measured first with `cow/web/probe_delete.py`, which speaks ACP to the worker the way the browser does:
 `session/delete` is **answered OK**, `session/list` **still returns the chat**, and the row is still in
 `homes/<user>/data/sessions/sessions.db`. (Read that store with its `-wal`; my first probe opened it

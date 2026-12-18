@@ -78,9 +78,26 @@ export function WebFilesPanel({ sessionId }: { sessionId?: string }) {
   const [failed, setFailed] = useState(false);
 
   // the header button owns the toggle; the panel keeps the state so opening it from the button cannot be
-  // lost by a re-render of the conversation
+  // lost by a re-render of the conversation.
+  //
+  // The event MUST be filtered by session. The pair view keeps several chats mounted (measured: three sets
+  // of web-files-toggle in the DOM), and a bare window event made EVERY mounted panel flip on ONE click -
+  // so clicking 'Chat files' in chat A also opened chat B's panel, and with an even number of chats open
+  // the browser control's own clicks closed them all and it reported an empty panel. That is not a test
+  // problem: a staff member clicking one button must not reveal another conversation's files.
   useEffect(() => {
-    const toggle = () => setOpen((v) => !v);
+    const mine = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail as { sessionId?: string } | undefined;
+      // no detail = a caller that means 'this panel' (there is only one of us), and an empty sessionId on
+      // both sides also matches - but two different chats never match each other.
+      if (!detail || typeof detail.sessionId === 'undefined') return !sessionId;
+      return String(detail.sessionId) === String(sessionId ?? '');
+    };
+    const toggle = (e: Event) => {
+      if (mine(e)) setOpen((v) => !v);
+    };
+    // Closing is permissive on purpose: a caller that says 'close the files panel' without naming a chat
+    // means 'put these away', and hiding a panel reveals nothing. OPENING is the one that must be exact.
     const close = () => setOpen(false);
     window.addEventListener('cow:files-panel-toggle', toggle);
     window.addEventListener('cow:files-panel-close', close);
@@ -88,7 +105,7 @@ export function WebFilesPanel({ sessionId }: { sessionId?: string }) {
       window.removeEventListener('cow:files-panel-toggle', toggle);
       window.removeEventListener('cow:files-panel-close', close);
     };
-  }, []);
+  }, [sessionId]);
 
   const wantChat = scope === 'chat' && !!sessionId;
   const url = useMemo(

@@ -530,7 +530,11 @@ export default function BaseChat({
               data-testid="web-files-toggle"
               title="Chat files"
               aria-label="Chat files"
-              onClick={() => window.dispatchEvent(new CustomEvent('cow:files-panel-toggle'))}
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent('cow:files-panel-toggle', { detail: { sessionId } })
+                )
+              }
               className="absolute right-4 top-3 z-30 rounded-md border border-border/60 bg-background/70 p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               <FolderOpen className="h-4 w-4" />
