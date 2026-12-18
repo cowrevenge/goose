@@ -99,3 +99,7 @@ gooseselftest/
 /crates/oi-kit-bindings/examples/uniffi/kotlin/build/
 
 live-in-desktop-design
+
+# cow/web run_ctl detaches a control so a 12-minute run survives the 298 s shell cap; these are its scratch
+cow/web/run_ctl.pid
+cow/web/run_ctl.log
