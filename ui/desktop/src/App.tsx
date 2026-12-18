@@ -676,7 +676,12 @@ export function AppInner() {
       <RecipeConsentModalContainer />
       <RecipeParamsModalContainer />
       <div className="relative w-screen h-screen overflow-hidden bg-background-secondary flex flex-col">
-        <div className="titlebar-drag-region" />
+        {/* The strip that lets you drag an Electron frameless window by its top. In a browser there is no
+            window of ours to drag, but the div is still position:fixed / top:0 / height:32px / width:100% /
+            z-index:50, so on the web build it was an invisible band swallowing clicks across the whole top
+            of the chat - the browser control caught it covering the Chat-files button (elementFromPoint at
+            the button's own centre returned this div). Desktop keeps it. See WEB.hideTitlebarDrag. */}
+        {!WEB.hideTitlebarDrag && <div className="titlebar-drag-region" />}
         <div style={{ position: 'relative', width: '100%', height: '100%' }}>
           <Routes>
             <Route path="launcher" element={<LauncherView />} />

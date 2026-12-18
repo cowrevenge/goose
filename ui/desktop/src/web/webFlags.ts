@@ -60,6 +60,13 @@ export const WEB = {
    *  of stuff. simply find and delete it', 2026-12-18). Desktop keeps its branding; this is the one place
    *  the web build removes a piece of Desktop's chrome outright. */
   hideWatermark: IS_WEB,
+  /** Web: also drop Desktop's titlebar DRAG STRIP (App.tsx renders `div.titlebar-drag-region`, which
+   *  main.css pins at top:0, height:32px, width:100%, z-index:50). Its job is to let you drag an Electron
+   *  frameless window by its top edge; a browser has no such window, but the div still spanned the whole
+   *  top of the chat and swallowed clicks - the control proved it by calling elementFromPoint at the
+   *  Chat-files button's own centre and getting THAT div back. Same complaint, second offender:
+   *  'in the way of stuff'. Desktop keeps its draggable titlebar. */
+  hideTitlebarDrag: IS_WEB,
   /** Web: the chat's files in a right-hand panel opened from the header (Claude's artifacts shape), listing
    *  ONLY this chat's folder. It replaced a strip above the composer that listed every file the user had
    *  ever uploaded - 'Files from this chat (12)' in a chat with one file (Shane, 2026-12-18). */
