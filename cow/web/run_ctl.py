@@ -16,8 +16,11 @@ LOGF = os.path.join(WEB, 'run_ctl.log')
 
 def start(script, args=()):
     log = open(LOGF, 'w', encoding='utf-8', errors='replace')
+    # PYTHONIOENCODING in the CHILD, not just my shell: a control that prints a 📄 chip from the page
+    # dies on cp1252 (measured: UnicodeEncodeError in note(), taking the whole 12-minute run down).
+    env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1')
     p = subprocess.Popen([sys.executable, '-u', os.path.join(WEB, script), *args],
-                         cwd=WEB, stdout=log, stderr=subprocess.STDOUT,
+                         cwd=WEB, stdout=log, stderr=subprocess.STDOUT, env=env,
                          creationflags=0x08000000)
     open(PIDF, 'w').write(str(p.pid))
     print(f'started {script} pid={p.pid} log={LOGF}', flush=True)

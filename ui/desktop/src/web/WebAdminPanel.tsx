@@ -265,7 +265,7 @@ export default function WebAdminPanel({ open, onClose }: { open: boolean; onClos
               data-testid="web-admin-transcript-banner"
               className="sticky top-0 border-b border-border/60 bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground"
             >
-              read-only · this is <b>{who}</b>&apos;s conversation, not yours
+              read-only · this is <b>{who}</b>&apos;s conversation, not yours · this view is logged
             </div>
             {!turns ? (
               <div className="px-3 py-3 text-xs text-muted-foreground">loading…</div>

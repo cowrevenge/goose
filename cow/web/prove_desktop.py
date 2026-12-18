@@ -78,6 +78,15 @@ import tempfile
 import time
 import urllib.request
 
+# Windows cp1252 has no 📄: a control that prints an attachment chip straight out of the page used to
+# die in its own print() (measured: UnicodeEncodeError in note(), losing a 12-minute run). Reconfigure
+# here as well as in the runner, so the control is safe however it is started.
+try:
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+except Exception:
+    pass
+
 REPLY_TOKEN = 'ZEPHYR77'          # the prompt never contains this string, so any hit is agent-produced
 CMD_MARK = 'TOOLPROOF-42'
 EXT_OFF_MARK = 'EXTOFF'            # used with the developer extension switched OFF
@@ -102,6 +111,87 @@ JS_EXTENSIONS = r"""(() => {
                           x: b.x + b.width / 2, y: b.y + b.height / 2 });
 })()"""
 
+
+def mount_one_composer(cdp, base, sid='', timeout=45):
+    """Reload, then (optionally) open ONE chat, and wait until the page has exactly one composer.
+
+    Why: the pair view keeps previously opened chats mounted (measured nine attach-file-inputs at once),
+    and a file handed to a stale input runs no React handler - the upload silently never happens. With
+    one composer, "the composer" means the chat we are testing.
+    """
+    cdp.send('Page.navigate', {'url': base.rstrip('/') + '/'})
+    time.sleep(2.5)
+    if sid:
+        cdp.eval(r"""(() => { window.location.hash = '#/pair?resumeSessionId=' + %S%;
+                              return window.location.hash; })()"""
+                 .replace('%S%', json.dumps(sid)))
+        time.sleep(2.5)
+    n = 0
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            n = int(cdp.eval("document.querySelectorAll('[data-testid=attach-file-input]').length") or 0)
+        except Exception:
+            n = 0
+        if n == 1 or (n >= 1 and not sid):
+            return n
+        time.sleep(1.0)
+    return n
+
+
+def attach_chip_state(cdp, fname, timeout=20):
+    """What the page says about THIS file's chip - including whether the product refused it.
+
+    The refusal is read from the chip/row that carries the file's own name. Reading document.body
+    instead is how an arm accused the product of refusing a file it had uploaded, because a toast from a
+    previous arm still said 'A browser can only send the file itself'.
+    """
+    out = {}
+    end = time.time() + timeout
+    while time.time() < end:
+        js = r"""((nm) => {
+            const t = (e) => (e.innerText || '').replace(/\s+/g, ' ').trim();
+            const inToast = (e) => !!e.closest('[data-sonner-toast],[role=status],[role=alert],[data-testid=toaster]');
+            const rows = Array.from(document.querySelectorAll('[data-testid=attachment-row]'))
+                              .map(t).filter((x) => x.includes(nm));
+            const leaves = Array.from(document.querySelectorAll('div,span'))
+                .filter((e) => !e.children.length && t(e).includes(nm) && !inToast(e)).map(t);
+            const ta = document.querySelector('textarea');
+            const said = rows.concat(leaves).join(' | ');
+            return JSON.stringify({rows: rows.slice(0, 3), leaves: leaves.slice(0, 3),
+                                   composer: ta ? String(ta.value || '').slice(0, 120) : '',
+                                   refused: /browser can only send/i.test(said)});
+        })(%N%)""".replace('%N%', json.dumps(fname))
+        try:
+            out = json.loads(cdp.eval(js, timeout=30, attempts=2) or '{}')
+        except Exception as e:
+            print(f'  .. chip poll raised {repr(e)[:90]}', flush=True)
+            out = {}
+        if out.get('rows') or out.get('leaves'):
+            return out
+        time.sleep(1.5)
+    return out
+
+
+def api_files_for(base, user, session=''):
+    """The backend's own view of the disk - the authority for 'did the file land on the box'."""
+    q = ('?session=' + urllib.parse.quote(session)) if session else ''
+    try:
+        code, payload = api_json(base, '/api/files' + q, user=user, timeout=30)
+    except Exception as e:
+        return 0, [], repr(e)[:120]
+    return code, ((payload or {}).get('files') or []), ''
+
+
+def wait_for_upload(base, user, stem, session='', tries=30, gap=1.5):
+    """Poll until the server lists a file whose name contains `stem`. Returns the row or {}."""
+    for _ in range(tries):
+        _code, rows, _err = api_files_for(base, user, session)
+        hit = [r for r in rows if stem in (r.get('name') or '')]
+        if hit:
+            return hit[0]
+        time.sleep(gap)
+    return {}
 
 def js_page_facts():
     """What the page says about the controls Shane asked for, read from the DOM."""
@@ -1446,17 +1536,34 @@ def main():
         doc_local = os.path.join(attach_dir, f'{DOC_STEM}.doc')
         with open(doc_local, 'wb') as fh:
             fh.write(b'\xd0\xcf\x11\xe0' + b'\x00\x01\x02\x03' * 200)
+        # A binary the browser could only name used to be refused with a reason; now that the file is
+        # UPLOADED the honest expectation flips: it lands on the box as a path the agent can open. It is
+        # dropped in a chat we created through POST /api/sessions so the composer can name that session -
+        # which is the whole point of the feature ('per chat folders, the harness takes care of this').
+        doc_sid = ''
         try:
+            _c, _b = api_json(a.base, '/api/sessions', user=a.user, method='POST',
+                              body={'profile': 'Fast'})
+            doc_sid = (_b or {}).get('session_id') or ''
+        except Exception as e:
+            print('  .. binary chat create raised', repr(e)[:120], flush=True)
+        try:
+            mounted = mount_one_composer(cdp, a.base, doc_sid)
+            print(f'  .. binary: chat {doc_sid} mounted with {mounted} composer(s)', flush=True)
             print('  ..', set_attach_files([doc_local]), flush=True)
-            time.sleep(3.0)
-            row2 = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('attachment_row') or ''
-            body2 = cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
-            refused = ('browser can only send' in row2) or ('browser can only send' in body2)
-            code, payload = api_json(a.base, '/api/files', user=a.user)
-            rows = (payload or {}).get('files') or []
-            on_box = any(DOC_STEM in (r.get('name') or '') for r in rows)
+            chip = attach_chip_state(cdp, f'{DOC_STEM}.doc')
+            refused = bool(chip.get('refused'))
+            row2 = (chip.get('rows') or chip.get('leaves') or [''])[0]
+            uploaded_doc = wait_for_upload(a.base, a.user, DOC_STEM, doc_sid)
+            on_box = bool(uploaded_doc)
+            if not on_box:                      # on the box but not filed under the chat: say so
+                _c2, rows_all, _e2 = api_files_for(a.base, a.user)
+                on_box = any(DOC_STEM in (r.get('name') or '') for r in rows_all)
+                if on_box:
+                    print('  .. binary landed OUTSIDE the chat folder (uploads/)', flush=True)
             note('attach-binary-lands-on-the-box', on_box and not refused,
-                 f'uploaded={on_box} still-refused={refused} row={row2[:120]!r}')
+                 f'uploaded={on_box} in-chat={bool(uploaded_doc)} still-refused={refused} '
+                 f'chip={row2[:120]!r} sid={doc_sid}')
         except Exception as e:
             note('attach-binary-lands-on-the-box', False, f'probe raised {e!r}')
         # clear the chips so the profile-switch arms start from an empty composer
@@ -1476,19 +1583,30 @@ def main():
         up_path_local = os.path.join(attach_dir, f'{UP_STEM}.txt')
         with open(up_path_local, 'w', encoding='utf-8') as fh:
             fh.write(f'the marker is {UP_MARK}\n' + 'filler line\n' * 200)
+        # a chat of its own, and ONE composer mounted, so this file can only be this chat's
+        up_sid = ''
+        try:
+            _c, _b = api_json(a.base, '/api/sessions', user=a.user, method='POST',
+                              body={'profile': 'Fast'})
+            up_sid = (_b or {}).get('session_id') or ''
+        except Exception as e:
+            print('  .. upload chat create raised', repr(e)[:120], flush=True)
+        mounted = mount_one_composer(cdp, a.base, up_sid)
+        print(f'  .. upload: chat {up_sid} mounted with {mounted} composer(s)', flush=True)
         print('  ..', set_attach_files([up_path_local]), flush=True)
-
-        uploaded = {}
-        for _ in range(20):
-            time.sleep(1.5)
-            code, payload = api_json(a.url, '/api/files', user='staff01')
-            rows = (payload or {}).get('files') or []
-            hit = [r for r in rows if UP_STEM in (r.get('name') or '')]
-            if hit:
-                uploaded = hit[0]
-                break
+        chip_up = attach_chip_state(cdp, f'{UP_STEM}.txt')
+        uploaded = wait_for_upload(a.base, a.user, UP_STEM, up_sid)
+        if not uploaded:
+            # still on the box? say WHERE: 'the panel is empty' and 'the upload never happened' are
+            # different bugs and the arm must not blur them
+            _c2, rows_all, _e2 = api_files_for(a.base, a.user)
+            loose = [r for r in rows_all if UP_STEM in (r.get('name') or '')]
+            if loose:
+                print(f'  .. landed outside the chat folder: {loose[0].get("dir")}', flush=True)
+                uploaded = loose[0]
         note('attach-uploads-the-file-to-the-box', bool(uploaded),
-             f'{UP_STEM}.txt visible in /api/files: {str(uploaded)[:220]}')
+             f'{UP_STEM}.txt visible in /api/files: {str(uploaded)[:200]} '
+             f'sid={up_sid} chip_refused={chip_up.get("refused")}')
 
         dl_ok, dl_detail = False, ''
         if uploaded.get('path'):
@@ -1509,6 +1627,10 @@ def main():
         # that file on disk, so an echo proves goose itself opened what the browser uploaded.
         agent_read_ok = False
         if uploaded.get('path'):
+            # send the question INTO the chat that owns the file: mount it first, so the turn and the
+            # file belong to the same conversation (asking on whatever page happened to be mounted is
+            # how this arm could pass against the wrong chat)
+            mount_one_composer(cdp, a.base, up_sid)
             wait_idle('before the path-read turn', 90)
             asked = cdp.eval(r"""(async () => {
               if (typeof window.__gooseWebSend !== 'function') return 'no hook';

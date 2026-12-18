@@ -590,3 +590,28 @@ would run their agent under your browser and blur whose actions are whose; the t
 an admin wants ("what did staff ask, and did it work") and the banner says whose conversation you are
 reading. Live handoff is its own feature with its own audit trail.
 
+## Two decisions, written down instead of argued later
+
+**The Team drawer stays READ-ONLY (item 9, Shane asked 'live or read-only? just do it').** An admin
+opening a staff chat reads the transcript and the counts; every open writes an `ADMIN-VIEW
+viewer=… user=… session=…` line in the journal (never the text - their chats are their data, and the
+journal is readable by anyone with sudo), and the banner tells the admin so in words. A **live takeover**
+- the admin driving another person's worker - is a different privilege: it needs its own audited route
+that names who took over, which home it ran in, and which tools were allowed to touch anything, plus a
+visible banner for the staff member whose agent is being driven. Shipping that without those three is
+how an admin panel becomes a way to run commands in someone else's account quietly. Reopen it when the
+staff-side notice exists too.
+
+**A file attached before the chat exists lands in `homes/<user>/uploads/`, and that is right.** The
+composer has no session id yet on the hub, so the backend cannot file it under a chat that has not been
+created; the attachment still carries the absolute path we returned, so the agent opens it on that first
+turn. We deliberately do **not** move the file when the chat appears: the agent was handed that path
+mid-turn, and moving it under the agent's feet to make a panel look tidy is the worse trade. The panel's
+`All my files on this box` switch shows those files; `Files from this chat` shows exactly the chat's
+folder (the complaint that started this: 'Files from this chat (12)' in a chat with one file).
+
+Controls for this round: `prove_desktop.py` (56+ arms; the four attach arms now mount **one** composer
+and read the refusal off the chip, because nine chats stay mounted in the pair view and a stale input
+runs no React handler), `prove_admin.py` (13 arms), `test_admin.py` (27), `test_sso.py` (45),
+`prove_sso.py` (27), `test_files.py` (34), `test_chat_folders.py` (30), `prove_backend.py` (10).
+

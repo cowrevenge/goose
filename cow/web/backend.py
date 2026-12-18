@@ -1185,8 +1185,16 @@ def admin_sessions(user, limit=200):
     return rows
 
 
-def admin_messages(user, sid, limit=200):
-    """Read-only transcript of somebody else's chat (the decision above)."""
+def admin_messages(user, sid, limit=200, viewer=''):
+    """Read-only transcript of somebody else's chat (the decision above).
+
+    `viewer` exists because an admin reading staff conversations has to leave a trace. We do not log the
+    text - their chats are their data, and the journal is readable by anyone with sudo - but we log who
+    looked at what and when, one line per open, which is enough to answer 'did anyone read my chat'
+    honestly.
+    """
+    if viewer:
+        log(f'ADMIN-VIEW viewer={viewer} user={user} session={sid}')
     out = []
     tmp = _copy_of_store(user)
     if not tmp:
@@ -1974,7 +1982,8 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,80}', sid):
                 return self._send(400, '{"error":"session id required"}')
             return self._send(200, json.dumps({'user': who, 'session': sid,
-                                               'messages': admin_messages(who, sid),
+                                               'messages': admin_messages(who, sid,
+                                                                          viewer=current_user(self)),
                                                'read_only': True}, indent=2))
         if path == '/api/admin/profiles':
             # The Models settings panel only. Unlike /api/profiles this DOES show hosts and model ids -

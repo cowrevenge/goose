@@ -168,6 +168,10 @@ def main():
     note('admin: it-says-whose-conversation-this-is',
          'read-only' in str(adm.get('banner')).lower() and su in str(adm.get('banner')),
          adm.get('banner'))
+    # the audit promise is part of the product claim (backend logs ADMIN-VIEW lines), so the banner that
+    # makes it visible to the admin is asserted too - a promise nobody checks is a rumour
+    note('admin: the-banner-says-the-view-is-logged', 'logged' in str(adm.get('banner')).lower(),
+         adm.get('banner'))
 
     # --- the staff member must not be offered the drawer at all
     def as_staff(cdp):
