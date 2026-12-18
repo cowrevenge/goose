@@ -676,6 +676,51 @@ def _pending_oldest(user):
         return mine.pop(rid)[0]
 
 
+def chat_own_folder(user, sid):
+    """The folder WE gave this session, or None if we never allocated one. Reads the same index
+    backend.chat_folder uses, plus the marker inside the folder (two processes write one index, and a
+    lost entry must not silently move a live chat's writes)."""
+    sid = _safe_sid(sid)
+    if not sid:
+        return None
+    root = _chat_root(user)
+    rel = None
+    idx = _chat_index_read(user)
+    if sid in idx:
+        rel = idx[sid]
+    else:
+        try:
+            for name in os.listdir(root):
+                marker = os.path.join(root, name, '.goose-web-chat.json')
+                try:
+                    with open(marker, encoding='utf-8') as fh:
+                        data = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                if _safe_sid(data.get('session')) == sid:
+                    rel = name
+                    break
+        except OSError:
+            return None
+    if not rel:
+        return None
+    folder = os.path.normpath(os.path.join(root, rel))
+    return folder if os.path.isdir(folder) else None
+
+
+def chat_harmonise_load(user, params):
+    """`session/load` carries a cwd the browser round-tripped from goose. If we own the folder, we say so."""
+    if not chat_folders_on() or not isinstance(params, dict):
+        return False
+    folder = chat_own_folder(user, params.get('sessionId'))
+    if not folder or params.get('cwd') == folder:
+        return False
+    params['cwd'] = folder
+    log(f'chat folder restored on load user={user} session={_safe_sid(params.get("sessionId"))} '
+        f'folder={folder}')
+    return True
+
+
 def chat_new_session(user, profile, msg, params):
     """One browser-initiated chat: take the cwd away from the browser and give it the folder we made."""
     if not chat_folders_on():
@@ -743,6 +788,8 @@ def chat_stamp_http(user, method, path, body):
     changed = False
     if m.endswith('session/new'):
         changed = chat_new_session(user, profile_of(path), msg, params)
+    elif m.endswith('session/load'):
+        changed = chat_harmonise_load(user, params)
     elif m.endswith('session/prompt'):
         chat_note_prompt(user, params)
     return json.dumps(msg).encode() if changed else body
@@ -847,6 +894,8 @@ def ws_stamp_stream(user, profile, buf):
                                or method.endswith('session/new')
                                or 'xtension' in method or 'grind' in method.lower())
                 if method.endswith('session/new') and chat_new_session(user, profile, msg, params):
+                    new = json.dumps(msg).encode()
+                if method.endswith('session/load') and chat_harmonise_load(user, params):
                     new = json.dumps(msg).encode()
                 if interesting:
                     with LOCK:

@@ -282,6 +282,46 @@ JS_SETTINGS = r"""(() => {
 
 
 
+def open_chat(cdp, sid):
+    """Navigate the tab to one chat. Module level because three arms need it and one of them used to run
+    before the def - a nested helper defined below its first caller is an UnboundLocalError in waiting.
+
+    NB: no quotes around %S% - json.dumps already quotes it. An earlier version wrapped it in '' as well,
+    so the hash carried %22...%22, the app opened a BLANK chat, and the empty panel read as a broken
+    feature.
+    """
+    cdp.eval(r"""(() => { window.location.hash = '#/pair?resumeSessionId=' + %S%;
+                          return window.location.hash; })()"""
+             .replace('%S%', json.dumps(sid)))
+    time.sleep(2.5)
+
+
+def open_all_panels(cdp):
+    """Click EVERY chat header's files toggle and read every panel that opened.
+
+    The pair view keeps more than one chat mounted (measured: three sets of web-files-toggle /
+    attach-file-button in the DOM), so 'the panel' is ambiguous - the honest question is whether ANY panel
+    is scoped to exactly one chat's files. Clicking the first one and asserting it is 'this chat' would be
+    a guess. Module level because two arms need it and one of them runs before the other's scope.
+    """
+    n = cdp.eval(r"""(() => document.querySelectorAll('[data-testid=web-files-toggle]').length)()""")
+    try:
+        n = int(n or 0)
+    except Exception:
+        n = 0
+    for i in range(min(n, 6)):
+        cdp.eval(r"""((i) => { const b = document.querySelectorAll('[data-testid=web-files-toggle]')[i];
+                               if (b) b.click(); return 'ok'; })(%D%)"""
+                 .replace('%D%', str(i)))
+        time.sleep(0.6)
+    time.sleep(2.0)
+    return json.loads(cdp.eval(r"""(() => JSON.stringify(
+        Array.from(document.querySelectorAll('[data-testid=web-files-panel]')).map((p) =>
+            Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'))
+                .map((r) => r.getAttribute('data-testid').replace('web-files-row-', '')))))()""")
+        or '[]')
+
+
 def chrome_exe():
     for c in (r'C:\Program Files\Google\Chrome\Application\chrome.exe',
               r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe'):
@@ -1375,22 +1415,20 @@ def main():
                                   return window.location.hash; })()"""
                      .replace('%S%', json.dumps(sid_now)))
             time.sleep(3.0)
-        strip_hit, strip_files = '', []
+        strip_hit, strip_files, on_disk = '', [], False
         for _ in range(30):
             time.sleep(4)
-            strip_hit = cdp.eval(r"""(() => {
-              const p = document.querySelector('[data-testid=web-files-panel]');
-              return p ? (p.innerText || '').replace(/\s+/g, ' ') : ''; })()""") or ''
-            if OUT_STEM in strip_hit:
-                break
             q = ('/api/files' + ('?session=' + urllib.parse.quote(sid_now) if sid_now else ''))
             code, payload = api_json(a.url, q, user='staff01')
             strip_files = [r.get('name') for r in ((payload or {}).get('files') or [])][:6]
-            if OUT_STEM in ' '.join(strip_files) and 'web-files-panel' not in strip_hit:
-                # the file is on disk in this chat's folder; open the panel so the arm proves the LINK too
-                cdp_click(cdp, '[data-testid=web-files-toggle]', 'open the panel for the produced file')
-        # If this fails, the difference between 'the agent wrote it somewhere else' and 'it never wrote it'
-        # is the whole diagnosis, so ask the box for the user-wide list too (the panel is chat-scoped).
+            if OUT_STEM in ' '.join(strip_files):
+                on_disk = True
+                break
+        # The file is on disk in THIS chat's folder; now prove the panel the staff member sees, which is a
+        # different claim. Every mounted chat's toggle is clicked because the pair view keeps several chats
+        # mounted - asserting the FIRST panel is this chat's would be a guess.
+        panels = open_all_panels(cdp) if on_disk else []
+        strip_hit = ' '.join(' '.join(p) for p in panels)
         everywhere = []
         try:
             _c, p_all = api_json(a.url, '/api/files', user='staff01')
@@ -1406,8 +1444,8 @@ def main():
         except Exception as e:
             gw = repr(e)[:80]
         note('chat-produced-file-appears-as-a-download', OUT_STEM in strip_hit,
-             f'send={str(made)[:80]!r} session={sid_now[:24]} panel={strip_hit[:160]!r} '
-             f'backend_in_chat_folder={strip_files} elsewhere={everywhere} gateway={gw}')
+             f'send={str(made)[:80]!r} session={sid_now[:24]} on_disk={on_disk} '
+             f'panels={panels} backend_in_chat_folder={strip_files} elsewhere={everywhere} gateway={gw}')
 
         link_href = cdp.eval(r"""(() => {
           const p = document.querySelector('[data-testid=web-files-panel]') || document;
@@ -1542,7 +1580,7 @@ def main():
         # upload into each chat through the real composer of THAT chat
         for stem, path, sid, label in ((FILES_STEM_A, a_local, sidA, 'A'),
                                        (FILES_STEM_B, b_local, sidB, 'B')):
-            open_chat(sid)
+            open_chat(cdp, sid)
             set_attach_files([path])
             time.sleep(3.0)
             # send it so the file is genuinely part of this chat
@@ -1554,45 +1592,10 @@ def main():
             })()""", timeout=60, attempts=1)
             wait_idle(f'after attaching into chat {label}', 150)
 
-        def open_chat(sid):
-            # NB: no quotes around %S% - json.dumps already quotes it. An earlier version wrapped it in ''
-            # as well, so the hash carried %22...%22, the app opened a BLANK chat, and the empty panel read
-            # as a broken feature.
-            cdp.eval(r"""(() => { window.location.hash = '#/pair?resumeSessionId=' + %S%;
-                                  return window.location.hash; })()"""
-                     .replace('%S%', json.dumps(sid)))
-            time.sleep(2.5)
-
-        def open_all_panels():
-            """Click EVERY chat header's files toggle and read every panel that opened.
-
-            The pair view keeps more than one chat mounted (measured: three sets of
-            web-files-toggle/attach-file-button in the DOM), so 'the panel' is ambiguous - the honest
-            question is whether ANY panel is scoped to exactly one chat's files. Clicking the first one
-            and asserting it is 'this chat' would be a guess.
-            """
-            n = cdp.eval(r"""(() => document.querySelectorAll('[data-testid=web-files-toggle]').length)()""")
-            try:
-                n = int(n or 0)
-            except Exception:
-                n = 0
-            for i in range(min(n, 6)):
-                cdp.eval(r"""((i) => { const b = document.querySelectorAll('[data-testid=web-files-toggle]')[i];
-                                       if (b) b.click(); return 'ok'; })(%D%)"""
-                         .replace('%D%', str(i)))
-                time.sleep(0.6)
-            time.sleep(2.0)
-            panels = json.loads(cdp.eval(r"""(() => JSON.stringify(
-                Array.from(document.querySelectorAll('[data-testid=web-files-panel]')).map((p) =>
-                    Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'))
-                        .map((r) => r.getAttribute('data-testid').replace('web-files-row-', '')))))()""")
-                or '[]')
-            return panels
-
-        open_chat(sidA)
-        panels_a = open_all_panels()
-        open_chat(sidB)
-        panels_b = open_all_panels()
+        open_chat(cdp, sidA)
+        panels_a = open_all_panels(cdp)
+        open_chat(cdp, sidB)
+        panels_b = open_all_panels(cdp)
         all_panels = panels_a + panels_b
         onlyA = any(any(FILES_STEM_A in x for x in p) and not any(FILES_STEM_B in x for x in p)
                     for p in all_panels)
