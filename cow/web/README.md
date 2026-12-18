@@ -18,7 +18,7 @@ Not a demo in WSL any more - this is the box, the fleet, and the staff URL.
 |---|---|---|
 | backend + the product UI | `systemctl status goose-web`, listens `0.0.0.0:3280`, enabled at boot | `curl http://10.0.0.93/api/profiles` returns names/hints only: **no host, no model, no port, no vendor string** |
 | staff URL | `http://10.0.0.93/` via nginx (`deploy/nginx-goose-web.conf`) | `GET /` 200 serving **`index-web.html` - the Goose Desktop browser build**, `GET /acp` **404 at the edge too** |
-| Goose Desktop in the browser | `pnpm run build:web` → `/opt/goose-web/ui/desktop-dist` (91 files), staged by `deploy/install.sh` | `python cow/web/prove_desktop.py --url http://10.0.0.93/` -> **VERDICT DESKTOP OK** 42 arms: sidebar trimmed, Image chip says `Off` with the reason on hover, `sg.gs/<model>` chip listing Fast/Deep/Flash, a real turn on **each** profile served by that profile's own worker **and home**, a **tool card** `Ran a command echo TOOLPROOF-42` with its output, the Thinking chip reaching the worker and flipping `enable_thinking` on that prompt, the Loop control present, an Extensions switch that **removes the tool from the next turn**, the context counter reading the profile's own window, and the Settings arms below) |
+| Goose Desktop in the browser | `pnpm run build:web` → `/opt/goose-web/ui/desktop-dist` (91 files), staged by `deploy/install.sh` | `python cow/web/prove_desktop.py --url http://10.0.0.93/` -> **VERDICT DESKTOP OK** 56 arms: sidebar trimmed, Image chip says `Off` with the reason on hover, `sg.gs/<model>` chip listing Fast/Deep/Flash, a real turn on **each** profile served by that profile's own worker **and home**, a **tool card** `Ran a command echo TOOLPROOF-42` with its output, the Thinking chip reaching the worker and flipping `enable_thinking` on that prompt, the Loop control present, an Extensions switch that **removes the tool from the next turn**, the context counter reading the profile's own window, the Settings arms below, an attachment that really lands on the box and opens by path, a file the chat produced that appears in the right-hand panel and downloads, and a Delete chat that removes the chat from goose's store |
 | Settings = our models | `src/web/TeamModelsPanel.tsx` ↔ `GET`/`POST /api/admin/profiles`, `/etc/goose-web/profiles.yaml` owned `goose-web:goose-web 660`, `/etc/goose-web` in the unit's `ReadWritePaths` | same control: `settings-nav` (no Agent/App), `settings-models-ours`, `settings-thinking-shown` (Fast on, Flash off), `settings-save-persisted` (edit a hint in the browser, Save, confirmed in the file, restored), `settings-auth-blank` |
 | ACP socket (Desktop's own dial) | `systemctl status goose-web-gateway`, `ws://10.0.0.93:3281/acp`, one worker per `user+profile` | the control's transport evidence: the page opens **only** `ws://10.0.0.93:3281/acp?as=staff01&profile=<name>` and the gateway logs the worker it forwarded to, with the SSO cookie and our secret masked |
 | per-user goose worker | `/opt/goose-web/bin/goose serve --host 127.0.0.1 --port <free>`, owner `goose-web` | `ps` shows loopback only; home `/srv/goose-web/homes/staff01/{config,data/sessions,state/logs}` |
@@ -62,6 +62,10 @@ So the web front end is ours to build, on the one protocol goose standardised on
 | `gateway.py` | The whole idea: authenticate at the edge, map identity -> a private `GOOSE_PATH_ROOT`, start `goose serve` per user on loopback, inject that user's secret, strip the SSO cookie. Stdlib only (no framework) so it runs on any sg.gs box with distro python3. |
 | `fake_llm.py` | A stub OpenAI-compatible model. It is an **instrument**, not a product: it answers with `COW-WEBAPP-OK` and echoes the prompt, so "the chat works" is a known answer instead of a model's mood. |
 | `prove_goose_web.py` | The known-answer control (7 arms, below). |
+| `test_chat_folders.py` | The gateway's per-chat folder, asked of the **shipping** relay functions on both ACP transports (30 arms): the browser's cwd is gone, the reply binds the id, an unowed reply binds nothing, a resume keeps its folder, and a strange frame is still forwarded byte-for-byte. |
+| `test_files.py` | The per-user file rules as functions (34 arms): where an upload lands, name sanitising, the 25 MB cap and its sentence, what a download may reach, what the list hides, per-chat scoping, and delete (including a chat the **browser** created, which we never recorded). |
+| `probe_titles.py` | Reads goose's `sessions` row for `name`/`working_dir` - copied **with** its `-wal` (opening `immutable=1` makes SQLite ignore goose's recent writes and the counts lie). Separates 'a chat with no title' from 'a title we caused'. |
+| `prove_desktop.py` | The browser control: real headless Chrome against the box (56 arms). `probe_panel.py` (driver dir, not shipped) is its debugging twin - it opens the page, counts the toggle/panel/rows, clicks once and prints the server's own list beside it, which is how `panels=[]` turned out to be a control bug and a shared window event turned out to be a product one. |
 | `web_up.sh` | Bring-up in one command: extracts **our own** linux artifact, starts the stub, starts the gateway, runs the control. `up` / `prove` / `down`. |
 | `deploy/nginx-goose-web.conf` | The sg.gs edge: TLS here, `auth_request` to SSO, `/acp` proxied with WS upgrade and `client_max_body_size 64m` (a log file as a prompt must not 413). |
 | `dist/` | The patched **ACP UI** web build (see `patches/`). Generated, not committed - rebuild with `build_ui.sh`. |
@@ -325,7 +329,7 @@ version of that arm passed on the toast listing files Desktop had thrown away),
 goose opened the path), `chat-produced-file-appears-as-a-download`,
 `chat-produced-file-downloads-with-its-bytes`, `attach-too-big-tells-the-user` and
 `server-refuses-an-oversized-upload`. Server-side the same rules are proven as functions by
-`test_files.py` (24 arms, VERDICT FILES OK) and against the live box by `prove_files_api.py` (VERDICT FILE
+`test_files.py` (34 arms, VERDICT FILES OK) and against the live box by `prove_files_api.py` (VERDICT FILE
 API OK, run as root so it can check the bytes on disk). `probe_attach.py` is the instrument that found the
 original gate: it prints `appConfig`, every `input[type=file]`, the toast text and the row.
 Image **generation** stays off (that one really is a local StrataTray feature); attaching a picture works
@@ -364,7 +368,7 @@ matched by session id; closing stays permissive (hiding a panel reveals nothing)
 creates the chat with `acpNewSession(cwd, …)` (`ui/desktop/src/acp/sessions.ts:254-276`), sending
 `session/new` with a cwd **the browser chose**, straight through the relay to the worker. So chats staff
 actually opened never had a folder and the panel was right to look empty. Control
-`cow/web/test_chat_folders.py` (24 arms, `VERDICT CHAT FOLDERS OK`) asks the shipping relay functions on
+`cow/web/test_chat_folders.py` (30 arms, `VERDICT CHAT FOLDERS OK`) asks the shipping relay functions on
 both transports, and it caught two bugs before the box ever saw the code: the reply direction was parsed
 only for masked text frames (a WS **ping or pong would have been stranded in the leftover buffer and the
 tab would have died blaming the model), and the binding for POST + SSE had no place to happen because
@@ -400,6 +404,21 @@ backend keeps its own record, jobs, and the chat's folder.
 folder (`?files=keep` keeps the folder as an audit trail). Ownership comes from our record **or** from the
 row existing in *this user's* store - so a restart does not make a chat undeletable. The web app calls it
 after the ACP delete (`web/webDelete.ts` from `acp/deleteSessionWithCleanup.ts`), never instead of it.
+
+**Ownership had to grow a third source, found by an arm that failed honestly.** The first version accepted
+a chat only if we had a record of it (`SESSIONS_DB`) or a row existed in goose's store - but a chat opened
+from the UI has **neither**: the tab speaks ACP to the worker through the gateway, and `backend.py` only
+records the chats it created itself. So our `DELETE` answered 403, the folder was never removed, and the
+sidebar had already dropped the row (measured: `files_before=['chatfilesB-…']`, `files_left=['chatfilesB-…']`).
+`chat_index_has()` is the third evidence: the harness allocated a folder for that session id, which only
+happens for this user's chat. The response and the log now say which evidence it used (`record=`/`folder_known=`).
+
+**And `session_row_exists` was lying on any host without `/tmp`.** It copied `sessions.db` to a hardcoded
+`/tmp/...`; that path exists on the Linux box and not on Windows, so `shutil.copy` raised into an `except`
+that logs and returns **False** - so every Windows-side control asking 'is this chat in the store' got a
+polite no, and the delete path treated that as 'not theirs'. Fixed with `tempfile.gettempdir()` plus the
+thread id in the name (concurrent handlers must not overwrite each other's copy). The rule it teaches: a
+helper that swallows an exception into a boolean must be tested on the platform that runs the test.
 
 Proved by `delete-chat-removes-it-server-side` (browser: clicks the sidebar row's real **Delete chat**
 button and its confirmation modal, then asks the server what is left) and on the box by
@@ -444,7 +463,7 @@ with one forced retry.
 ### Prove the Desktop build (box, real fleet)
 
 ```
-python cow/web/prove_desktop.py --url http://10.0.0.93/ --timeout 300    # 42 arms
+python cow/web/prove_desktop.py --url http://10.0.0.93/ --timeout 300    # 56 arms
 python cow/web/prove_backend.py                                          # 12 arms (WSL: bash cow/web/web_up.sh backend)
 python cow/web/test_reaper.py                                            # 5 arms, incl. a sabotage arm
 python cow/web/deploy/preflight.sh                                        # box readiness
