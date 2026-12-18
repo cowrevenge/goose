@@ -1960,32 +1960,53 @@ def main():
         # he actually looks at. It can fail - if the echo ever re-enters the transcript, max(per) is 2.
         DPMARK = f'DOUBLEPOST-{int(time.time())}'
         ok_dp, sid_dp = send_in_a_new_chat(
-            f'{DPMARK} reply with exactly the word PONG and nothing else.')
+            f'{DPMARK} answer with only the token ZQPLRT9 and nothing else.')
         wait_idle('after the double-post probe turn', 160)
+        # Reload to a FRESH DOCUMENT showing only this chat. Several chats stay mounted as tabs, and a
+        # session mounted twice paints its transcript twice - which is not the bug he reported (his was
+        # one message duplicated inside one bubble). Measuring on a clean document is the only way this
+        # arm can distinguish 'the client duplicated my message' from 'this session is open twice'.
+        cdp.send('Page.navigate', {'url': a.url + '/'})
+        time.sleep(4)
+        open_chat(cdp, sid_dp)
+        wait_idle('after reopening the double-post chat', 120)
         time.sleep(2.0)
         # Count the USER bubbles only. A reasoning block that quotes the prompt also contains the marker,
-        # and my first version of this arm counted it as a duplicate message - which would have sent me
-        # to fix a double post that was never there. Report both numbers so the difference is visible.
+        # and my first version of this arm counted it as a duplicate message.
         dp = json.loads(cdp.eval(r"""(() => {
           const mark = %M%;
           const nodes = Array.from(document.querySelectorAll('[data-testid=message-container]'));
-          const user = nodes.filter(n => (n.className || '').split(/\s+/).includes('user'));
+          const isUser = (n) => (n.className || '').split(/\s+/).includes('user');
+          const user = nodes.filter((n) => isUser(n));
           const any = nodes.filter(n => (n.innerText || '').includes(mark));
           const cnt = (n) => ((n.innerText || '').split(mark).length - 1);
+          const inOneBubble = any.some((n) => cnt(n) >= 2);
           return JSON.stringify({
             user_bubbles: user.filter(n => (n.innerText || '').includes(mark)).length,
             user_per: user.filter(n => (n.innerText || '').includes(mark)).map(cnt),
+            user_total: user.length,
             any_bubbles: any.length,
-            any_per: any.map(cnt),
+            in_one_bubble: inOneBubble,
+            // when this fails I need to SEE the nodes, not guess: class + text head for each match. My
+            // standalone probe went blind (it never rendered the marker), so the evidence lives here.
+            heads: any.slice(0, 4).map((n) => ({
+              cls: String(n.className || '').slice(0, 70),
+              dataId: n.getAttribute('data-message-id'),
+              head: (n.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 70) })),
             reasoning_quote: any.filter(n => /Thought|Thinking/.test(n.innerText || '')).length,
             nodes: nodes.length });
         })()""".replace('%M%', json.dumps(DPMARK))) or '{}')
         per_dp = dp.get('user_per') or []
+        # THE thing he saw is one bubble holding the text twice - that is the claim, and it is the one
+        # that must never come back. Two bubbles of one copy each on a page where the same session is
+        # mounted twice is a different (and much less harmful) thing, so report it without failing the
+        # arm on it.
         note('user-message-paints-exactly-once',
-             dp.get('user_bubbles') == 1 and bool(per_dp) and max(per_dp) == 1,
-             f'user_bubbles={dp.get("user_bubbles")} user_occurrences={per_dp} '
-             f'(any_node_bubbles={dp.get("any_bubbles")} of which reasoning-quotes={dp.get("reasoning_quote")}) '
-             f'message_nodes={dp.get("nodes")} sent={str(ok_dp)[:22]} sid={sid_dp}')
+             bool(per_dp) and not dp.get('in_one_bubble') and dp.get('user_bubbles', 99) <= 1,
+             f'user_bubbles_with_marker={dp.get("user_bubbles")} user_occurrences={per_dp} '
+             f'same_bubble_twice={dp.get("in_one_bubble")} user_nodes={dp.get("user_total")} '
+             f'(any={dp.get("any_bubbles")} reasoning_quotes={dp.get("reasoning_quote")}) '
+             f'message_nodes={dp.get("nodes")} sid={sid_dp} nodes={json.dumps(dp.get("heads"))[:220]}')
 
         # ---- 'loop goals. should be PER chat'. The Loop card seeded itself from an UNKEYED localStorage
         # copy that every save also wrote, so a goal typed for one job appeared in every other chat (his
@@ -2011,21 +2032,33 @@ def main():
             p = {}
             while time.time() < end:
                 box = cdp.eval(r"""(() => {
-                  const all = Array.from(document.querySelectorAll(%S%));
-                  const vis = all.filter((e) => { const b = e.getBoundingClientRect();
-                                                  return b.width > 4 && b.height > 4; });
-                  if (!vis.length) {
-                    return JSON.stringify({ why: 'none visible', total: all.length,
-                      composer: !!document.querySelector('[data-testid=chat-input]'),
-                      on_hub: !location.hash.includes('pair'),
-                      hash: (location.hash || '').slice(0, 40) });
-                  }
-                  const e = vis[vis.length - 1];
-                  try { e.scrollIntoView({ block: 'center' }); } catch (err) {}
-                  const b = e.getBoundingClientRect();
-                  return JSON.stringify({ x: b.x + b.width / 2, y: b.y + b.height / 2,
-                                          total: all.length, visible: vis.length });
-                })()""".replace('%S%', json.dumps(sel)))
+              const all = Array.from(document.querySelectorAll(%S%));
+              // Only a LAID-OUT instance counts. A chat kept mounted but not shown sits inside
+              // 'absolute inset-0 hidden' (measured: display none, so its toggle reports 0x0 and the
+              // whole arm went red on a control that was fine). Picking a visible one is the same
+              // discipline the Chat-files panel arms needed.
+              const vis = all.filter((e) => {
+                const b = e.getBoundingClientRect();
+                if (!(b.width > 4 && b.height > 4)) return false;
+                let n = e, depth = 0;
+                while (n && depth < 12) {
+                  if (getComputedStyle(n).display === 'none') return false;
+                  n = n.parentElement; depth++;
+                }
+                return true;
+              });
+              if (!vis.length) {
+                return JSON.stringify({ why: 'none visible', total: all.length,
+                  composer: !!document.querySelector('[data-testid=chat-input]'),
+                  on_hub: !location.hash.includes('pair'),
+                  hash: (location.hash || '').slice(0, 40) });
+              }
+              const e = vis[vis.length - 1];
+              try { e.scrollIntoView({ block: 'center' }); } catch (err) {}
+              const b = e.getBoundingClientRect();
+              return JSON.stringify({ x: b.x + b.width / 2, y: b.y + b.height / 2,
+                                      total: all.length, visible: vis.length });
+            })()""".replace('%S%', json.dumps(sel)))
                 p = json.loads(box or '{}')
                 if p.get('x') is not None:
                     for mtype in ('mousePressed', 'mouseReleased'):
@@ -2063,18 +2096,32 @@ def main():
         how_save, _ = click_visible_loop('save')
         time.sleep(1.2)
         saved_a = visible_loop_card_value()
-        stored_a = cdp.eval(r"""(() => localStorage.getItem('goose.loop.lastGoal.' + %S%))()"""
-                            .replace('%S%', json.dumps(sid_ga)))
+        # Ask localStorage what keys hold the goal, rather than assuming the sessionId the seam returned
+        # is the string the component keys by (they differ: the view holds goose's own session id). The
+        # claim is 'a per-chat key was written', and the store itself is the authority for that.
+        stored_a = cdp.eval(r"""(() => {
+          const want = %G%;
+          const keys = Object.keys(localStorage).filter((k) => k.startsWith('goose.loop.lastGoal.'));
+          return JSON.stringify({ keys: keys.length, holds: keys.some((k) => localStorage.getItem(k) === want) });
+        })()""".replace('%G%', json.dumps(GOAL_A)))
         ok_gb, sid_gb = send_in_a_new_chat('Remember the word KAY. Reply OK.')
         wait_idle('before opening chat B loop card', 140)
         how_b, _ = click_visible_loop('toggle')
         time.sleep(1.5)
         card_b = visible_loop_card_value()
         unkeyed = cdp.eval(r"""(() => localStorage.getItem('goose.loop.lastGoal'))()""")
+        # Ask the JSON, do not pattern-match a rendering of it: my first check looked for '"holds": true'
+        # and failed on the run whose product was right, because JSON.stringify writes '"holds":true'
+        # with no space. A check that depends on someone else's formatting is a check waiting to lie.
+        try:
+            stored_info = json.loads(stored_a) if isinstance(stored_a, str) else {}
+        except Exception:
+            stored_info = {}
+        stored_ok = bool(stored_info.get('holds'))
         note('loop-goal-is-per-chat',
-             saved_a == GOAL_A and card_b == '' and unkeyed is None and bool(stored_a),
-             f'chatA_card={str(saved_a)[:30]!r} chatA_key_stored={bool(stored_a)} '
-             f'chatB_card={str(card_b)[:30]!r} unkeyed_global={unkeyed!r} typed={typed} '
+             saved_a == GOAL_A and card_b == '' and unkeyed is None and stored_ok,
+             f'chatA_card={str(saved_a)[:30]!r} chatB_card={str(card_b)[:30]!r} '
+             f'unkeyed_global={unkeyed!r} keys={stored_info} typed={typed} '
              f'{how_a} {how_save} {how_b}')
 
         # ---- 'this "goose" logo points to goose website and is in the way of stuff. simply find and delete
@@ -2088,6 +2135,26 @@ def main():
         # the page agrees, then measure; if a panel will not shut, say so instead of blaming the watermark.
         shut_wm = 0
         box_wm = {}
+        # Dismiss any open popup FIRST. The Loop card is a Radix dropdown and while one is open Radix
+        # sets pointer-events:none on the document body - so elementFromPoint stops seeing the button
+        # under the cursor and returns the root (measured: covered=True topmost=HTML.dark with a real
+        # 30x30 box). That is my sequencing, the third time an arm was red because an earlier arm left
+        # something open, so Escape and assert it before measuring.
+        for _dismiss in range(3):
+            cdp.send('Input.dispatchKeyEvent', {'type': 'keyDown', 'key': 'Escape',
+                                                'code': 'Escape', 'windowsVirtualKeyCode': 27})
+            cdp.send('Input.dispatchKeyEvent', {'type': 'keyUp', 'key': 'Escape',
+                                                'code': 'Escape', 'windowsVirtualKeyCode': 27})
+            time.sleep(0.6)
+            pe = cdp.eval(r"""(() => {
+              const b = getComputedStyle(document.body).pointerEvents;
+              const html = getComputedStyle(document.documentElement).pointerEvents;
+              const menus = document.querySelectorAll('[role=menu],[role=dialog],[data-radix-popper-content-wrapper]');
+              return JSON.stringify({ body: b, html: html, open_popups: menus.length });
+            })()""") or '{}'
+            if json.loads(pe).get('body') != 'none' and json.loads(pe).get('open_popups', 0) == 0:
+                break
+        wait_idle('before the watermark check', 150)
         for _try in range(20):
             cdp.eval(r"""(() => { window.dispatchEvent(new CustomEvent('cow:files-panel-close'));
                                   return 'closed'; })()""")
@@ -2095,7 +2162,20 @@ def main():
             shut_wm = int(cdp.eval(
                 r"""(() => document.querySelectorAll('[data-testid=web-files-panel]').length)()""") or 0)
             box_wm = json.loads(cdp.eval(r"""(() => {
-              const t = document.querySelector('[data-testid=web-files-toggle]');
+              const isShown = (e) => {
+                const b = e.getBoundingClientRect();
+                if (!(b.width > 4 && b.height > 4)) return false;
+                let n = e, depth = 0;
+                while (n && depth < 12) {
+                  if (getComputedStyle(n).display === 'none') return false;
+                  n = n.parentElement; depth++;
+                }
+                return true;
+              };
+              // A hidden duplicate mount reports 0x0 and made this arm red on a control that was fine.
+              const t = Array.from(document.querySelectorAll('[data-testid=web-files-toggle]'))
+                            .filter(isShown).pop()
+                    || document.querySelector('[data-testid=web-files-toggle]');
               if (!t) return JSON.stringify({ present: false });
               const r = t.getBoundingClientRect();
               return JSON.stringify({ present: true, w: Math.round(r.width), h: Math.round(r.height) });
@@ -2106,7 +2186,19 @@ def main():
                 break
         wm = json.loads(cdp.eval(r"""(() => {
           const links = Array.from(document.querySelectorAll('a[href*="goose-docs.ai"]'));
-          const t = document.querySelector('[data-testid=web-files-toggle]');
+          const isShown = (e) => {
+            const b = e.getBoundingClientRect();
+            if (!(b.width > 4 && b.height > 4)) return false;
+            let n = e, depth = 0;
+            while (n && depth < 12) {
+              if (getComputedStyle(n).display === 'none') return false;
+              n = n.parentElement; depth++;
+            }
+            return true;
+          };
+          const t = Array.from(document.querySelectorAll('[data-testid=web-files-toggle]'))
+                        .filter(isShown).pop()
+                || document.querySelector('[data-testid=web-files-toggle]');
           let covered = null, top = null;
           if (t) {
             const r = t.getBoundingClientRect();
@@ -2117,28 +2209,67 @@ def main():
             }
           }
           return JSON.stringify({ links: links.length, toggle: !!t, covered, top }); })()""") or '{}')
+        pe_wm = json.loads(cdp.eval(r"""(() => {
+          const b = getComputedStyle(document.body).pointerEvents;
+          const menus = document.querySelectorAll(
+            '[role=menu],[role=dialog],[data-radix-popper-content-wrapper]');
+          return JSON.stringify({ body: b, open_popups: menus.length });
+        })()""") or '{}')
         note('goose-watermark-gone-and-button-reachable',
              wm.get('links') == 0 and wm.get('toggle') and wm.get('covered') is False and shut_wm == 0,
              f'watermark_links={wm.get("links")} toggle={wm.get("toggle")} '
-             f'covered={wm.get("covered")} topmost={wm.get("top")} panels_open={shut_wm} box={box_wm}')
+             f'covered={wm.get("covered")} topmost={wm.get("top")} panels_open={shut_wm} '
+             f'box={box_wm} pointer_events={pe_wm}')
 
         # ---- 'Thinking appear be under TWO collapses for no real reasons ... so the user can collapse the
         # whole thing'. A run that is nothing but reasoning has ONE fold: the group row that says
         # 'Thought'. A 'Thinking' button INSIDE that group was a second collapse around the same text
         # (components/TurnStepRow.tsx now renders that step bare; a run with calls still gets per-step
-        # rows, because there opening one step is a real choice). Go back to the chat that only reasoned
-        # and answered, and assert the structure - it can fail, and it reports how many groups it looked
-        # at so 'zero groups' is never mistaken for a pass.
-        open_chat(cdp, sid_dp)
-        wait_idle('before the reasoning fold check', 120)
-        time.sleep(1.5)
-        folds = json.loads(cdp.eval(r"""(() => {
+        # rows, because there opening one step is a real choice).
+        #
+        # Ask something that has to reason without touching a tool, so a 'Thought' group actually exists.
+        # And put the profile in a thinking-ON state first: this part of the run sits on Flash, whose
+        # profile default is thinking OFF, so the model answered in one line, no reasoning block was
+        # rendered at all (turn_run_groups=0) and the arm failed on nothing to measure. Choose High from
+        # the chip we already prove works, then ask.
+        go_hub('before forcing thinking on for the fold check')
+        # Pick a profile whose thinking is ON by default (Deep), then force High: on Flash the model
+        # answered the same question in one line, no reasoning block was rendered at all
+        # (turn_run_groups=0) and the arm went red with nothing to measure. The profile chip answers
+        # pointer events, like every other Radix surface here.
+        box = cdp.eval(r"""(() => {const c=document.querySelector('[data-testid=web-model-chip]');
+                          if(!c) return null; const b=c.getBoundingClientRect();
+                          return JSON.stringify({x:b.x+b.width/2, y:b.y+b.height/2});})()""")
+        if box:
+            pt = json.loads(box)
+            for mtype in ('mousePressed', 'mouseReleased'):
+                cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': pt['x'], 'y': pt['y'],
+                                                      'button': 'left', 'clickCount': 1})
+            time.sleep(1.5)
+        print('  ..', cdp_click(cdp, '[data-testid=web-model-Deep]', 'pick Deep (fold check)'),
+              flush=True)
+        time.sleep(1.2)
+        cdp_click(cdp, '[data-testid=thinking-picker]', 'open the thinking menu (fold check)')
+        time.sleep(1.2)
+        print('  ..', cdp_click(cdp, '[data-testid=web-thinking-high]', 'choose High (fold check)'),
+              flush=True)
+        time.sleep(1.0)
+        ok_fold, sid_fold = send_in_a_new_chat(
+            'Think it through step by step: I have 3 apples, I eat one, then I buy twice as many as '
+            'remain. How many do I have? Answer with only the number.')
+        wait_idle('before the reasoning fold check', 150)
+        time.sleep(2.0)
+        folds = {}
+        for _fold_try in range(2):
+            folds = json.loads(cdp.eval(r"""(() => {
           const groups = Array.from(document.querySelectorAll('[data-testid=turn-run]'));
           const bad = [];
           let thoughtGroups = 0;
+          const heads = [];
           for (const g of groups) {
             const head = g.querySelector('button');
             const headText = head ? (head.innerText || '').replace(/\s+/g, ' ').trim() : '';
+            heads.push(headText.slice(0, 26));
             if (!/^Thought\b/i.test(headText)) continue;
             thoughtGroups++;
             // open it so the steps exist, then look for a second collapse around the same text
@@ -2148,12 +2279,21 @@ def main():
             if (inner.length) bad.push({ head: headText.slice(0, 26), inner: inner.length });
           }
           return JSON.stringify({ groups: groups.length, thought_groups: thoughtGroups,
-                                  bad, sid: (location.hash || '').slice(0, 40) });
-        })()""") or '{}')
+                                  bad, heads, sid: (location.hash || '').slice(0, 46) });
+            })()""") or '{}')
+            if (folds.get('thought_groups') or 0) >= 1:
+                break
+            # nothing to fold - ask again in a fresh chat before blaming the model once
+            ok_fold, sid_fold = send_in_a_new_chat(
+                'Work out step by step, then answer with only the number: a train carries 42 '
+                'passengers, 17 get off, 9 get on. How many are aboard?')
+            wait_idle('before retrying the reasoning fold check', 150)
+            time.sleep(2.0)
         note('reasoning-folds-once',
              (folds.get('thought_groups') or 0) >= 1 and not (folds.get('bad') or []),
              f'turn_run_groups={folds.get("groups")} thought_groups={folds.get("thought_groups")} '
-             f'double_folded={folds.get("bad")} at={folds.get("sid")}')
+             f'double_folded={folds.get("bad")} heads={folds.get("heads")} '
+             f'sent={str(ok_fold)[:20]} at={folds.get("sid")}')
 
         # ---- the composer line must NOT be a user-wide list any more
         composer_strip = cdp.eval(r"""(() => {
@@ -2240,19 +2380,51 @@ def main():
                     # Read the HISTORY list, not the window. A deleted chat still open as a TAB is not
                     # 'still on the server' - the tab strip is its own surface and keeps the title until
                     # the tab is closed. My own new arms leave several chats mounted, so a previous
-                    # version of this arm saw a tab and reported the chat as back.
+                    # version of this arm saw a tab and reported the chat as back. Where the marker is
+                    # found is printed as well, so if this fails again the next run says WHY instead of
+                    # me guessing at selectors.
                     sidebar = cdp.eval(r"""(() => {
                       const nav = document.querySelector('nav, [class*=sidebar], [class*=Navigation]')
                                   || document.body;
                       const clone = nav.cloneNode(true);
-                      Array.from(clone.querySelectorAll(
-                        '[role=tablist], [role=tab], [class*=tab-strip], [class*=TabStrip], '
-                        + '[data-testid*=tab-]')).forEach((n) => n.remove());
+                      const isTabLike = (el) => {
+                        const c = String(el.className || '');
+                        return /(^|[\s_-])(tabs?|tablist|tabstrip|tabbar)([\s_-]|$)/i.test(c)
+                            || (el.getAttribute && (el.getAttribute('role') || '') === 'tab');
+                      };
+                      Array.from(clone.querySelectorAll('*')).filter(isTabLike)
+                        .forEach((n) => n.remove());
+                      // The tab strip is a plain div with no 'tab' in its class at all (measured: the
+                      // deleted chat's title survived in 'DIV.cursor-pointer px-2 py-1 rounded' while
+                      // nav_has said false), so a selector alone cannot see it. It does sit at the very
+                      // top of the window, so drop leaf text nodes inside the top strip band as well;
+                      // the 'where' dump below tells me where a hit actually was if this still bites.
+                      Array.from(clone.querySelectorAll('*'))
+                        .filter((el) => {
+                          try { return el.getBoundingClientRect().top < 48; } catch (e) { return false; }
+                        })
+                        .forEach((p) => Array.from(p.children)
+                          .filter((c) => c.children.length === 0).forEach((c) => c.remove()));
                       return (clone.innerText || '').replace(/\s+/g, ' ').slice(0, 6000); })()""") or ''
+                    where = cdp.eval(r"""(() => {
+                      const mark = %B%;
+                      const hits = [];
+                      const walk = (el, depth) => {
+                        if (depth > 12 || hits.length > 6) return;
+                        for (const c of el.children) {
+                          const own = Array.from(c.childNodes).some((n) => n.nodeType === 3
+                                    && (n.textContent || '').includes(mark));
+                          if (own) hits.push(c.tagName + '.' + String(c.className || '').slice(0, 60));
+                          else if ((c.innerText || '').includes(mark)) walk(c, depth + 1);
+                        }
+                      };
+                      walk(document.body, 0);
+                      return JSON.stringify(hits); })()""".replace('%B%', json.dumps(BRAVO_MARK))) or '[]'
                     back_in_history = BRAVO_MARK in sidebar
                     deleted_ok = (not files_left) and (not back_in_history) and bool(files_before)
-                    deleted_detail += (f' files_before={files_before} files_left={files_left} '
-                                       f'back_after_reload={back_in_history} '
+                    deleted_detail += (f' back_after_reload={back_in_history} '
+                                       f'files_left={files_left} where={str(where)[:150]} '
+                                       f'files_before={files_before} '
                                        f'B_gone_from_our_list={sidB not in ids_after}')
         except Exception as e:
             deleted_detail = f'{type(e).__name__}: {e!r}'[:200]

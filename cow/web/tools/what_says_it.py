@@ -34,15 +34,24 @@ from prove_desktop import Cdp  # noqa: E402
 
 BASE = 'http://10.0.0.93'
 MARK = 'WHATNODE-8802'
+# The reply word must NOT appear in the prompt, or 'the agent answered' is satisfied by our own bubble.
+# My first probe asked for 'PONG' in a message that said "reply with exactly the word PONG", so it
+# called the turn answered at the optimistic echo and reported bubbles=1 for a page that had two.
+REPLY = 'ZQPLRT7'
 
 DUMP = r"""(() => {
   const mark = %M%;
+  const reply = %R%;
   const nodes = Array.from(document.querySelectorAll('[data-testid=message-container]'));
+  const isUser = (n) => (n.className || '').split(/\s+/).includes('user');
   const withMark = nodes.filter(n => (n.innerText || '').includes(mark));
+  const assistantAnswered = nodes.filter((n) => !isUser(n))
+    .some(n => (n.innerText || '').includes(reply));
   const describe = (n) => {
     const t = (n.innerText || '').replace(/\s+/g, ' ').trim();
     return {
       tag: n.tagName,
+      role: isUser(n) ? 'user' : 'assistant',
       cls: String(n.className || '').slice(0, 120),
       hasThoughtWord: /\bThought\b/.test(t),
       hasThinkingWord: /\bThinking\b/.test(t),
@@ -87,13 +96,17 @@ def run(cdp, base):
     time.sleep(6)
     sent = cdp.eval(r"""(async () => {
       try { return await window.__gooseWebSend(%s); } catch (e) { return 'ERR ' + String(e); }
-    })()""" % json.dumps(f'{MARK} reply with exactly the word PONG and nothing else.'))
+    })()""" % json.dumps(f'{MARK} answer with only the token {REPLY} and nothing else.'))
     log('sent; session =', str(sent)[:80])
     t0 = time.time()
     best = None
     while time.time() - t0 < 150:
         j = json.loads(cdp.eval(DUMP) or '{}')
-        if j.get('matched') and 'PONG' in json.dumps(j):
+        # 'answered' must be judged on an ASSISTANT node: the prompt itself contains the reply token,
+        # so a body-text search is satisfied by our own bubble (that is how the first version of this
+        # probe called bubbles=1 on a page that had two).
+        answered = j.get('assistant_answered')
+        if j.get('matched') and answered:
             best = j
             break
         if j.get('matched') and best is None:
