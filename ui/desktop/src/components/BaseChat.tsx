@@ -501,21 +501,27 @@ export default function BaseChat({
       <MainPanelLayout backgroundColor={'bg-background-primary'} removeTopPadding={true}>
         {/* Chat container with sticky recipe header */}
         <div className="flex flex-col flex-1 min-h-0 relative">
-          {/* Goose watermark - top right */}
-          <div className="absolute top-[14px] right-4 z-[60] flex flex-row items-center gap-1">
-            <a
-              href="https://goose-docs.ai"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="no-drag flex flex-row items-center gap-1 hover:opacity-80 transition-opacity"
-            >
-              <Goose className="size-5 goose-icon-animation" />
-              <span className="text-sm leading-none text-text-secondary -translate-y-px">
-                goose
-              </span>
-            </a>
-            <EnvironmentBadge className="translate-y-px" />
-          </div>
+          {/* Goose watermark - top right.
+              WEB: gone. It is an anchor to goose-docs.ai pinned over the top-right corner of every
+              conversation, which is exactly where the Chat-files button lives (and it wins the stacking
+              fight at z-[60]), and a staff member on a company box has no reason to be sent to the goose
+              website from the middle of a chat. Desktop keeps it - see WEB.hideWatermark, web/webFlags.ts. */}
+          {!WEB.hideWatermark && (
+            <div className="absolute top-[14px] right-4 z-[60] flex flex-row items-center gap-1">
+              <a
+                href="https://goose-docs.ai"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="no-drag flex flex-row items-center gap-1 hover:opacity-80 transition-opacity"
+              >
+                <Goose className="size-5 goose-icon-animation" />
+                <span className="text-sm leading-none text-text-secondary -translate-y-px">
+                  goose
+                </span>
+              </a>
+              <EnvironmentBadge className="translate-y-px" />
+            </div>
+          )}
 
           <SessionActionsHeader session={session} onSessionChange={updateSession} />
 

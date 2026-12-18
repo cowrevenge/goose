@@ -53,6 +53,13 @@ export const WEB = {
    *  (/api/web-config maxUploadMb) so the message and the rule are one number. He asked for this
    *  explicitly: 'create upload limits.. lets say 25MB.. and tell user file is too big!' */
   attachSizeGuard: IS_WEB,
+  /** Web: delete Desktop's 'goose' watermark. It is an <a href="https://goose-docs.ai"> absolutely
+   *  positioned at top-right with z-[60], so in the browser it both (a) sends staff to the goose website
+   *  from the middle of a work chat and (b) sits on top of the Chat-files button we just put at right-4
+   *  top-3 - which is what Shane objected to ('this "goose" logo points to goose website and is in the way
+   *  of stuff. simply find and delete it', 2026-12-18). Desktop keeps its branding; this is the one place
+   *  the web build removes a piece of Desktop's chrome outright. */
+  hideWatermark: IS_WEB,
   /** Web: the chat's files in a right-hand panel opened from the header (Claude's artifacts shape), listing
    *  ONLY this chat's folder. It replaced a strip above the composer that listed every file the user had
    *  ever uploaded - 'Files from this chat (12)' in a chat with one file (Shane, 2026-12-18). */

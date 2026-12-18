@@ -1749,7 +1749,28 @@ def main():
              f'mounted_chats={mounted} panels_after_close={shut} '
              f'panels_after_one_click={len(solo)} rows={solo}')
 
-        # the composer line must NOT be a user-wide list any more
+        # ---- 'this "goose" logo points to goose website and is in the way of stuff. simply find and delete
+        # it.' It was an <a href=https://goose-docs.ai> absolutely positioned top-right at z-[60], i.e. on
+        # top of the Chat-files button. Two claims: it is gone, and the button under it can actually be hit.
+        wm = json.loads(cdp.eval(r"""(() => {
+          const links = Array.from(document.querySelectorAll('a[href*="goose-docs.ai"]'));
+          const t = document.querySelector('[data-testid=web-files-toggle]');
+          let covered = null, top = null;
+          if (t) {
+            const r = t.getBoundingClientRect();
+            if (r.width > 4 && r.height > 4) {
+              const el = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+              covered = !(el === t || t.contains(el));
+              top = el ? (el.tagName || '') + '.' + String(el.className || '').slice(0, 40) : 'none';
+            }
+          }
+          return JSON.stringify({ links: links.length, toggle: !!t, covered, top }); })()""") or '{}')
+        note('goose-watermark-gone-and-button-reachable',
+             wm.get('links') == 0 and wm.get('toggle') and wm.get('covered') is False,
+             f'watermark_links={wm.get("links")} toggle={wm.get("toggle")} '
+             f'covered={wm.get("covered")} topmost={wm.get("top")}')
+
+        # ---- the composer line must NOT be a user-wide list any more
         composer_strip = cdp.eval(r"""(() => {
           const s = document.querySelector('[data-testid=web-file-strip]');
           return s ? (s.innerText || '') : ''; })()""") or ''
