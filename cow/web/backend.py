@@ -1260,6 +1260,46 @@ def cookie_for(value, max_age=8 * 3600, clear=False):
     return {'Set-Cookie': '; '.join(parts)}
 
 
+def any_cookie(handler, name):
+    """Read one of OUR auxiliary cookies (not the session). Kept separate from read_cookie so the session
+    cookie stays the single thing that answers 'who is this'."""
+    cookie = handler.headers.get('Cookie') or ''
+    for part in cookie.split(';'):
+        k, _, v = part.strip().partition('=')
+        if k == name:
+            return urllib.parse.unquote(v)
+    return ''
+
+
+def aux_cookie(name, value, max_age=60, clear=False):
+    """A short-lived, non-secret cookie for our own flow state (the sign-in bounce guard, the intended
+    destination). Same attributes as the session cookie minus HttpOnly surprises: these are ours to read."""
+    parts = [f'{name}={urllib.parse.quote(str(value or ""))}',
+             'Path=/', 'SameSite=Lax', 'Max-Age=0' if clear else f'Max-Age={int(max_age)}']
+    if CONFIG.get('cookie_secure'):
+        parts.append('Secure')
+    return {'Set-Cookie': '; '.join(parts)}
+
+
+def oidc_refusal_plan(exc, bounced, next_path='/'):
+    """What to do when the callback is refused, decided OUTSIDE the handler so a control can ask it.
+
+    The browser is sitting on a DEAD URL - that trip cannot be completed any more - and the old page said
+    'go back and try again', which re-submits the same dead callback. Measured on the box: five refusals in
+    thirteen seconds while he pressed Back, all from a state that had already been spent.
+
+    So: when the attempt itself is recoverable (`exc.retry`: the state expired, or Keycloak shrugged), send
+    the browser through /login ONCE so a fresh code is minted. If we just bounced it and it failed again,
+    STOP - a broken IdP must not become a redirect loop - and show a page that names the reason.
+    """
+    reason = 'The sign-in window closed before it finished.' if getattr(exc, 'retry', False) \
+        else 'The team sign-in was refused.'
+    detail = f'{reason} ({str(exc)[:160]})'
+    if getattr(exc, 'retry', False) and not bounced:
+        return 'bounce', '/login?next=' + urllib.parse.quote(next_path or '/', safe='/'), detail
+    return 'page', None, detail
+
+
 def oidc_on():
     return OIDC_CLIENT is not None
 
@@ -1761,7 +1801,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Connection', 'close')
         else:
             self.send_header('Content-Length', str(len(body)))
-        for k, v in (extra or {}).items():
+        # `extra` is a dict OR a list of (name, value) pairs: a login has to set the session AND clear the
+        # two sign-in flow cookies, and a dict cannot carry two Set-Cookie headers.
+        for k, v in (list(extra.items()) if isinstance(extra, dict) else list(extra or [])):
             self.send_header(k, v)
         self.end_headers()
         if body:
@@ -1824,8 +1866,8 @@ class Handler(BaseHTTPRequestHandler):
     # HTML requests with no identity redirect to /login; /api/* still answer 401 (the page's fetch
     # would follow a 302 into the IdP and die on CORS, so an API caller wants a status, not a bounce).
     def _redirect(self, url, extra=None, code=302):
-        hdrs = {'Location': url}
-        hdrs.update(extra or {})
+        hdrs = [('Location', url)]
+        hdrs += list(extra.items()) if isinstance(extra, dict) else list(extra or [])
         return self._send(code, b'', 'text/html', extra=hdrs)
 
     def _public_origin(self):
@@ -1863,7 +1905,9 @@ class Handler(BaseHTTPRequestHandler):
         except oidc.OidcError as e:
             log(f'/login could not reach the IdP: {e}')
             return self._send(502, json.dumps({'error': 'cannot start the sign-in', 'detail': str(e)[:200]}))
-        return self._redirect(url)
+        # Remember where he was going, so a refused callback can bounce him through /login and land him
+        # back at the page he wanted instead of the hub.
+        return self._redirect(url, extra=aux_cookie('cowweb_login_next', nxt, max_age=300))
 
     def oidc_callback(self, q):
         if not oidc_on():
@@ -1873,12 +1917,19 @@ class Handler(BaseHTTPRequestHandler):
         except oidc.OidcError as e:
             # Never echo the query: a code in a page is a code in a browser history.
             log(f'/oidc/callback refused: {e}')
+            action, target, detail = oidc_refusal_plan(e, bool(any_cookie(self, 'cowweb_login_bounce')),
+                                                       any_cookie(self, 'cowweb_login_next') or '/')
+            if action == 'bounce':
+                # One automatic fresh trip. The guard cookie is what keeps a dead IdP from looping.
+                return self._redirect(target, extra=aux_cookie('cowweb_login_bounce', '1', max_age=60))
+            log(f'/oidc/callback giving up: {detail}')
             return self._send(401, '<!doctype html><meta charset=utf-8>'
                                    '<div style="font:14px system-ui;padding:40px">'
                                    '<b>Sign-in did not complete</b><br>'
-                                   'The team login was refused. Go back and try again; if it keeps '
-                                   'failing, ask for the goose-web journal line that names the reason.'
-                                   '</div>', 'text/html')
+                                   'The team login was refused. '
+                                   '<a href="/login">Try signing in again</a> - that starts a fresh '
+                                   'attempt; this page is a spent one. If it keeps failing, ask for the '
+                                   'goose-web journal line that names the reason.</div>', 'text/html')
         if not OIDC_CLIENT.entitled(s['groups']):
             log(f'login {s["user"]!r} refused: no {OIDC_CLIENT.require_group!r} '
                 f'(groups={sorted(s["groups"])})')
@@ -1890,7 +1941,12 @@ class Handler(BaseHTTPRequestHandler):
         v = make_session(s['user'], {'admin': s['admin'], 'groups': s['groups'],
                                      'id_token': s['id_token']})
         log(f'login ok user={s["user"]} admin={s["admin"]}')
-        return self._redirect(s.get('next') or '/', extra=cookie_for(v))
+        # Three Set-Cookie headers, so this has to be a list: a dict would keep only the last one, which is
+        # how a session cookie silently fails to be set while everything else looks fine.
+        return self._redirect(s.get('next') or '/', extra=[
+            ('Set-Cookie', cookie_for(v)['Set-Cookie']),
+            ('Set-Cookie', aux_cookie('cowweb_login_bounce', '', clear=True)['Set-Cookie']),
+            ('Set-Cookie', aux_cookie('cowweb_login_next', '', clear=True)['Set-Cookie'])])
 
     def oidc_logout(self):
         v = read_cookie(self)

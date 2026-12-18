@@ -66,7 +66,28 @@ NAME_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 
 
 class OidcError(Exception):
-    """Raised with a message that names the fix. It goes to the journal and, where safe, to the page."""
+    """Raised with a message that names the fix. It goes to the journal and, where safe, to the page.
+
+    `retry` says something the caller cannot infer from the text: whether the SAME login attempt can be
+    tried again. Keycloak answering `temporarily_unavailable` is the IdP shrugging, not the login being
+    wrong, and the old code destroyed the PKCE verifier on the way out - so the browser was left on a dead
+    callback URL with 'go back and try again' as its only option (measured: 5 refusals in 13 seconds).
+    """
+
+    def __init__(self, message, retry=False):
+        super().__init__(message)
+        self.retry = bool(retry)
+
+
+# What the token endpoint says when the problem is the IdP, not the login. Matched on the message this
+# file raises, so a new wording is a visible miss rather than a silently non-retryable refusal.
+RETRYABLE_TOKEN_MARKS = ('temporarily_unavailable', 'token exchange 0', 'token exchange 5',
+                         'timed out', 'connection reset', 'connection refused', 'unavailable')
+
+
+def retryable_token_error(message):
+    m = str(message).lower()
+    return any(k in m for k in RETRYABLE_TOKEN_MARKS)
 
 
 def _b64u_bytes(s):
@@ -244,15 +265,33 @@ class Client:
         code = (query.get('code') or [''])[0]
         err = (query.get('error') or [''])[0]
         if err:
+            # `retry` is the whole point of this line: Keycloak's own error codes split into 'the IdP
+            # shrugged' (try a fresh trip) and 'the login was wrong'. Guessing wrong here strands him on a
+            # dead page (measured: authentication_expired, five times, while he pressed Back).
             raise OidcError(f'Keycloak said error={err} '
-                            f'{(query.get("error_description") or [""])[0][:120]}')
+                            f'{(query.get("error_description") or [""])[0][:120]}',
+                            retry=retryable_token_error(err) or 'expired' in str(err))
         if not state or not code:
             raise OidcError('callback has no code/state')
         with self._lock:
-            st = self._states.pop(state, None)          # single use, always
-        if not st or st['exp'] < time.time():
-            raise OidcError('login expired or state unknown - go through /login again')
-        tok = self.exchange(code, st['verifier'])
+            st = self._states.get(state)               # PEEK. Spending it before the exchange is what
+        if not st or st['exp'] < time.time():          # stranded the browser on a dead callback URL.
+            with self._lock:
+                self._states.pop(state, None)          # an expired/unknown attempt is gone either way
+            raise OidcError('login expired or state unknown - go through /login again', retry=True)
+        try:
+            tok = self.exchange(code, st['verifier'])
+        except OidcError as e:
+            # The only question here is whether this attempt is still alive. If Keycloak shrugged
+            # (temporarily_unavailable / a 5xx / the network), the code was never spent and the PKCE
+            # verifier is still the thing that would let the SAME callback succeed on a retry - keep it
+            # until its own expiry. If the IdP said invalid_grant, the code really is gone: spend it.
+            if not retryable_token_error(e):
+                with self._lock:
+                    self._states.pop(state, None)
+            raise
+        with self._lock:
+            self._states.pop(state, None)              # single use, ONCE IT WORKED
         if 'id_token' not in tok:
             raise OidcError('token endpoint answered without an id_token')
         claims = self.verify_id_token(tok['id_token'], st['nonce'])
@@ -273,7 +312,11 @@ class Client:
         if st != 200 or not isinstance(out, dict) or 'access_token' not in out:
             detail = out.get('error_description') or out.get('error') or str(out)[:160] \
                 if isinstance(out, dict) else str(out)[:160]
-            raise OidcError(f'token exchange {st}: {detail}')
+            # invalid_grant = the code was spent, so the attempt is dead and the state should go with it.
+            # Anything matching retryable_token_error (5xx, temporarily_unavailable, our own network
+            # failure where st==0) means the code may still be good - leave the state for one retry.
+            raise OidcError(f'token exchange {st}: {detail}',
+                            retry=retryable_token_error(f'{st} {detail}'))
         return out
 
     def logout_url(self, id_token='', next_path='/'):

@@ -22,6 +22,9 @@ JOBS = [
     ('test_admin', f'cd {WEB} && python3 test_admin.py', 'VERDICT ADMIN OK'),
     ('test_files', f'cd {WEB} && python3 test_files.py', 'VERDICT FILES OK'),
     ('test_chat_folders', f'cd {WEB} && python3 test_chat_folders.py', 'VERDICT CHAT FOLDERS OK'),
+    # The sign-in refusal control (18 Dec): the state-burn fix and the bounce-once plan, offline, so it
+    # runs before any of it is trusted on the box.
+    ('test_oidc_retry', f'cd {WEB} && python3 test_oidc_retry.py', 'VERDICT OIDC RETRY OK'),
     ('prove_backend', f'cd {WEB} && sudo PROFILES=/etc/goose-web/profiles.yaml GW_PORT=3280 '
                       f'python3 prove_backend.py', 'VERDICT BACKEND OK'),
 ]

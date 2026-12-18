@@ -534,6 +534,34 @@ them too. Each ships with a test that can say NO.
 | 'loop goals. should be PER CHAT' | every save wrote a per-chat key **and** an unkeyed `goose.loop.lastGoal`, and any chat that had never saved one fell back to that global - so one project's grind seeded every other chat | per-chat only; the stale global is deleted on sight; and if the session's own grind arrives while the card is open and untouched, the card shows the **session's** goal, so the card can no longer contradict the loop it controls | `LoopToggle.test.tsx` (10 arms, incl. 'chat A saves, chat B opens empty' and 'a stale global does not seed a new chat') + the browser arm `loop-goal-is-per-chat` |
 | 'Thinking appear be under TWO collapses for no real reasons ... it should be long / short / short so the user can collapse the whole thing' | `TurnRun` wrapped the run in a **'Thought'** group and `ThinkingStepRow` put its **own** 'Thinking' header around the same text | a thinking-only run renders **bare** into the open group (`bare={run.steps.every((s) => s.kind !== 'tool')}`): one click folds everything, and the text keeps arriving in short blocks as it streams. A run with tool calls keeps its per-step header, where the extra level carries meaning | `TurnRun.test.tsx` asserts NO 'Thinking' button inside a 'Thought' group and that folding sets `aria-expanded=false`; the browser arm `reasoning-folds-once` asserts the invariant across every mounted chat |
 
+### A refused sign-in must not be a dead end (18 Dec 22:25)
+
+He screenshotted `10.0.0.93/oidc/callback?state=...` saying **'Sign-in did not complete'**. The journal
+named it, which is what the page was supposed to make easy to get:
+
+```
+/oidc/callback refused: login expired or state unknown - go through /login again    x4
+/oidc/callback refused: Keycloak said error=temporarily_unavailable authentication_expired
+```
+
+Five refusals in thirteen seconds: a man pressing **Back** on a page whose only advice was 'go back and
+try again' - and that URL is spent, so Back can never work. Two real defects:
+
+| defect | the fix |
+| --- | --- |
+| `oidc.py` spent the PKCE state (`self._states.pop(state)`) **before** the token exchange. When Keycloak shrugged (`temporarily_unavailable` - the code was never consumed) the verifier was already gone, so no retry could ever succeed. | `callback()` now **peeks**: a retryable failure (`retryable_token_error`, or an IdP `..._expired`) leaves the state until its own expiry so the same callback can complete; `invalid_grant` still spends it, because there the code really is consumed and keeping it alive would only invite replays. A completed attempt always spends it (no double-spend). |
+| the refusal was a dead-end HTML page. | `oidc_refusal_plan()` (module level, so a control can ask it) bounces a recoverable refusal through `/login` **once** - a 60-second `cowweb_login_bounce` cookie is the loop guard - and `/login` now remembers where he was going in `cowweb_login_next`, so the retry lands him on the page he wanted. A second failure shows a page that says so and offers a fresh attempt instead of telling him to go back. |
+
+Supporting detail: `_send`/`_redirect` now take a **list** of `(name, value)` headers as well as a dict,
+because a successful login has to set the session cookie **and** clear the two flow cookies - as a dict,
+only the last `Set-Cookie` survived.
+
+`python C:\goose-src\cow\web\test_oidc_retry.py` -> **VERDICT OIDC RETRY OK (21 arms)**. It stubs only the
+transport (`exchange`, `verify_id_token`, `user_of`) so `begin()`/`callback()` are the shipping code, and it
+can say NO: the state-survival arm fails if the pop goes back before the exchange, and
+`classifier: invalid_grant is NOT` is the known answer that stops the rule meaning "always keep it".
+`prove_sso.py` 27/27 and `test_sso.py` 45/45 still pass over the change.
+
 ## Not done yet (do not quote as done)
 
 - **ACP sessions surviving a replaced worker is CLOSED** (it used to be a caveat here): `redial_session`

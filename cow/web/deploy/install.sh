@@ -41,7 +41,7 @@ say 'staging code'
 for f in gateway.py fake_llm.py prove_goose_web.py prove_browser.py backend.py oidc.py \
          prove_desktop.py prove_files_api.py prove_sso.py test_sso.py clear_sessions.py \
          probe_titles.py profiles.yaml ui/index.html ui/app.js \
-         prove_admin.py test_admin.py test_files.py test_chat_folders.py \
+         prove_admin.py test_admin.py test_files.py test_chat_folders.py test_oidc_retry.py \
          tools/box_controls.py tools/push_opt.py; do
   if [ -f "$SRC/$f" ]; then install -m 0644 "$SRC/$f" "$OPT/$(dirname "$f")/" 2>/dev/null \
       || install -m 0644 "$SRC/$f" "$OPT/$f"
