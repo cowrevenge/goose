@@ -159,6 +159,38 @@ note('an-empty-id-is-refused', index_of('heidi') == {}, str(index_of('heidi')))
 gateway.chat_remember('heidi', 'real', os.path.join(HOME, 'heidi', 'chats', 'nope'), 'test')
 note('a-folder-that-does-not-exist-is-refused', 'real' not in index_of('heidi'), str(index_of('heidi')))
 
+# ---------------------------------------------------------------- 8. RESUME keeps the folder we gave it
+# acpLoadSession sends session/load with cwd echoed from goose (ui/desktop/src/acp/sessions.ts:221-225).
+# If we own the folder we say so, so a client that forgot it cannot move a live chat's writes elsewhere.
+buf = ws_frames([new_msg(71)])
+gateway.ws_stamp_stream('ivan', 'Fast', buf)
+gateway.chat_bind_stream('ivan', server_frame({'id': 71, 'result': {'sessionId': 'chat-R'}}))
+ivan_folder = gateway.chat_own_folder('ivan', 'chat-R')
+note('we-own-the-folder-of-a-chat-we-created', bool(ivan_folder), str(ivan_folder))
+load = {'jsonrpc': '2.0', 'id': 72, 'method': 'session/load',
+        'params': {'sessionId': 'chat-R', 'cwd': 'C:\\somewhere\\else', 'mcpServers': []}}
+to_send, _ = gateway.ws_stamp_stream('ivan', 'Fast', ws_frames([load]))
+back = json.loads(gateway._ws_take_frame(to_send)[2])
+note('a-resumed-chat-gets-its-folder-back', back['params']['cwd'] == ivan_folder,
+     f'{back["params"]["cwd"]} vs {ivan_folder}')
+# the normal case: the browser echoed the right thing, so nothing is rewritten
+same = json.dumps({'jsonrpc': '2.0', 'id': 73, 'method': 'session/load',
+                   'params': {'sessionId': 'chat-R', 'cwd': ivan_folder, 'mcpServers': []}})
+note('an-agreeing-cwd-is-left-byte-identical',
+     gateway.chat_stamp_http('ivan', 'POST', '/acp', same.encode()) == same.encode())
+unknown = json.dumps({'jsonrpc': '2.0', 'id': 74, 'method': 'session/load',
+                      'params': {'sessionId': 'never-seen', 'cwd': 'C:\\theirs', 'mcpServers': []}})
+note('a-session-we-never-owned-keeps-the-clients-cwd',
+     gateway.chat_stamp_http('ivan', 'POST', '/acp', unknown.encode()) == unknown.encode())
+gateway.STATE['chat_folders'] = False
+to_send, _ = gateway.ws_stamp_stream('ivan', 'Fast', ws_frames([load]))
+note('switch-off-does-not-touch-a-resume',
+     json.loads(gateway._ws_take_frame(to_send)[2])['params']['cwd'] == 'C:\\somewhere\\else')
+gateway.STATE['chat_folders'] = True
+note('a-folder-we-allocated-but-then-removed-is-not-claimed',
+     gateway.chat_own_folder('ivan', 'chat-R') == ivan_folder
+     and gateway.chat_own_folder('ivan', 'nope-no-folder') is None)
+
 print()
 print('VERDICT CHAT FOLDERS OK' if not FAILS else f'VERDICT CHAT FOLDERS FAILED: {FAILS}')
 shutil.rmtree(HOME, ignore_errors=True)
