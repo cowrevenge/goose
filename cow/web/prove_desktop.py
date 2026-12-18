@@ -161,13 +161,43 @@ def js_page_facts():
     })()"""
 
 
-def api_json(base, path, user=None, method='GET', body=None, timeout=25):
-    """Ask our BACKEND directly (not the page) so a settings arm proves the write landed server-side.
-    The browser cannot reach this with the identity header unless nginx set it, so on the box this runs
-    with GOOSE_WEB_DEV_USER=staff01 and the header is accepted from localhost."""
+SSO_COOKIE = ''          # set by main() after a real Keycloak login; see cow/web/prove_sso.py
+
+
+def auth_headers(user=None, extra=None):
+    """Headers for asking our backend something as a person.
+
+    It used to be enough to say who you were (X-Auth-Request-User). Then the login became real and a
+    header from a stranger is refused on purpose - so this control logs in through Keycloak once and
+    presents the same cookie the page has. The header is still sent for runs against a box that trusts
+    us on loopback.
+    """
     h = {'Content-Type': 'application/json', 'Accept': 'application/json'}
     if user:
         h['X-Auth-Request-User'] = user
+    if SSO_COOKIE:
+        h['Cookie'] = f'cowweb_session={SSO_COOKIE}'
+    h.update(extra or {})
+    return h
+
+
+def http_login(base, user, pw):
+    """Log in over plain HTTP and return our session cookie (see prove_sso.login_cookie).
+
+    Kept as a module-level helper so it is defined before main() uses it, and so it can fail loudly
+    once instead of inside the try block that has to keep the run alive."""
+    try:
+        import prove_sso as _ps
+        return _ps.login_cookie(base, user, pw) or ''
+    except Exception as e:
+        print('http login failed:', repr(e)[:160], flush=True)
+        return ''
+
+
+def api_json(base, path, user=None, method='GET', body=None, timeout=25):
+    """Ask our BACKEND directly (not the page) so a settings arm proves the write landed server-side.
+    Identity comes from the SSO cookie this control earned at startup (see auth_headers)."""
+    h = auth_headers(user)
     req = urllib.request.Request(base.rstrip('/') + path, method=method, headers=h,
                                  data=json.dumps(body).encode() if body is not None else None)
     try:
@@ -474,6 +504,29 @@ def main():
         cdp.send('Page.enable')
         cdp.send('Runtime.enable')
         cdp.send('Network.enable')
+        # SSO first. This control asks the backend directly, and since the login became real a header
+        # is not an identity from a stranger - so log in once through Keycloak and use the cookie the
+        # page itself got (item 5: the goose-test/staff01 keys, never the Keycloak admin key).
+        global SSO_COOKIE
+        try:
+            from prove_sso import sso_cookie, load as _load_cred, STAFF_CRED, ADMIN_CRED
+            _c, _a = _load_cred(STAFF_CRED), _load_cred(ADMIN_CRED)
+            _u = a.user if _c.get(f'user_{a.user}') else (_c.get('user') or _a.get('user') or 'staff01')
+            _p = _c.get(f'password_{_u}') or _c.get('password') or _a.get('password')
+            if not _p:
+                print('no Keycloak password on disk for', _u, flush=True)
+            SSO_COOKIE = ''
+            if _p:
+                SSO_COOKIE = http_login(a.base, _u, _p) or sso_cookie(cdp, a.base, _u, _p)
+            import prove_sso as _ps
+            _diag = {k: v for k, v in (_ps.LAST_LOGIN or {}).items()
+                     if k in ('detail', 'fill', 'url', 'body', 'at_app', 'refused',
+                                  'refused_reason')}
+            note('signed-in-through-keycloak', bool(SSO_COOKIE),
+                 f'identity={_u} cookie={len(SSO_COOKIE or "")} chars {_diag}')
+        except Exception as _e:
+            SSO_COOKIE = ''
+            note('signed-in-through-keycloak', False, repr(_e)[:140])
         ws_seen, net_seen = [], []
         ws_frames = {'sent': 0, 'recv': 0}
         cdp.send('Page.navigate', {'url': a.url})
@@ -1416,7 +1469,7 @@ def main():
                 req = urllib.request.Request(
                     a.base.rstrip('/') + '/api/files/download?path=' +
                     urllib.parse.quote(uploaded['path'], safe=''),
-                    headers={'X-Auth-Request-User': a.user})
+                    headers=auth_headers(a.user))
                 with urllib.request.urlopen(req, timeout=30) as r:
                     blob = r.read().decode('utf-8', 'replace')
                     dl_ok = UP_MARK in blob
@@ -1538,7 +1591,7 @@ def main():
         if link_href:
             try:
                 req = urllib.request.Request(a.base.rstrip('/') + link_href,
-                                             headers={'X-Auth-Request-User': a.user})
+                                             headers=auth_headers(a.user))
                 with urllib.request.urlopen(req, timeout=30) as r:
                     blob = r.read().decode('utf-8', 'replace')
                     produced_ok = OUT_MARK in blob

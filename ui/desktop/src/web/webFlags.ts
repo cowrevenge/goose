@@ -60,6 +60,13 @@ export const WEB = {
    *  of stuff. simply find and delete it', 2026-12-18). Desktop keeps its branding; this is the one place
    *  the web build removes a piece of Desktop's chrome outright. */
   hideWatermark: IS_WEB,
+  /** Web: the Team (admin) drawer on the LEFT of the chat - all users, their chats, and a read-only
+   *  look at any one of them, with counts. Item 6 (Shane, 2026-12-18): 'build admin panel on the left
+   *  side of admin that shows all users, and clicking users shows session/chat names lilst, and can
+   *  open that session. with stats of sorts'. The button renders only when /whoami says the VERIFIED
+   *  token carried goose-admins, and the three routes it calls refuse anybody else server-side; this
+   *  flag is the on/off, the role is the gate. */
+  adminPanel: IS_WEB,
   /** Web: also drop Desktop's titlebar DRAG STRIP (App.tsx renders `div.titlebar-drag-region`, which
    *  main.css pins at top:0, height:32px, width:100%, z-index:50). Its job is to let you drag an Electron
    *  frameless window by its top edge; a browser has no such window, but the div still spanned the whole

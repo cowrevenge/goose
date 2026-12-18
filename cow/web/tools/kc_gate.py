@@ -146,6 +146,18 @@ for username, needs_admin in USERS.items():
 # ---- the client must publish groups AND realm roles into the token
 st, cl = req(f"{A}/clients?clientId={CLIENT}", token=TK)
 cid = cl[0]['id']
+# Keycloak honours post_logout_redirect_uri only for URIs we registered, or it leaves the browser on its
+# own 'Logout successful' page - which is why a real logout never came back to the app (measured: the
+# control's after_logout fetch ran on the IdP origin and answered 404).
+want_po = ['http://10.0.0.93/*', 'http://10.0.0.93:3280/*', 'http://127.0.0.1:3280/*']
+st, cur = req(f'{A}/clients/{cid}', token=TK)
+have_po = sorted(cur.get('validPostLogoutRedirectUris') or [])
+if sorted(want_po) != have_po:
+    st, _ = req(f'{A}/clients/{cid}', 'PUT', token=TK,
+                data=dict(cur, validPostLogoutRedirectUris=want_po))
+    print(f'post-logout redirect uris -> {st} {want_po}')
+else:
+    print('post-logout redirect uris already registered')
 st, mappers = req(f'{A}/clients/{cid}/protocol-mappers/models', token=TK)
 mnames = {m['name'] for m in (mappers or [])}
 print('client mappers', sorted(mnames))

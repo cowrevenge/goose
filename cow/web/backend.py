@@ -1005,6 +1005,219 @@ def answer_permission(user, sid, rid, option_id):
 
 # ---------------------------------------------------------------- auth (SSO or dev)
 
+# ------------------------------------------------------------------ the admin panel (item 6)
+#
+# 'build admin panel on the left side of admin that shows all users, and clicking users shows
+# session/chat names lilst, and can open that session. with stats of sorts'
+#
+# Three routes, all gated on is_admin() - which is a ROLE in the verified token (goose-admins), not a
+# username and not a header. The data comes from the same places our own delete path reads: the homes
+# tree (folders, files, bytes) and goose's own sessions.db (read WITH its -wal, opened normally, which
+# is the only honest way - immutable=1 ignores uncheckpointed writes and has lied here before).
+#
+# DECISION RECORDED (never ask and wait): 'open that session' is a READ-ONLY transcript of the other
+# person's chat, not a live takeover. Loading their session into YOUR worker would run their agent with
+# their home under your browser and blur whose actions are whose; the transcript answers what an admin
+# actually wants ('what did staff ask, and did it work') and says plainly that it is somebody else's
+# conversation. Live handoff is a separate, deliberate feature with its own audit trail.
+
+def list_home_users():
+    """People, not profile homes. homes/<user> is a person; homes/<user>__<profile> is one person's
+    per-model scratch home and must not show up as a second human being."""
+    root = CONFIG['homes']
+    if not root or not os.path.isdir(root):
+        return []
+    out = []
+    for name in sorted(os.listdir(root)):
+        if '__' in name or not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', name):
+            continue
+        if os.path.isdir(os.path.join(root, name)):
+            out.append(name)
+    return out
+
+
+def _copy_of_store(user):
+    """A usable copy of this user's sessions.db (plus -wal/-shm) in temp, or None.
+
+    Same reason session_row_exists makes one: we must not read a live SQLite file behind goose's back,
+    and we must not open it immutable (the WAL is where the recent turns are)."""
+    src = _session_store_path(user)
+    if not os.path.exists(src):
+        return None
+    tmp = os.path.join(tempfile.gettempdir(),
+                       f'cowweb-admin-{os.getpid()}-{threading.get_ident()}.db')
+    try:
+        for suffix in ('', '-wal', '-shm'):
+            if os.path.exists(src + suffix):
+                shutil.copy(src + suffix, tmp + suffix)
+        return tmp
+    except Exception as e:
+        log(f'admin store copy for {user} failed: {e!r}')
+        return None
+
+
+def _close_copy(tmp):
+    for suffix in ('', '-wal', '-shm'):
+        try:
+            if tmp and os.path.exists(tmp + suffix):
+                os.remove(tmp + suffix)
+        except OSError:
+            pass
+
+
+def _text_of(content_json):
+    """The human-readable part of a goose message row, capped.
+
+    goose stores content_json as a list of blocks ({'type':'text',...}) or a bare string depending on
+    the session type; neither shape may raise into a request thread.
+    """
+    try:
+        data = json.loads(content_json) if isinstance(content_json, str) else content_json
+    except Exception:
+        return str(content_json or '')[:2000]
+    if isinstance(data, str):
+        return data[:4000]
+    bits = []
+    if isinstance(data, dict):
+        data = [data]
+    for b in data or []:
+        if not isinstance(b, dict):
+            bits.append(str(b)[:400])
+            continue
+        t = b.get('type')
+        if t == 'text' or 'text' in b:
+            bits.append(str(b.get('text') or '')[:4000])
+        elif t == 'image':
+            bits.append('[image]')
+        elif t in ('tool_use', 'tool_call'):
+            bits.append(f"[tool {b.get('name') or b.get('tool_name') or ''}]")
+        elif t in ('tool_result',):
+            bits.append('[tool result]')
+        elif t == 'thinking':
+            bits.append('[thinking]')
+        else:
+            bits.append(f'[{t or "block"}]')
+    return '\n'.join(x for x in bits if x)[:8000]
+
+
+def admin_user_stats(user):
+    """What the left-hand list shows for one person."""
+    home = os.path.join(CONFIG['homes'], user)
+    stats = {'user': user, 'exists': os.path.isdir(home), 'sessions': 0, 'messages': 0,
+             'chats': 0, 'files': 0, 'bytes': 0, 'last_at': None, 'jobs': 0,
+             'running_workers': 0}
+    tmp = _copy_of_store(user)
+    if tmp:
+        try:
+            import sqlite3
+            con = sqlite3.connect(tmp)
+            try:
+                stats['sessions'] = int(con.execute('select count(*) from sessions').fetchone()[0] or 0)
+                row = con.execute('select count(*), max(updated_at) from sessions').fetchone()
+                stats['last_at'] = row[1] if row and row[1] else None
+                try:
+                    stats['messages'] = int(con.execute('select count(*) from messages').fetchone()[0] or 0)
+                except Exception:
+                    stats['messages'] = 0
+            finally:
+                con.close()
+        except Exception as e:
+            log(f'admin stats for {user}: {e!r}')
+        finally:
+            _close_copy(tmp)
+    chats = os.path.join(home, CHAT_SUBDIR)
+    if os.path.isdir(chats):
+        for folder in sorted(os.listdir(chats)):
+            d = os.path.join(chats, folder)
+            if not os.path.isdir(d):
+                continue
+            stats['chats'] += 1
+            for _root, _dirs, files in os.walk(d):
+                for f in files:
+                    if f.startswith('.'):
+                        continue        # our marker is not the user's file
+                    try:
+                        stats['bytes'] += os.path.getsize(os.path.join(_root, f))
+                        stats['files'] += 1
+                    except OSError:
+                        pass
+    with LOCK:
+        stats['jobs'] = sum(1 for j in JOBS.values() if j.get('user') == user)
+        stats['running_workers'] = sum(1 for k in getattr(gateway, 'WORKERS', {})
+                                       if str(k).startswith(user + ':') or str(k).startswith(user + '|'))
+    return stats
+
+
+def admin_sessions(user, limit=200):
+    """The chat list for one person, newest first, straight from goose's own store."""
+    rows = []
+    tmp = _copy_of_store(user)
+    if not tmp:
+        return rows
+    try:
+        import sqlite3
+        con = sqlite3.connect(tmp)
+        con.row_factory = sqlite3.Row
+        try:
+            cols = {r[1] for r in con.execute('pragma table_info(sessions)')}
+            want = [c for c in ('id', 'name', 'description', 'created_at', 'updated_at',
+                                'provider_name', 'goose_mode', 'working_dir', 'session_type',
+                                'user_set_name') if c in cols]
+            for r in con.execute(f'select {", ".join(want)} from sessions '
+                                 f'order by coalesce(updated_at, created_at) desc limit ?',
+                                 (limit,)):
+                d = {k: r[k] for k in want if k in r.keys()}
+                try:
+                    d['messages'] = int(con.execute(
+                        'select count(*) from messages where session_id = ?', (d.get('id'),)
+                    ).fetchone()[0] or 0)
+                except Exception:
+                    d['messages'] = 0
+                # our own folder name is useful to an admin (that is where the files live) but the
+                # working_dir already names it, so nothing here is hidden - it is their box, their data
+                rows.append(d)
+        finally:
+            con.close()
+    except Exception as e:
+        log(f'admin sessions for {user}: {e!r}')
+    finally:
+        _close_copy(tmp)
+    return rows
+
+
+def admin_messages(user, sid, limit=200):
+    """Read-only transcript of somebody else's chat (the decision above)."""
+    out = []
+    tmp = _copy_of_store(user)
+    if not tmp:
+        return out
+    try:
+        import sqlite3
+        con = sqlite3.connect(tmp)
+        con.row_factory = sqlite3.Row
+        try:
+            cols = {r[1] for r in con.execute('pragma table_info(messages)')}
+            want = [c for c in ('role', 'created_timestamp', 'tokens', 'content_json') if c in cols]
+            if not want:
+                return out
+            for r in con.execute(f'select {", ".join(want)} from messages where session_id = ? '
+                                 f'order by rowid asc limit ?', (sid, limit)):
+                item = {}
+                for k in want:
+                    if k == 'content_json':
+                        item['text'] = _text_of(r[k])
+                    else:
+                        item[k] = r[k]
+                out.append(item)
+        finally:
+            con.close()
+    except Exception as e:
+        log(f'admin messages for {user}/{sid}: {e!r}')
+    finally:
+        _close_copy(tmp)
+    return out
+
+
 def is_lan(host):
     host = (host or '').split('%')[0]
     if host in ('127.0.0.1', 'localhost', '::1'):
@@ -1118,11 +1331,16 @@ def current_user(handler):
     except Exception:
         peer = ''
     if peer and peer in TRUSTED:
-        for h in ('X-Auth-Request-User', 'X-Forwarded-User'):
+        # Only X-Auth-Request-User. Measured through this box's own nginx: X-Forwarded-User was
+        # BELIEVED from a browser, because nginx forwards what the client sent and the backend sees the
+        # proxy's loopback as the peer - so 'trusted peer' cannot tell a header the proxy SET from one
+        # the client typed. nginx sets X-Auth-Request-User from $remote_user (overwriting the client),
+        # and clears X-Forwarded-User; that is what makes this header mean anything.
+        for h in ('X-Auth-Request-User',):
             val = handler.headers.get(h)
             if val and re.fullmatch(r'[A-Za-z0-9._-]{1,64}', val.strip()):
                 return val.strip().lower()
-    elif peer and (handler.headers.get('X-Auth-Request-User') or handler.headers.get('X-Forwarded-User')):
+    elif peer and handler.headers.get('X-Auth-Request-User'):
         # Loud on purpose: this is the shape of an attempted bypass, and silent would be invisible.
         log(f'ignored SSO identity header from untrusted peer {peer}')
     if CONFIG['dev_user'] and not oidc_on():
@@ -1689,6 +1907,10 @@ class Handler(BaseHTTPRequestHandler):
             # Names and hints only. host/model never leave this process - that is the brief's rule and
             # prove_backend.py asserts on it.
             user = current_user(self)
+            if not user and oidc_on():
+                # Signed in is now the price of the model list. An anonymous visitor on the LAN has no
+                # business enumerating what we run; the app only asks for this after the login anyway.
+                return self._send(401, '{"error":"sign in"}')
             reload_profiles()             # cheap by mtime; the panel may have changed the list
             out = []
             for p in CONFIG['profiles']:
@@ -1718,6 +1940,42 @@ class Handler(BaseHTTPRequestHandler):
             # text, and a spaced dump would hide a '"host"' it should have caught
             return self._send(200, json.dumps({'profiles': out, 'default': CONFIG['default']},
                                               separators=(',', ':')))
+        if path == '/api/admin/users':
+            # Item 6's left-hand list. is_admin() is the goose-admins role in the VERIFIED token - not a
+            # username, not a header - so 'admin' cannot be claimed by anyone who types it.
+            if not current_user(self):
+                return self._send(401, '{"error":"sign in"}')
+            if not is_admin(self):
+                return self._send(403, json.dumps({'error': 'not an admin',
+                                                   'need': OIDC_CLIENT.admin_group if oidc_on() else ''}))
+            users = [admin_user_stats(u) for u in list_home_users()]
+            return self._send(200, json.dumps({'users': users, 'homes': CONFIG['homes'],
+                                               'total_bytes': sum(u['bytes'] for u in users),
+                                               'total_sessions': sum(u['sessions'] for u in users)},
+                                              indent=2))
+        if path == '/api/admin/sessions':
+            if not current_user(self):
+                return self._send(401, '{"error":"sign in"}')
+            if not is_admin(self):
+                return self._send(403, '{"error":"not an admin"}')
+            who = (q.get('user') or [''])[0].strip()
+            if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', who) or who not in list_home_users():
+                return self._send(404, json.dumps({'error': f'no such user on this box: {who!r}'}))
+            return self._send(200, json.dumps({'user': who, 'sessions': admin_sessions(who)}, indent=2))
+        if path == '/api/admin/messages':
+            if not current_user(self):
+                return self._send(401, '{"error":"sign in"}')
+            if not is_admin(self):
+                return self._send(403, '{"error":"not an admin"}')
+            who = (q.get('user') or [''])[0].strip()
+            sid = (q.get('session') or [''])[0].strip()
+            if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', who) or who not in list_home_users():
+                return self._send(404, json.dumps({'error': f'no such user on this box: {who!r}'}))
+            if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,80}', sid):
+                return self._send(400, '{"error":"session id required"}')
+            return self._send(200, json.dumps({'user': who, 'session': sid,
+                                               'messages': admin_messages(who, sid),
+                                               'read_only': True}, indent=2))
         if path == '/api/admin/profiles':
             # The Models settings panel only. Unlike /api/profiles this DOES show hosts and model ids -
             # it is the admin surface, gated by GOOSE_WEB_ADMIN_MODELS and a signed-in user (see the
@@ -2205,6 +2463,11 @@ def main():
                                       post_logout_redirect=(a.public_url.rstrip('/') + '/')
                                       if a.public_url else '',
                                       require_group=a.require_group, admin_group=a.admin_group,
+                                      # 'roles'/'groups' are NOT scopes in this realm - asking for them
+                                      # made Keycloak bounce back invalid_scope (measured). The group
+                                      # claim comes from the client's mapper, so plain openid is enough.
+                                      scope=env_default('GOOSE_WEB_OIDC_SCOPE',
+                                                        'openid profile email'),
                                       log=log)
             d = OIDC_CLIENT.discovery()
             log(f'OIDC: {d.get("issuer")} client={a.client_id} '

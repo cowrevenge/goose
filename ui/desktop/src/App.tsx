@@ -45,6 +45,7 @@ import PermissionSettingsView from './components/settings/permission/PermissionS
 import ExtensionsView, { ExtensionsViewOptions } from './components/extensions/ExtensionsView';
 import RecipesView from './components/recipes/RecipesView';
 import { WEB } from './web/webFlags';
+import WebAdminLauncher from './web/WebAdminLauncher';
 import SkillsView from './components/skills/SkillsView';
 import AppsView from './components/apps/AppsView';
 import StandaloneAppView from './components/apps/StandaloneAppView';
@@ -682,6 +683,11 @@ export function AppInner() {
             of the chat - the browser control caught it covering the Chat-files button (elementFromPoint at
             the button's own centre returned this div). Desktop keeps it. See WEB.hideTitlebarDrag. */}
         {!WEB.hideTitlebarDrag && <div className="titlebar-drag-region" />}
+        {/* Item 6: the Team (admin) drawer. Mounted ONCE here, at the window root, not per chat - the
+            files panel taught us what happens when a per-session component owns a whole-window
+            surface: ten chats mount ten panels and one click moves them all. Its button appears only
+            when /whoami says the verified token carried the goose-admins role. */}
+        {WEB.adminPanel ? <WebAdminLauncher /> : null}
         <div style={{ position: 'relative', width: '100%', height: '100%' }}>
           <Routes>
             <Route path="launcher" element={<LauncherView />} />

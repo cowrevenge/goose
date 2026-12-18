@@ -140,7 +140,7 @@ class Client:
     """One OIDC client on one realm. Thread safe: the HTTP server is threaded."""
 
     def __init__(self, issuer, client_id, client_secret='', redirect_uri='',
-                 post_logout_redirect='', scope='openid profile email roles groups',
+                 post_logout_redirect='', scope='openid profile email',
                  require_group='llm-users', admin_group='goose-admins', timeout=8.0,
                  log=lambda *a: None):
         # Tolerate the spelling an operator will inevitably try: a DISCOVERY URL. Measured: the box's
@@ -300,7 +300,10 @@ class Client:
             raise OidcError(f'id_token segments do not parse: {type(e).__name__}')
         if str(header.get('alg', '')).upper() not in ('RS256',):
             raise OidcError(f'id_token alg {header.get("alg")!r}: we only accept RS256')
-        if str(claims.get('typ', 'JWT')).lower() not in ('jwt', ''):
+        # Keycloak's id_token carries typ:"ID", not "JWT" (measured against the real realm; my offline
+        # control signed typ=JWT and so never saw this). Refuse the typ that WOULD be an attack - a
+        # refresh token or an access token presented as an id_token - and accept the two honest spellings.
+        if str(claims.get('typ', 'JWT')).upper() not in ('JWT', 'ID', ''):
             raise OidcError(f'id_token typ {claims.get("typ")!r}')
         msg = (h64 + '.' + p64).encode()
         sig = _b64u_bytes(s64)

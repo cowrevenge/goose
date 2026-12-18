@@ -262,6 +262,18 @@ def main():
     forged = sign(good, key=other)
     refused_token(forged, 'signature', 'a-token-signed-by-another-key-is-refused')
 
+    # typ: the real realm sends typ:"ID" for an id_token (measured), which an offline control never sees
+    try:
+        c.verify_id_token(sign(dict(good, typ='ID')), nonce='n')
+        note('keycloaks-typ-ID-is-accepted', True)
+    except oidc.OidcError as e:
+        note('keycloaks-typ-ID-is-accepted', False, str(e))
+    try:
+        c.verify_id_token(sign(dict(good, typ='Refresh')), nonce='n')
+        note('a-refresh-token-presented-as-an-id_token-is-refused', False, 'ACCEPTED')
+    except oidc.OidcError as e:
+        note('a-refresh-token-presented-as-an-id_token-is-refused', 'typ' in str(e).lower(), str(e))
+
     # --- entitlement + admin
     note('group-entitlement-is-required', c.entitled(['default-roles-sggs']) is False)
     note('group-entitlement-accepts-the-path-spelling', c.entitled(['/llm-users']))
@@ -311,6 +323,9 @@ def main():
          backend.current_user(H({'X-Auth-Request-User': 'boss'})) == 'devuser')
     note('a-trusted-peer-may-assert-an-identity',
          backend.current_user(H({'X-Auth-Request-User': 'staff02'}, peer='127.0.0.1')) == 'staff02')
+    note('x-forwarded-user-is-never-believed-even-from-nginx',
+         backend.current_user(H({'X-Forwarded-User': 'boss'}, peer='127.0.0.1')) == 'devuser',
+         'it must fall through to the dev user, not become boss')
     v = backend.make_session('staff01', {'admin': True, 'groups': ['llm-users']})
     note('a-cookie-session-is-honoured',
          backend.current_user(H({'Cookie': f'{backend.COOKIE_NAME}={v}'})) == 'staff01')
