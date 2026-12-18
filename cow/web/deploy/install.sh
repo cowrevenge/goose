@@ -38,7 +38,9 @@ install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE" "$STATE/homes" /var/
 install -d -m 0755 "$OPT" "$OPT/tools" "$OPT/deploy" "$OPT/ui" "$ETC"
 
 say 'staging code'
-for f in gateway.py fake_llm.py prove_goose_web.py prove_browser.py backend.py profiles.yaml ui/index.html ui/app.js; do
+for f in gateway.py fake_llm.py prove_goose_web.py prove_browser.py backend.py oidc.py \
+         prove_desktop.py prove_files_api.py prove_sso.py test_sso.py clear_sessions.py \
+         probe_titles.py profiles.yaml ui/index.html ui/app.js; do
   if [ -f "$SRC/$f" ]; then install -m 0644 "$SRC/$f" "$OPT/$(dirname "$f")/" 2>/dev/null \
       || install -m 0644 "$SRC/$f" "$OPT/$f"
   else echo "  (not built yet: $f)"; fi

@@ -46,6 +46,7 @@ from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import gateway  # reuse the worker pool: per-user GOOSE_PATH_ROOT + secret injection, already proven
+import oidc     # the SSO login: /login, /oidc/callback, /logout (see cow/web/oidc.py)
 
 CONFIG = {'profiles': [], 'default': None, 'worker_env': {}, 'limits': {},
           'ui': '', 'homes': '', 'issuer': '', 'oidc': '', 'client_id': '',
@@ -57,6 +58,11 @@ USER_JOBS = defaultdict(list)
 LOCK = threading.RLock()   # reentrant: helpers take it while their caller already holds it
 COOKIE_NAME = 'cowweb_session'
 SESSIONS = {}                # signed cookie value -> {'user':..,'exp':..}
+# The login. None until --oidc + a client id are configured; everything below then refuses to
+# identify anyone from a header alone (measured: the SSO headers used to be believed from ANY peer,
+# so one curl with 'X-Auth-Request-User: boss' was the whole authentication).
+OIDC_CLIENT = None
+TRUSTED = set()              # peers allowed to assert an identity in a header (nginx lives here)
 _PROFILES_MTIME = 0.0        # profiles.yaml is the truth the Settings > Models panel writes
 _PROFILES_DOC = None         # the last document we parsed, so callers get something even when it moved
 
@@ -1010,26 +1016,116 @@ def is_lan(host):
     return a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or a == 127
 
 
-def make_session(user):
+def make_session(user, extra=None):
     v = secrets.token_urlsafe(24)
-    SESSIONS[v] = {'user': user, 'exp': time.time() + 8 * 3600}
+    s = {'user': user, 'exp': time.time() + 8 * 3600}
+    s.update(extra or {})
+    SESSIONS[v] = s
     return v
 
 
-def current_user(handler):
-    """Who is this? Production: the SSO layer (or our own OIDC callback) put a user in the cookie.
-    Dev mode: the fixed test user, but only while we are bound to LAN (the brief's rule)."""
+def cookie_for(value, max_age=8 * 3600, clear=False):
+    """The Set-Cookie header for our own session.
+
+    HttpOnly because the page must not be able to read the thing that IS the login (an XSS would have
+    to go through the server). SameSite=Lax because Keycloak bounces the browser back with a top-level
+    GET, which still carries it, while a cross-site <img> does not. Secure only when we are actually
+    on https - setting it on the http LAN box would make the cookie vanish and look like a broken login.
+    """
+    parts = [f'{COOKIE_NAME}={value or ""}', 'Path=/', 'HttpOnly', 'SameSite=Lax',
+             'Max-Age=0' if clear else f'Max-Age={int(max_age)}']
+    if CONFIG.get('cookie_secure'):
+        parts.append('Secure')
+    return {'Set-Cookie': '; '.join(parts)}
+
+
+def oidc_on():
+    return OIDC_CLIENT is not None
+
+
+def read_cookie(handler):
     cookie = handler.headers.get('Cookie') or ''
     for part in cookie.split(';'):
         k, _, v = part.strip().partition('=')
-        if k == COOKIE_NAME and v in SESSIONS and SESSIONS[v]['exp'] > time.time():
-            return SESSIONS[v]['user']
-    # Behind nginx auth_request the header is authoritative (only nginx can set it: workers are loopback)
-    for h in ('X-Auth-Request-User', 'X-Forwarded-User'):
-        v = handler.headers.get(h)
-        if v and re.fullmatch(r'[A-Za-z0-9._-]{1,64}', v.strip()):
-            return v.strip().lower()
-    if CONFIG['dev_user']:
+        if k == COOKIE_NAME:
+            return v
+    return ''
+
+
+def is_admin(handler):
+    """Item 6: the admin panel's door. Only a session we minted from a token that carried the
+    goose-admins role, or a bearer token that still does - never a header's say-so."""
+    v = read_cookie(handler)
+    s = SESSIONS.get(v) if v else None
+    if s and s.get('exp', 0) > time.time() and s.get('admin'):
+        return True
+    if oidc_on():
+        claims = bearer_claims(handler)
+        if claims:
+            try:
+                return OIDC_CLIENT.is_admin(OIDC_CLIENT.groups_of(claims))
+            except oidc.OidcError:
+                return False
+    return False
+
+
+def bearer_claims(handler):
+    """Claims from 'Authorization: Bearer <token>', verified by the OIDC client, or None.
+
+    This is how our own tools (and any staff script) authenticate to the API once SSO is on: a real
+    Keycloak token, checked the same way the login checks one. It is NOT a second way in - the
+    entitlement gate is applied to it too.
+    """
+    if not oidc_on():
+        return None
+    auth = handler.headers.get('Authorization') or ''
+    if not auth.startswith('Bearer '):
+        return None
+    try:
+        return OIDC_CLIENT.claims_from_bearer(auth[7:].strip())
+    except oidc.OidcError as e:
+        log(f'bearer rejected: {e}')
+        return None
+
+
+def current_user(handler):
+    """Who is this? Production: the OIDC callback below put a user in the cookie after checking the
+    token. Staff scripts: a real bearer token. Dev mode: the fixed test user - but ONLY while no SSO
+    is configured, or 'SSO' would be decorative.
+
+    The SSO headers (X-Auth-Request-User) are believed only from a peer in --trusted-lb. Measured
+    before this rule existed: any client that sent the header became that user, and the peer address
+    was never consulted. nginx on this box is trusted; a laptop on the LAN is not."""
+    v = read_cookie(handler)
+    if v:
+        s = SESSIONS.get(v)
+        if s and s['exp'] > time.time():
+            return s['user']
+    claims = bearer_claims(handler)
+    if claims is not None:
+        try:
+            user, groups = OIDC_CLIENT.user_of(claims)
+        except oidc.OidcError as e:
+            log(f'bearer identity refused: {e}')
+            return None
+        if OIDC_CLIENT.entitled(groups):
+            return user
+        log(f'bearer {user!r} lacks the {OIDC_CLIENT.require_group!r} entitlement')
+        return None
+    peer = ''
+    try:
+        peer = (handler.client_address[0] or '').strip()
+    except Exception:
+        peer = ''
+    if peer and peer in TRUSTED:
+        for h in ('X-Auth-Request-User', 'X-Forwarded-User'):
+            val = handler.headers.get(h)
+            if val and re.fullmatch(r'[A-Za-z0-9._-]{1,64}', val.strip()):
+                return val.strip().lower()
+    elif peer and (handler.headers.get('X-Auth-Request-User') or handler.headers.get('X-Forwarded-User')):
+        # Loud on purpose: this is the shape of an attempted bypass, and silent would be invisible.
+        log(f'ignored SSO identity header from untrusted peer {peer}')
+    if CONFIG['dev_user'] and not oidc_on():
         return CONFIG['dev_user']
     return None
 
@@ -1459,9 +1555,109 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(out, separators=(',', ':')))
         return self._send(404, json.dumps({'error': 'no such route'}))
 
+    # ------------------------------------------------------------------ the login (item 4: SSO)
+    #
+    # /login            -> 302 to Keycloak with state + nonce + PKCE S256 challenge (oidc.Client)
+    # /oidc/callback    -> exchange the code, VERIFY the id_token, require the team entitlement,
+    #                      mint our own cookie, 302 to where they were going
+    # /logout           -> drop our cookie and 302 to Keycloak's end_session_endpoint
+    #
+    # HTML requests with no identity redirect to /login; /api/* still answer 401 (the page's fetch
+    # would follow a 302 into the IdP and die on CORS, so an API caller wants a status, not a bounce).
+    def _redirect(self, url, extra=None, code=302):
+        hdrs = {'Location': url}
+        hdrs.update(extra or {})
+        return self._send(code, b'', 'text/html', extra=hdrs)
+
+    def _public_origin(self):
+        """Where the browser thinks this app lives, which is what Keycloak must redirect back to.
+
+        The registered redirect is http://10.0.0.93/* so we only ever offer an origin we can name.
+        GOOSE_WEB_PUBLIC_URL pins it; otherwise the Host header is used but only if we recognise it,
+        because trusting Host blindly lets an attacker aim the code at a host they control (Keycloak
+        would still refuse an unregistered redirect - belt and braces).
+        """
+        if CONFIG.get('public_url'):
+            return CONFIG['public_url'].rstrip('/')
+        proto = (self.headers.get('X-Forwarded-Proto') or 'http').split(',')[0].strip() or 'http'
+        host = (self.headers.get('X-Forwarded-Host') or self.headers.get('Host') or '').strip()
+        if not host:
+            host = f'{CONFIG["bind"].split("/")[0]}:{CONFIG.get("port", 3280)}'
+        if CONFIG.get('public_hosts') and host.split(':')[0] not in CONFIG['public_hosts']:
+            raise oidc.OidcError(f'Host {host!r} is not a public name of this app '
+                                 f'(set GOOSE_WEB_PUBLIC_URL)')
+        return f'{proto}://{host}'
+
+    def oidc_login(self, q):
+        if not oidc_on():
+            return self._send(400, json.dumps({'error': 'no SSO configured here',
+                                               'hint': 'set GOOSE_WEB_OIDC and GOOSE_WEB_CLIENT'}))
+        nxt = (q.get('next') or ['/'])[0]
+        if not nxt.startswith('/') or nxt.startswith('//'):
+            nxt = '/'
+        try:
+            origin = self._public_origin()
+            ru = origin + '/oidc/callback'
+            OIDC_CLIENT.redirect_uri = ru
+            OIDC_CLIENT.post_logout_redirect = origin + '/'
+            url = OIDC_CLIENT.begin(nxt, redirect_uri=ru)
+        except oidc.OidcError as e:
+            log(f'/login could not reach the IdP: {e}')
+            return self._send(502, json.dumps({'error': 'cannot start the sign-in', 'detail': str(e)[:200]}))
+        return self._redirect(url)
+
+    def oidc_callback(self, q):
+        if not oidc_on():
+            return self._send(400, '{"error":"no SSO configured here"}')
+        try:
+            s = OIDC_CLIENT.callback(q)
+        except oidc.OidcError as e:
+            # Never echo the query: a code in a page is a code in a browser history.
+            log(f'/oidc/callback refused: {e}')
+            return self._send(401, '<!doctype html><meta charset=utf-8>'
+                                   '<div style="font:14px system-ui;padding:40px">'
+                                   '<b>Sign-in did not complete</b><br>'
+                                   'The team login was refused. Go back and try again; if it keeps '
+                                   'failing, ask for the goose-web journal line that names the reason.'
+                                   '</div>', 'text/html')
+        if not OIDC_CLIENT.entitled(s['groups']):
+            log(f'login {s["user"]!r} refused: no {OIDC_CLIENT.require_group!r} '
+                f'(groups={sorted(s["groups"])})')
+            return self._send(403, '<!doctype html><meta charset=utf-8>'
+                                   '<div style="font:14px system-ui;padding:40px">'
+                                   '<b>You are not in the goose team group</b><br>'
+                                   f'Ask for the <code>{OIDC_CLIENT.require_group}</code> group, then '
+                                   '<a href="/login">sign in again</a>.</div>', 'text/html')
+        v = make_session(s['user'], {'admin': s['admin'], 'groups': s['groups'],
+                                     'id_token': s['id_token']})
+        log(f'login ok user={s["user"]} admin={s["admin"]}')
+        return self._redirect(s.get('next') or '/', extra=cookie_for(v))
+
+    def oidc_logout(self):
+        v = read_cookie(self)
+        idt = ''
+        if v and v in SESSIONS:
+            idt = SESSIONS[v].get('id_token') or ''
+            SESSIONS.pop(v, None)
+        url = '/'
+        if oidc_on():
+            try:
+                origin = self._public_origin()
+                OIDC_CLIENT.post_logout_redirect = origin + '/'
+                url = OIDC_CLIENT.logout_url(idt, origin + '/')
+            except Exception as e:
+                log(f'logout redirect degraded: {e}')
+        return self._redirect(url, extra=cookie_for('', clear=True))
+
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         path, q = u.path, urllib.parse.parse_qs(u.query)
+        if path == '/login':
+            return self.oidc_login(q)
+        if path == '/oidc/callback':
+            return self.oidc_callback(q)
+        if path == '/logout':
+            return self.oidc_logout()
         if path == '/api/web-config':
             # What the browser build of Desktop needs to boot. Nothing here may name a model server
             # or a secret - the ACP URL is the gateway's origin, chosen by us, not by the client.
@@ -1609,7 +1805,12 @@ class Handler(BaseHTTPRequestHandler):
                                                'jobs': len(JOBS)}, indent=2))
         if path == '/whoami':
             user = current_user(self)
-            return self._send(200 if user else 401, json.dumps({'user': user}))
+            # admin is here too because the browser build decides whether to show the admin panel from
+            # this call (item 6), and it must not decide that from a guess about the username.
+            return self._send(200 if user else 401, json.dumps(
+                {'user': user, 'admin': bool(user) and is_admin(self),
+                 'sso': oidc_on(),
+                 'login': '/login' if oidc_on() else ''}))
         m = re.fullmatch(r'/api/sessions/([A-Za-z0-9_:-]+)/messages', path)
         if m:
             user = current_user(self)
@@ -1780,7 +1981,21 @@ class Handler(BaseHTTPRequestHandler):
             log(f'internal drop-workers profile={prof} dropped={dropped}')
             return self._send(200, json.dumps({'dropped': dropped, 'profile': prof}))
         if path == '/api/logout':
-            return self._send(200, '{"ok":true}')
+            # The page asks us to end the session; drop ours and hand back where to send the browser
+            # (Keycloak's end_session_endpoint) so 'log out' means out, not 'close the tab'.
+            v = read_cookie(self)
+            idt = ''
+            if v and v in SESSIONS:
+                idt = SESSIONS[v].get('id_token') or ''
+                SESSIONS.pop(v, None)
+            url = '/'
+            if oidc_on():
+                try:
+                    url = OIDC_CLIENT.logout_url(idt, '/')
+                except Exception as e:
+                    log(f'logout url degraded: {e}')
+            return self._send(200, json.dumps({'ok': True, 'logout': url}),
+                              extra=cookie_for('', clear=True))
         return self._send(404, '{"error":"not found"}')
 
     # ---- the replayable stream ----
@@ -1863,6 +2078,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, '{"error":"no ui dir - pass --ui"}')
         ext = os.path.splitext(full)[1].lower()
         ctype = self.MIME.get(ext, 'application/octet-stream')
+        # The gate: an unauthenticated browser gets the login, not an empty app. Only for HTML -
+        # scripts, css and fonts stay open because they carry no one's data and a 302 on an asset is
+        # how you get a page that half-boots and shows a spinner forever.
+        if ext == '.html' and oidc_on() and not current_user(self):
+            return self._redirect('/login?next=' + urllib.parse.quote(self.path or '/'))
         # A stale app.js after a deploy is a support ticket: the page looks old only for some people.
         # no-cache (not no-store) still allows a 304 when we add ETags later.
         return self._send(200, open(full, 'rb').read(), ctype,
@@ -1928,10 +2148,23 @@ def main():
                     help='LAN CIDR or address (dev mode refuses non-LAN)')
     ap.add_argument('--dev-user', default=env_default('GOOSE_WEB_DEV_USER', ''),
                     help='inject this identity; LAN only')
-    ap.add_argument('--oidc', default=env_default('GOOSE_WEB_OIDC', ''))
-    ap.add_argument('--issuer', default=env_default('GOOSE_WEB_ISSUER', ''))
+    ap.add_argument('--oidc', default=env_default('GOOSE_WEB_OIDC', ''),
+                    help='realm issuer, e.g. http://10.0.0.90:32080/realms/sggs')
+    ap.add_argument('--issuer', default=env_default('GOOSE_WEB_ISSUER', ''),
+                    help='expected iss if it differs from --oidc (rare; we compare against --oidc)')
     ap.add_argument('--client-id', default=env_default('GOOSE_WEB_CLIENT', ''))
+    ap.add_argument('--client-secret', default=env_default('GOOSE_WEB_CLIENT_SECRET', ''),
+                    help='the confidential client secret, or @<file> to read one the service account '
+                         'owns - the unit file is world-readable through systemd, so on the box use @')
+    ap.add_argument('--redirect-uri', default=env_default('GOOSE_WEB_REDIRECT_URI', ''),
+                    help='pin the callback URL; default is <public-url>/oidc/callback')
+    ap.add_argument('--public-url', default=env_default('GOOSE_WEB_PUBLIC_URL', ''),
+                    help='where staff reach this app, e.g. http://10.0.0.93 (what Keycloak redirects to)')
+    ap.add_argument('--public-host', default=env_default('GOOSE_WEB_PUBLIC_HOST', ''),
+                    help='comma list of Host names accepted when --public-url is not set')
     ap.add_argument('--require-group', default=env_default('GOOSE_WEB_REQUIRE_GROUP', 'llm-users'))
+    ap.add_argument('--admin-group', default=env_default('GOOSE_WEB_ADMIN_GROUP', 'goose-admins'),
+                    help='the realm role that opens the admin panel (item 6); empty means nobody')
     ap.add_argument('--trusted-lb', default=env_default('GOOSE_WEB_TRUSTED_LB', ''),
                     help='comma list of LB IPs allowed to set X-Forwarded-*')
     # The browser build of Goose Desktop dials THIS url for ACP (our gateway), because the brief keeps
@@ -1950,7 +2183,41 @@ def main():
                    'admin_models': env_default('GOOSE_WEB_ADMIN_MODELS', '1').lower()
                    in ('1', 'true', 'yes', 'on'),
                    'ui': a.ui, 'homes': a.homes, 'oidc': a.oidc, 'issuer': a.issuer,
-                   'client_id': a.client_id, 'dev_user': a.dev_user, 'acp_url': a.acp_url})
+                   'client_id': a.client_id, 'dev_user': a.dev_user, 'acp_url': a.acp_url,
+                   'public_url': a.public_url.rstrip('/'), 'port': a.port,
+                   'cookie_secure': env_default('GOOSE_WEB_COOKIE_SECURE', '').lower()
+                   in ('1', 'true', 'yes', 'on')})
+    CONFIG['public_hosts'] = {h.strip() for h in (a.public_host or '').split(',') if h.strip()}
+    TRUSTED.clear()
+    TRUSTED.update({'127.0.0.1', '::1'})            # nginx and our own box-side controls
+    for h in (a.trusted_lb or '').split(','):
+        if h.strip():
+            TRUSTED.add(h.strip())
+    # The login itself. Built here, once, so a request thread never discovers the IdP is down.
+    if a.oidc and a.client_id:
+        try:
+            global OIDC_CLIENT
+            OIDC_CLIENT = oidc.Client(issuer=a.issuer or a.oidc, client_id=a.client_id,
+                                      client_secret=oidc.secret_from(a.client_secret),
+                                      redirect_uri=a.redirect_uri or
+                                      ((a.public_url.rstrip('/') + '/oidc/callback')
+                                       if a.public_url else ''),
+                                      post_logout_redirect=(a.public_url.rstrip('/') + '/')
+                                      if a.public_url else '',
+                                      require_group=a.require_group, admin_group=a.admin_group,
+                                      log=log)
+            d = OIDC_CLIENT.discovery()
+            log(f'OIDC: {d.get("issuer")} client={a.client_id} '
+                f'require_group={a.require_group!r} admin_group={a.admin_group!r}')
+        except (oidc.OidcError, SystemExit) as e:
+            if a.dev_user:
+                log(f'WARNING: OIDC unusable ({e}); continuing in DEV MODE only')
+                OIDC_CLIENT = None
+            else:
+                raise SystemExit(f'FATAL: --oidc set but unusable: {e} (or start with --dev-user on a '
+                                 'LAN bind for testing)')
+    elif a.oidc or a.client_id:
+        log('WARNING: need BOTH --oidc and --client-id for SSO; falling back to headers/dev user only')
     gateway.STATE['goose'] = a.goose
     gateway.STATE['homes'] = a.homes
     # This process also starts goose workers (it owns the ACP client), so the worker pool has to be able
@@ -1967,8 +2234,12 @@ def main():
                          'internet. Drop --dev-user or wire --oidc.')
     if a.dev_user:
         log(f'DEV MODE: every request is {a.dev_user!r}; LAN bind only ({a.bind})')
-    if not a.dev_user and not a.oidc:
-        log('WARNING: no --oidc and no --dev-user; only an SSO header from nginx will identify users')
+        if OIDC_CLIENT is not None:
+            log(f'  ...but SSO is configured, so --dev-user is IGNORED (a header must not outrank a '
+                f'verified token). Unset GOOSE_WEB_DEV_USER to make that obvious in the journal.')
+    if not a.dev_user and OIDC_CLIENT is None:
+        log('WARNING: no usable --oidc and no --dev-user; only an identity header from a trusted peer '
+            f'({sorted(TRUSTED)}) will identify anyone')
 
     # The same probe the greyed-out dropdown uses, printed once at startup so 'why is Fast unavailable'
     # is answered by the journal instead of by a user's report.
