@@ -505,13 +505,18 @@ class Cdp:
         except Exception:
             return None
 
-    def eval(self, expr, timeout=25, attempts=2):
+    def eval(self, expr, timeout=30, attempts=3, strict=False):
         """Runtime.evaluate with a retry.
 
         Measured: while a long model turn was rendering, one evaluate exceeded 25s and the raised
         TimeoutError took the arm (and before the guards, the whole run) down - the page was fine, the
         CDP round trip was slow. A read-only evaluate is safe to ask twice, and 'it timed out twice' is a
         different fact from 'it never answered', which is what the arm then reports.
+
+        Three attempts, and after that the DEFAULT is to return None with a printed warning rather than
+        raise: one slow round trip in arm 40 of 63 used to destroy the whole run and every verdict above
+        it. An arm that reads None gets a FAIL it can print, which is strictly better than a crashed
+        control; only a caller that cannot mean anything without a value passes strict=True.
         """
         last = None
         for _ in range(max(1, attempts)):
@@ -523,7 +528,11 @@ class Cdp:
             except Exception as e:
                 last = e
                 time.sleep(2)
-        raise RuntimeError(f'eval timed out twice: {last!r}')
+        if strict:
+            raise RuntimeError(f'eval timed out {attempts}x: {last!r}')
+        print(f'  .. eval gave up after {attempts} tries ({last!r}); the arm that reads this will say so',
+              flush=True)
+        return None
 
 
 JS_STATE = r"""(() => {
@@ -2353,29 +2362,69 @@ def main():
              any(FILES_STEM_B in n for n in files_before),
              f'files in {sidB} before delete={files_before} '
              '(this is the arm that keeps the next one from passing vacuously)')
+        # Record what the page actually asks the server for. The arm's verdict turns on the FILES, but the
+        # two candidate bugs (the UI never called DELETE / the UI called DELETE for a DIFFERENT id than the
+        # one our /api/files?session= answers) look identical from the listing alone. Wrapping fetch here,
+        # before the click, means the failure says which one it was instead of me re-running blind.
+        cdp.eval(r"""(() => {
+          window.__DELS = [];
+          if (!window.__delsWrapped) {
+            const of = window.fetch;
+            window.fetch = function (input, init) {
+              try {
+                const u = typeof input === 'string' ? input : (input && input.url) || '';
+                const m = (init && init.method) || (input && input.method) || 'GET';
+                if (String(m).toUpperCase() === 'DELETE') window.__DELS.push(String(u));
+              } catch (e) {}
+              return of.apply(this, arguments);
+            };
+            window.__delsWrapped = true;
+          }
+          return 'ready'; })()""")
         clicked = cdp.eval(r"""(() => {
           const hit = (b) => {
             const t = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') +
                       ' ' + (b.innerText || '');
             return /delete chat/i.test(t);
           };
-          // target THIS chat's row (the one carrying the BRAVO marker), not 'the first row': clicking the
-          // wrong row and still passing on 'something was removed' is how a delete arm lies. Clicked with
+          // Target THIS chat's row: the one carrying the BRAVO marker. The old code fell back to
+          // btns[0], and with 25 delete buttons mounted that deletes some OTHER chat while B's files stay
+          // behind - which is exactly what the arm then reported as 'the delete does not remove files'.
+          // No fallback: if no row carries the marker, say so and name the rows we can see. Clicked with
           // .click() rather than coordinates - these buttons are opacity-0 until hover, and a zero-size
           // rect once made a coordinate click miss and the arm report 'no dialog'.
           const btns = Array.from(document.querySelectorAll('button')).filter(hit);
           if (!btns.length) return 'no delete buttons';
-          const mine = btns.find((b) => {
+          // The ancestor walk has to stop at the ROW, not at a container that merely HAS the marker
+          // somewhere inside it. Measured: with 25 delete buttons mounted in one list, every ancestor up
+          // to 6 levels of the FIRST button also contains the marker (the list itself), so btns.find
+          // returned an unrelated chat and the page deleted 20261218_403 while the arm checked 20261218_391.
+          // A real row is the closest ancestor that carries the marker AND holds exactly one delete button.
+          const nHit = (n) => Array.from(n.querySelectorAll('button')).filter(hit).length;
+          const rowOf = (b) => {
             let n = b;
             for (let i = 0; i < 6 && n; i++, n = n.parentElement) {
-              if ((n.innerText || '').includes(%MARK%)) return true;
+              if ((n.innerText || '').includes(%MARK%) && nHit(n) === 1) return n;
             }
-            return false;
-          }) || btns[0];
+            return null;
+          };
+          const mine = btns.find(rowOf);
+          if (!mine) {
+            const titles = Array.from(new Set(btns.map((b) => {
+              let n = b;
+              for (let i = 0; i < 6 && n; i++, n = n.parentElement) {
+                const t = (n.innerText || '').trim();
+                if (t) return t.replace(/\s+/g, ' ').slice(0, 40);
+              }
+              return '';
+            }).filter(Boolean))).slice(0, 6);
+            return JSON.stringify({ no_row_for_marker: true, rows: titles });
+          }
           mine.click();
           return 'clicked ' + btns.length;
         })()""".replace('%MARK%', json.dumps(BRAVO_MARK))) or ''
-        print('  .. delete button:', clicked[:120], flush=True)
+
+        print('  .. delete button:', clicked[:200], flush=True)
         deleted_ok, deleted_detail = False, ''
         try:
             if clicked.startswith('clicked'):
@@ -2418,6 +2467,11 @@ def main():
                         if not files_left:
                             break
                         time.sleep(2)
+                    # What did the page actually send? Print it in full (note() truncates) because 'the
+                    # delete does not remove files' and 'the delete was never asked' look the same in the
+                    # listing, and only this line tells them apart.
+                    dels_seen = cdp.eval(r"""(() => JSON.stringify(window.__DELS || []))()""") or '[]'
+                    print('  .. DELETEs the page sent:', dels_seen[:400], flush=True)
                     if files_left:
                         # Name what OUR endpoint actually said, or the failure reads as 'delete does not
                         # remove files' when the truth might be that the UI hook never reached it.
@@ -2490,6 +2544,7 @@ def main():
             f'files_left={_v.get("files_left")} paths={_v.get("files_paths")} '
             f'files_before={bool(_v.get("files_before"))} '
             f'gone_from_our_list={sidB not in _v.get("ids_after", [])} :: ' + str(deleted_detail))
+        print('  .. delete arm full detail:', deleted_detail[:900], flush=True)
         note('delete-chat-removes-it-server-side', deleted_ok, deleted_detail or clicked[:120])
 
         cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
@@ -2575,20 +2630,39 @@ def main():
         for want in ('Deep', 'Flash', 'Fast'):
             marker = f'SWITCH-{want.upper()}-{int(time.time())}'
             picked = pick_profile(want)
-            send_out = cdp.eval(r"""(async () => {
-              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
-              try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
-              catch (e) { return 'failed: ' + String(e).slice(0, 120); }
-            })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker} and nothing else.')))
+            send_out = ''
             sid_send = ''
-            m_send = re.search(r'started=([A-Za-z0-9_:.-]+)', str(send_out or ''))
-            if m_send:
-                sid_send = m_send.group(1)
+            # The seam answers with the session id, and everything below (opening the chat, asking the
+            # gateway which profile served THIS chat) depends on it. It came back empty once - the send is
+            # an awaitPromise evaluate that can time out or run while the hub is still mounting - so ask
+            # again rather than poll a page that never got the message.
+            for _try in range(3):
+                send_out = cdp.eval(r"""(async () => {
+                  if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+                  try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
+                  catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+                })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker} and nothing else.')))
+                m_send = re.search(r'started=([A-Za-z0-9_:.-]+)', str(send_out or ''))
+                if m_send:
+                    sid_send = m_send.group(1)
+                    break
+                print(f'  .. switch {want}: send attempt {_try + 1} said {str(send_out)[:80]!r}', flush=True)
+                time.sleep(4)
             answered, errored = False, None
-            # 360s, not 150: Deep failed twice with 'answered': False simply because the fold check and
-            # the earlier arms leave chats running on that worker, and the per-user queue means a new
-            # chat waits its turn. The claim ('the marker appears') is unchanged - only the patience is.
-            deadline4 = time.time() + 360
+            # OPEN the chat we just started. The marker is a DOM claim, and a chat that is not the active
+            # view is not in the DOM - Deep answered in the gateway log and still 'never' appeared, while
+            # Flash/Fast passed only because their chats happened to still be mounted from the send.
+            if sid_send:
+                try:
+                    cdp.send('Page.navigate',
+                             {'url': f'{a.base}/#/pair?resumeSessionId={urllib.parse.quote(sid_send)}'})
+                    time.sleep(4)
+                except Exception as e:
+                    print(f'  .. could not open {sid_send} for the switch check: {e!r}', flush=True)
+            # 480s for Deep, 360 otherwise: the per-user worker queue means a new chat waits behind every
+            # chat the earlier arms left running (the fold check deliberately loads Deep first). The claim
+            # - 'the marker appears' - is unchanged; only the patience is.
+            deadline4 = time.time() + (480 if want == 'Deep' else 360)
             while time.time() < deadline4:
                 time.sleep(3)
                 probe = cdp.eval(r"""(() => {
@@ -2640,7 +2714,9 @@ def main():
                                  'gateway_served': served, 'home': home.rsplit('/', 1)[-1]}
             print(f'  .. switch {want}: {switch_rows[want]}', flush=True)
             note(f'switch-{want}-answered', answered and not errored,
-                 f'selected={picked} error={errored} gateway_served={served}')
+                 f'selected={picked} error={errored} gateway_served={served} '
+                 f'sid={sid_send or "(no id from the seam)"} '
+                 f'rpc_rows_for_this_chat={len(prompts)} waited={int(time.time() - (deadline4 - (480 if want == "Deep" else 360)))}s')
             note(f'switch-{want}-routed-to-its-own-home',
                  'chip=' in str(picked) and served == want and home.endswith(f'__{want}'),
                  f'selected={picked} gateway said profile={served} home={home}')

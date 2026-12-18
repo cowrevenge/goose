@@ -28,14 +28,34 @@ Not a demo in WSL any more - this is the box, the fleet, and the staff URL.
 | backend rules (Linux, stub model) | `bash cow/web/web_up.sh backend` in WSL with our own 1.63.0 linux goose | **VERDICT BACKEND OK** (12 arms, incl. `/acp` 404 on this server, no-identity 401, replay from seq 0, other-user 403, `['running','running','queued']` at the cap, and the two admin-catalogue arms) |
 | box readiness | `bash cow/web/deploy/preflight.sh` (GOOSE=/opt/goose-web/bin/goose) | **VERDICT: this box can host goose-web**, rc=0, including the port row accepting our own running service |
 
-Reproduce from a Windows box with the repo at `C:\goose-src`:
+Reproduce from a Windows box with the repo at `C:\goose-src`. These are the commands, one line each —
+this is also the list to use after any change:
 
 ```
-python D:\Projects\Working\webapp\ship_box.py --sha <sha> --run 'sudo bash /home/opsadmin/goose-webui/cow/web/deploy/install.sh --force'
-python D:\Projects\Working\webapp\configure_box.py restart
-python cow\web\prove_box_chat.py --base http://10.0.0.93:3280 --profile Fast
-python cow\web\prove_browser.py --mode ui --url http://10.0.0.93/ --user staff01
+# 1. compile the web bundle from Goose Desktop's own renderer (writes cow/web/ui/desktop-dist)
+python C:\goose-src\cow\web\tools\build_web_ui.py
+
+# 2. ship one commit to the box (code + dist + install + restart + four content checks -> VERDICT SHIP OK)
+python D:\Projects\Working\webapp\ship_round.py <sha>
+
+# 3. prove the browser product end to end (real headless Chrome against the box; run detached, then poll)
+python C:\goose-src\cow\web\run_ctl.py prove_desktop.py --url http://10.0.0.93/
+python C:\goose-src\cow\web\run_ctl.py --poll
+
+# 4. the offline/box-side controls (SSO, admin, files, chat folders, backend) in one command
+python C:\goose-src\cow\web\tools\box_controls.py
+
+# 5. is the JavaScript the browser gets actually the code I committed? (checks the SERVED bundle by content)
+python C:\goose-src\cow\web\tools\verify_bundle.py
+
+# 6. Desktop's own unit tests - the same components the web bundle renders
+cd C:\goose-src\ui\desktop ; npx vitest run ; npx tsc --noEmit
+
+# push, and prove the push landed
+python D:\Projects\Working\webapp\push_webui.py            # prints MATCH=True
 ```
+
+To use the product: **http://10.0.0.93/** (sign in with the SSO account; staff need the `llm-users` group).
 
 Keycloak: realm `sggs` (access token 300 s, SSO idle 8 h, max 12 h), confidential client `goose-web`
 (redirect `http://10.0.0.93/*`), group `llm-users`, mapper `groups-claim` - created and **read back** by
@@ -65,7 +85,7 @@ So the web front end is ours to build, on the one protocol goose standardised on
 | `test_chat_folders.py` | The gateway's per-chat folder, asked of the **shipping** relay functions on both ACP transports (30 arms): the browser's cwd is gone, the reply binds the id, an unowed reply binds nothing, a resume keeps its folder, and a strange frame is still forwarded byte-for-byte. |
 | `test_files.py` | The per-user file rules as functions (34 arms): where an upload lands, name sanitising, the 25 MB cap and its sentence, what a download may reach, what the list hides, per-chat scoping, and delete (including a chat the **browser** created, which we never recorded). |
 | `probe_titles.py` | Reads goose's `sessions` row for `name`/`working_dir` - copied **with** its `-wal` (opening `immutable=1` makes SQLite ignore goose's recent writes and the counts lie). Separates 'a chat with no title' from 'a title we caused'. |
-| `prove_desktop.py` | The browser control: real headless Chrome against the box (59 arms). `probe_panel.py` (driver dir, not shipped) is its debugging twin - it opens the page, counts the toggle/panel/rows, clicks once and prints the server's own list beside it, which is how `panels=[]` turned out to be a control bug and a shared window event turned out to be a product one. The attach arms each MOUNT ONE composer and read the refusal off that file's own chip, never `document.body.innerText` (a stale toast is not an answer), and the watermark arm closes every drawer before it asks whether the button is reachable - the Chat-files panel is z-40 over a z-30 toggle, so an arm that left it open used to report the watermark as the coverer. |
+| `prove_desktop.py` | The browser control: real headless Chrome against the box (62 arms, `VERDICT DESKTOP OK`). `probe_panel.py` (driver dir, not shipped) is its debugging twin - it opens the page, counts the toggle/panel/rows, clicks once and prints the server's own list beside it, which is how `panels=[]` turned out to be a control bug and a shared window event turned out to be a product one. The attach arms each MOUNT ONE composer and read the refusal off that file's own chip, never `document.body.innerText` (a stale toast is not an answer), and the watermark arm closes every drawer before it asks whether the button is reachable - the Chat-files panel is z-40 over a z-30 toggle, so an arm that left it open used to report the watermark as the coverer. |
 | `web_up.sh` | Bring-up in one command: extracts **our own** linux artifact, starts the stub, starts the gateway, runs the control. `up` / `prove` / `down`. |
 | `deploy/nginx-goose-web.conf` | The sg.gs edge: TLS here, `auth_request` to SSO, `/acp` proxied with WS upgrade and `client_max_body_size 64m` (a log file as a prompt must not 413). |
 | `dist/` | The patched **ACP UI** web build (see `patches/`). Generated, not committed - rebuild with `build_ui.sh`. |
@@ -425,6 +445,15 @@ button and its confirmation modal, then asks the server what is left) and on the
 `delete-answered`, `delete-removed-the-chat-folder`, `delete-left-the-other-chat-alone`,
 `delete-removed-it-from-the-list`.
 
+**A delete is not one folder (18 Dec).** After the above shipped, the browser arm still saw the chat's
+file listed for 25 s after the click. Two things were wrong and both are now fixed:
+
+| what | the fact |
+| --- | --- |
+| product | a browser chat can have **two** folders: the backend's index names one, and the gateway allocated another whose `.goose-web-chat.json` marker claims the same session. `forget_chat_folder` removed only the folder its own index named, yet reported `files_removed=True`. It now removes **every** folder that claims the session (index value, marker value, the predictable `chats/<sid>`), each constrained under `homes/<user>/chats`. `test_files.py` case **7d** plants exactly that split and asserts both go. |
+| instrument | `cow/web/tools/marker_check_box.py` was reporting '(none)' for a file that was there, because the stored name is prefixed with the folder's own timestamp (`20261218-105243-DELPROBE-...txt`) and the `find` used `-name "NAME*"` - no **leading** wildcard. Both box probes now wildcard both sides, and the arm prints the DELETE URLs the page actually sent (a fetch wrapper installed before the click), because 'the delete does not remove files' and 'the delete was never asked' look identical in the listing. |
+| the arm | it clicked `btns[0]` when no row matched the marker. With 25 delete buttons mounted that deletes some **other** chat while the target's files stay - and the arm then blamed the product. There is no fallback now: if no row carries the marker it reports `no_row_for_marker` plus the row titles it could see. |
+
 Voice/dictation is gone from the page **and** Settings (`WEB.hideDictation`, `WEB.hideVoiceSettings`);
 the Image chip renders just `Off` in Desktop's greyed style with `Disabled by admin` in the hover tooltip
 and no upload path.
@@ -493,6 +522,17 @@ measures `no good box {x:0,y:0,w:0,h:0}`; an `input`'s value is not `innerText`,
 the value; a fact must come from the process that made the decision (the gateway's debug routes), not from
 my reading of a component; and an arm that **cannot fire** is an arm that did not run - which is why the
 switch arms assert the state *before* them, so a toggle that only animates fails instead of passing.
+
+### Three things staff noticed, fixed in the Desktop components (18 Dec afternoon)
+
+The web bundle renders Desktop's components, so all three are fixes to the shared tree and Desktop gets
+them too. Each ships with a test that can say NO.
+
+| he said | root cause | the rule that fixes it | the test |
+| --- | --- | --- | --- |
+| 'you are double posting again' (his own message twice in one bubble) | the store held it **once** (`tools/doublepost_query.py`), so it was the client: the composer paints a local echo, then the worker's `user_message_chunk` - which carries the same text under its own id - was **appended** to it | the adapter recognises its own echo before matching (`pendingUserEcho`) and ADOPTS it instead of appending; a repeated user chunk that only names a message we already painted is dropped. The rule is **user-only**, so agent chunks still concatenate, and `metadata.localUserEcho` marks the message so a chunk arriving in pieces stays deduped after the id is adopted | `ui/desktop/src/acp/__tests__/userEchoOnce.test.ts` (7 arms, known-answer text is his own sentence) + the browser arm `user-message-paints-exactly-once`, which fails only if the marker appears **twice inside one bubble** |
+| 'loop goals. should be PER CHAT' | every save wrote a per-chat key **and** an unkeyed `goose.loop.lastGoal`, and any chat that had never saved one fell back to that global - so one project's grind seeded every other chat | per-chat only; the stale global is deleted on sight; and if the session's own grind arrives while the card is open and untouched, the card shows the **session's** goal, so the card can no longer contradict the loop it controls | `LoopToggle.test.tsx` (10 arms, incl. 'chat A saves, chat B opens empty' and 'a stale global does not seed a new chat') + the browser arm `loop-goal-is-per-chat` |
+| 'Thinking appear be under TWO collapses for no real reasons ... it should be long / short / short so the user can collapse the whole thing' | `TurnRun` wrapped the run in a **'Thought'** group and `ThinkingStepRow` put its **own** 'Thinking' header around the same text | a thinking-only run renders **bare** into the open group (`bare={run.steps.every((s) => s.kind !== 'tool')}`): one click folds everything, and the text keeps arriving in short blocks as it streams. A run with tool calls keeps its per-step header, where the extra level carries meaning | `TurnRun.test.tsx` asserts NO 'Thinking' button inside a 'Thought' group and that folding sets `aria-expanded=false`; the browser arm `reasoning-folds-once` asserts the invariant across every mounted chat |
 
 ## Not done yet (do not quote as done)
 

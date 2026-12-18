@@ -89,15 +89,23 @@ def main():
 
     code, dele = api('/api/sessions/' + urllib.parse.quote(sid), 'DELETE', cookie=ck)
     print(f'DELETE /api/sessions/{sid} -> {code} {json.dumps(dele)[:260]}')
-    time.sleep(1.5)
-
-    code, files2 = api('/api/files?session=' + urllib.parse.quote(sid), cookie=ck)
-    names2 = [f.get('name') for f in (files2.get('files') or [])]
-    paths2 = [str(f.get('path') or '') for f in (files2.get('files') or [])]
+    # POLL, like the arm does: the delete runs behind the request, so one snapshot at 1.5 s can report a
+    # file that is gone at 3 s and send me off to fix a product that is not broken.
+    names2, paths2 = [], []
+    end = time.time() + 25
+    while time.time() < end:
+        code, files2 = api('/api/files?session=' + urllib.parse.quote(sid), cookie=ck)
+        names2 = [f.get('name') for f in (files2.get('files') or [])]
+        paths2 = [str(f.get('path') or '') for f in (files2.get('files') or [])]
+        if not names2:
+            break
+        time.sleep(2)
     print(f'files for the chat AFTER delete -> {code} {names2}')
     for p in paths2[:3]:
         print('   still listed at:', p[:140])
-    disk2 = sh(f'sudo find /srv/goose-web/homes/{USER}/chats -name "{stem}*" -printf "%p\\n" 2>/dev/null')
+    # BOTH-SIDE wildcards, again: the folder copy is stored as <folder-ts>-<stem>.txt, so a prefix-only
+    # find says '(none)' while the file is sitting right there (this is what made the delete look fixed).
+    disk2 = sh(f'sudo find /srv/goose-web/homes/{USER}/chats -name "*{stem}*" -printf "%p\\n" 2>/dev/null')
     print('on disk under chats/ AFTER:', disk2.replace('\n', ' | ') or '(none)')
     diskdir = sh(f'sudo ls -d /srv/goose-web/homes/{USER}/chats/*{sid}* 2>/dev/null | head -3')
     print('the chat folder itself:', diskdir.replace('\n', ' | ') or '(gone)')
