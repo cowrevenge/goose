@@ -58,7 +58,11 @@ import urllib.request
 
 DISCOVERY_TTL = 300.0
 JWKS_TTL = 300.0
-STATE_TTL = 300.0                 # a login attempt is a 30-second thing; five minutes is generous
+# A login attempt is not a machine race, it is a person: after /login the browser is sitting on KEYCLOAK's
+# page typing a password. Five minutes was measured to be too tight for that (he was copy-pasting a new
+# account's credentials and came back to 'login expired or state unknown' x4), so the window is ten. The
+# state is still single-use and still never carries anything secret - the verifier lives here, not in the URL.
+STATE_TTL = 600.0
 CACHE_TTL = 60.0                  # bearer verification cache
 CACHE_MAX = 200
 CLOCK_SKEW = 60.0

@@ -361,8 +361,22 @@ def main():
         note('keycloak-renders-a-login-form', st2 == 200 and has_user and has_pass,
              f'{st2} user={has_user} pass={has_pass} bytes={len(page)}')
         note('the-idp-accepted-our-auth-request', 'error=' not in final, final[:120])
+        # A forged callback must not LOG HIM IN - that is the claim, and 401 was only ever a proxy for it.
+        # Since the dead-end fix a recoverable refusal answers 302 to /login, so assert the invariant
+        # directly: no session cookie is minted, the redirect goes to the sign-in (never into the app), and
+        # with the bounce guard already set it must come back 401 rather than loop.
         st, h, b = raw(base + '/oidc/callback?state=bogus&code=bogus')
-        note('a-forged-callback-does-not-log-you-in', st == 401, st)
+        setc = '; '.join(v for k, v in h.items() if k.lower() == 'set-cookie') if isinstance(h, dict) else str(h)
+        minted = 'cowweb_session=' in setc and 'cowweb_session=;' not in setc
+        loc = (h.get('Location') or h.get('location') or '') if isinstance(h, dict) else ''
+        safe_redirect = st == 302 and loc.startswith('/login')
+        note('a-forged-callback-does-not-log-you-in',
+             (st == 401 or safe_redirect) and not minted,
+             f'{st} minted_session_cookie={minted} location={loc[:60]!r}')
+        st2, h2, b2 = raw(base + '/oidc/callback?state=bogus&code=bogus',
+                          headers={'Cookie': 'cowweb_login_bounce=1'})
+        note('a-second-forged-callback-is-a-page-not-a-loop', st2 == 401,
+             f'{st2} - the bounce guard must end the retry')
         for path in ('/api/sessions', '/api/profiles', '/api/web-config'):
             st, h, b = raw(base + path)
             note(f'{path} needs a login', st == 401, f'{st} {b[:50]}')

@@ -118,6 +118,19 @@ except oidc.OidcError:
     note('expired state refused', True)
     note('...and is removed, not left to rot', st not in c._states)
 
+# ---------------------------------------------------------------- 4b. a slow human is not an expired attempt
+# He was copy-pasting credentials on Keycloak's page when the state expired at 300 s, so the window is 600.
+# This arm fails on the old constant: 420 s is inside the new window and outside the old one.
+c = client_with(lambda code, verifier: {'access_token': 'a', 'id_token': 'i'})
+st = begin(c)
+c._states[st]['exp'] = time.time() + oidc.STATE_TTL - 420
+try:
+    s = c.callback({'state': [st], 'code': ['abc']})
+    note('a login attempt 7 minutes old still completes', s['user'] == 'staff01',
+         f'STATE_TTL={oidc.STATE_TTL}s')
+except oidc.OidcError as e:
+    note('a login attempt 7 minutes old still completes', False, str(e)[:80])
+
 # ---------------------------------------------------------------- 5. the retry classifier itself
 note('classifier: 503 temporarily_unavailable is retryable',
      oidc.retryable_token_error('token exchange 503: temporarily_unavailable'))
