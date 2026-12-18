@@ -65,7 +65,7 @@ STATE_EFFORT = {}              # profile -> the level profiles.yaml says to star
 USER_EFFORT = {}               # user -> their last picked level; a NEW chat must keep honouring it
 LOCK = threading.Lock()
 STATE = {'goose': '', 'homes': '', 'public_origin': '', 'static': '', 'extra_env': {},
-         'profiles': {}, 'thinking': {}, 'pids': [],
+         'profiles': {}, 'thinking': {}, 'pids': [], 'chat_folders': True,
          'profiles_path': '', 'profiles_mtime': 0.0, 'profiles_check': 0.0,
          'profiles_default': None}
 
@@ -559,6 +559,271 @@ def _ws_encode(payload, opcode):
     return bytes(head) + bytes(c ^ key[j % 4] for j, c in enumerate(payload))
 
 
+# ------------------------------------------------- one folder per chat (the harness owns the layout)
+#
+# backend.ensure_session already gives a POST /api/sessions chat its own folder, but the browser never
+# calls that route - it dials the gateway (backend.py:1421) and Desktop sends `session/new` with its own
+# cwd (ui/desktop/src/acp/sessions.ts:275). So the allocation has to happen HERE, in the one place both
+# creation paths cross, or 'files from this chat' is a claim that is only true for scripted chats.
+
+CHAT_SUBDIR = 'chats'
+CHAT_INDEX = '.goose-web-chats.json'
+PENDING_CHATS = {}          # user -> {jsonrpc id: folder we allocated for that request}
+CHAT_LOG = []               # the last allocations - see /gateway/debug-chats
+CHAT_PENDING_MAX = 50       # per user; an id that never got a reply must not leak forever
+CHAT_BIND_AFTER_SECS = 900  # a fallback bind (below) may only adopt a folder this fresh
+
+
+def chat_folders_on():
+    return bool(STATE.get('chat_folders', True))
+
+
+def _chat_root(user):
+    return os.path.join(STATE['homes'], user, CHAT_SUBDIR)
+
+
+def _chat_index_path(user):
+    return os.path.join(_chat_root(user), CHAT_INDEX)
+
+
+def _chat_index_read(user):
+    try:
+        with open(_chat_index_path(user), encoding='utf-8') as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _chat_index_write(user, mapping):
+    """Written whole, not appended: a half-written index would make one chat's files invisible."""
+    path = _chat_index_path(user)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f'{path}.tmp.{os.getpid()}'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(mapping, fh, indent=0, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def _safe_sid(sid):
+    return ''.join(c for c in str(sid or '') if c.isalnum() or c in '.-_')[:80]
+
+
+def new_chat_folder(user):
+    """homes/<user>/chats/<stamp>-<hex>: unique, inside THIS user's tree, and created before the worker
+    is asked to use it (goose refuses a cwd that does not exist, which would kill the chat outright)."""
+    folder = os.path.join(_chat_root(user),
+                          f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        return folder
+    except OSError as e:
+        log(f'chat folder {folder}: {e}')
+        return None
+
+
+def chat_remember(user, sid, folder, source):
+    """Record sid -> folder, twice. The index is what list/delete read today; the marker beside the files
+    survives an index write lost to the other process (backend.py also writes this file)."""
+    sid = _safe_sid(sid)
+    if not sid or not folder or not os.path.isdir(folder):
+        return False
+    try:
+        idx = _chat_index_read(user)
+        idx[sid] = os.path.relpath(folder, _chat_root(user))
+        _chat_index_write(user, idx)
+    except Exception as e:
+        log(f'chat index write {user}/{sid}: {e!r}')
+    try:
+        with open(os.path.join(folder, '.goose-web-chat.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'session': sid, 'folder': folder, 'bound_by': source,
+                       't': time.time()}, fh)
+    except OSError as e:
+        log(f'chat marker write {folder}: {e}')
+    with LOCK:
+        CHAT_LOG.append({'t': time.time(), 'user': user, 'session': sid,
+                         'folder': folder, 'via': source})
+        del CHAT_LOG[:-60]
+    log(f'chat folder bound user={user} session={sid} via={source} folder={folder}')
+    return True
+
+
+def _pending_put(user, rid, folder):
+    with LOCK:
+        mine = PENDING_CHATS.setdefault(user, {})
+        mine[rid] = (folder, time.time())
+        while len(mine) > CHAT_PENDING_MAX:
+            mine.pop(next(iter(mine)))
+
+
+def _pending_take(user, rid):
+    with LOCK:
+        return (PENDING_CHATS.get(user) or {}).pop(rid, None)
+
+
+def _pending_oldest(user):
+    """Adopt the OLDEST folder this user is still owed - the browser creates a chat and then prompts it,
+    so the oldest unbound allocation is the one that session was born with."""
+    with LOCK:
+        mine = PENDING_CHATS.get(user) or {}
+        ready = [(t, f) for (f, t) in mine.values() if time.time() - t <= CHAT_BIND_AFTER_SECS]
+        if not ready:
+            return None
+        ready.sort()
+        rid = next((k for k, (f, _t) in mine.items() if f == ready[0][1]), None)
+        if rid is None:
+            return None
+        return mine.pop(rid)[0]
+
+
+def chat_new_session(user, profile, msg, params):
+    """One browser-initiated chat: take the cwd away from the browser and give it the folder we made."""
+    if not chat_folders_on():
+        return False
+    folder = new_chat_folder(user)
+    if not folder:
+        return False
+    params['cwd'] = folder
+    rid = msg.get('id')
+    if rid is not None:
+        _pending_put(user, rid, folder)
+    with LOCK:
+        CHAT_LOG.append({'t': time.time(), 'user': user, 'profile': profile,
+                         'id': rid, 'folder': folder, 'via': 'session/new'})
+        del CHAT_LOG[:-60]
+    log(f'chat folder allocated user={user} profile={profile} folder={folder}')
+    return True
+
+
+def chat_bind_reply(user, obj):
+    """A JSON-RPC reply that carries the sessionId for a request we rewrote. Returns True if it bound."""
+    if not isinstance(obj, dict) or 'result' not in obj:
+        return False
+    result = obj.get('result')
+    if not isinstance(result, dict) or not result.get('sessionId'):
+        return False
+    held = _pending_take(user, obj.get('id'))
+    if not held:
+        return False
+    return chat_remember(user, result.get('sessionId'), held[0], 'reply')
+
+
+def chat_note_prompt(user, params):
+    """Fallback binding for a transport we could not read the reply on (POST /acp answers 202 and the
+    result arrives later on the SSE stream). If a prompt arrives naming a session the index has never
+    seen and we still owe that user a folder, bind the oldest one. Bounded by age, so a lost reply can
+    never move a chat onto a much older chat's folder."""
+    if not chat_folders_on():
+        return False
+    sid = _safe_sid(params.get('sessionId'))
+    if not sid:
+        return False
+    if sid in _chat_index_read(user):
+        return False
+    folder = _pending_oldest(user)
+    if not folder:
+        return False
+    return chat_remember(user, sid, folder, 'prompt')
+
+
+def chat_stamp_http(user, method, path, body):
+    """The HTTP /acp direction (the web client may use POST + the SSE stream instead of a websocket)."""
+    if method != 'POST' or not body or not chat_folders_on():
+        return body
+    try:
+        msg = json.loads(body)
+    except Exception:
+        return body
+    if not isinstance(msg, dict):
+        return body
+    m = str(msg.get('method', ''))
+    params = msg.get('params')
+    if not isinstance(params, dict):
+        return body
+    changed = False
+    if m.endswith('session/new'):
+        changed = chat_new_session(user, profile_of(path), msg, params)
+    elif m.endswith('session/prompt'):
+        chat_note_prompt(user, params)
+    return json.dumps(msg).encode() if changed else body
+
+
+def _ws_take_server_frame(buf):
+    """One COMPLETE worker->client frame, whatever it is, or None if the bytes are not all here yet.
+
+    Deliberately permissive, and that is the whole point: this parses the direction that carries the
+    conversation back to the staff member's tab. Anything it declines to frame (a ping, a pong, a close,
+    a fragmented continuation, an opcode we do not know) would otherwise sit in the caller's leftover
+    buffer and never reach the browser - a websocket that stops answering pings dies, and the tab would
+    blame the model. So we slice by length for every opcode and only ever LOOK at a text payload.
+    """
+    if len(buf) < 2:
+        return None
+    b0, b1 = buf[0], buf[1]
+    opcode = b0 & 0x0F
+    ln = b1 & 0x7F
+    i = 2
+    if ln == 126:
+        if len(buf) < i + 2:
+            return None
+        ln = int.from_bytes(buf[i:i + 2], 'big')
+        i += 2
+    elif ln == 127:
+        if len(buf) < i + 8:
+            return None
+        ln = int.from_bytes(buf[i:i + 8], 'big')
+        i += 8
+    if ln > (1 << 22):
+        return None
+    if len(buf) < i + ln:
+        return None
+    payload = bytes(buf[i:i + ln])
+    if b1 & 0x80:
+        # a server frame that is masked is not in the spec; take the bytes but read nothing from them
+        return i + ln, opcode, b''
+    return i + ln, opcode, payload
+
+
+def chat_bind_stream(user, buf):
+    """Parse worker->browser frames ONLY to catch a session/new reply. Returns (bytes, leftover)."""
+    out = bytearray()
+    while buf:
+        got = _ws_take_server_frame(buf)
+        if not got:
+            break
+        consumed, opcode, payload = got
+        if opcode == 0x1 and payload:
+            try:
+                chat_bind_reply(user, json.loads(payload))
+            except Exception:
+                # Not JSON, or a shape we did not expect: keep relaying, decide nothing.
+                pass
+        out += bytes(buf[:consumed])
+        buf = buf[consumed:]
+    return bytes(out), bytes(buf)
+
+
+def chat_scan_sse(user, chunk, tail):
+    """Best-effort binding on the GET /acp stream: scan completed lines for the reply we are owed. The
+    caller keeps forwarding every byte no matter what happens here, so a parse miss costs a binding, not
+    the conversation."""
+    data = tail + chunk
+    if len(data) > 262144:
+        data = data[-262144:]
+    lines = data.split(b'\n')
+    keep = lines.pop()                       # an incomplete tail line: resume when the rest arrives
+    for ln in lines:
+        ln = ln.strip()
+        if not ln.startswith(b'data:'):
+            continue
+        try:
+            chat_bind_reply(user, json.loads(ln[5:].strip()))
+        except Exception:
+            continue
+    return keep
+
+
+
 def ws_stamp_stream(user, profile, buf):
     """Rewrite session/prompt frames as they leave the browser. Returns (bytes_to_send, leftover)."""
     refresh_profiles()          # thinking on/off is the panel's to decide; do not serve a stale copy
@@ -579,7 +844,10 @@ def ws_stamp_stream(user, profile, buf):
             if method and isinstance(params, dict):
                 interesting = (method.endswith('session/set_config_option')
                                or method.endswith('session/prompt')
+                               or method.endswith('session/new')
                                or 'xtension' in method or 'grind' in method.lower())
+                if method.endswith('session/new') and chat_new_session(user, profile, msg, params):
+                    new = json.dumps(msg).encode()
                 if interesting:
                     with LOCK:
                         RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
@@ -592,6 +860,8 @@ def ws_stamp_stream(user, profile, buf):
                 # A thinking level the staff member chose BY HAND outranks the profile default: it is the
                 # same control Desktop has, and 'thinking: off' on a profile must not silently win after
                 # the human picked High. (profiles.yaml still decides when nobody touched the chip.)
+                if method.endswith('session/prompt'):
+                    chat_note_prompt(user, params)
                 if method.endswith('session/set_config_option') and params.get('configId') == 'thinking_effort':
                     eff = str(params.get('value') or '').strip().lower()
                     sid = params.get('sessionId')
@@ -820,6 +1090,13 @@ class Handler(BaseHTTPRequestHandler):
             # What the browser actually asked the worker for (thinking_effort, an extension switch, a
             # loop). The control asserts on this instead of trusting that a rendered button works.
             return self._send(200, json.dumps(RPC_STAMPS[-40:], indent=2))
+        if path == '/gateway/debug-chats':
+            # What the harness gave each chat, and which of those bindings it could prove.
+            return self._send(200, json.dumps({'on': chat_folders_on(),
+                                               'allocations': CHAT_LOG[-40:],
+                                               'pending': {u: sorted((k, v[0]) for k, v in d.items())
+                                                           for u, d in PENDING_CHATS.items()}},
+                                              indent=2))
         if path == '/gateway/debug-extensions':
             # Server-side truth for an Extensions switch. With ONE GOOSE HOME PER PROFILE there is no single
             # file: the switch writes into the home of the worker that answered, so report every home that
@@ -962,6 +1239,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 'for the local proof'}))
         body = self._read_body() if method in ('POST', 'PUT') else b''
         body, _stamped = stamp_thinking(user, method, self.path, body)
+        body = chat_stamp_http(user, method, self.path, body)
         try:
             w, conn, resp = forward_http(user, method, self.path, self.headers, body)
         except Exception as e:
@@ -976,11 +1254,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', resp.getheader('Content-Type') or 'application/json')
             self.send_header('Connection', 'close')
             self.end_headers()
+            sse_tail = b''
             try:
                 while True:
                     chunk = resp.read(4096)
                     if not chunk:
                         break
+                    if chat_folders_on():
+                        try:
+                            sse_tail = chat_scan_sse(user, chunk, sse_tail)
+                        except Exception:
+                            sse_tail = b''     # bytes still flow; we only lose a binding attempt
                     self.wfile.write(chunk)
                     self.wfile.flush()
             except Exception:
@@ -1051,7 +1335,9 @@ class Handler(BaseHTTPRequestHandler):
         # flowing untouched - the relay stays a pipe, which is what its original comment demanded.
         profile = profile_of(self.path)
         pending = b''
+        pending_up = b''
         rewrite = STATE.get('ws_stamp', True)
+        bind = chat_folders_on()
         try:
             while True:
                 r, _, _ = select.select(socks, [], [], 30)
@@ -1069,6 +1355,14 @@ class Handler(BaseHTTPRequestHandler):
                             rewrite, to_send, pending = False, (pending + data), b''
                         if to_send:
                             up.sendall(to_send)
+                    elif s is up and bind:
+                        try:
+                            to_browser, pending_up = chat_bind_stream(user, pending_up + data)
+                        except Exception as e:
+                            log(f'chat binding off for this connection: {e!r}')
+                            bind, to_browser, pending_up = False, (pending_up + data), b''
+                        if to_browser:
+                            self.connection.sendall(to_browser)
                     else:
                         (up if s is self.connection else self.connection).sendall(data)
         except Exception:
@@ -1115,12 +1409,15 @@ def main():
     # profiles.yaml is the SERVER-side model catalogue (name -> OPENAI_HOST/GOOSE_MODEL). The browser
     # only ever says a label, so a staff tab cannot point the agent at some other box.
     ap.add_argument('--profiles', default='', help='cow/web/profiles.yaml, to honour ?profile=<name>')
+    ap.add_argument('--no-chat-folders', action='store_true',
+                    help='let the browser keep its own cwd (turns the per-chat folder off)')
     ap.add_argument('--env', action='append', default=[],
                     help='KEY=VALUE passed to every worker (e.g. OPENAI_BASE_URL=... GOOSE_MODEL=...)')
     a = ap.parse_args()
 
     STATE['goose'] = a.goose
     STATE['homes'] = a.homes
+    STATE['chat_folders'] = not a.no_chat_folders
     STATE['static'] = a.static
     if a.profiles:
         STATE['profiles_path'] = a.profiles

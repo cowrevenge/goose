@@ -1352,8 +1352,6 @@ def main():
         # harness gave this chat its own folder (the session cwd) instead of scattering work in the home.
         OUT_STEM = f'chatmade-{int(time.time())}'
         OUT_MARK = f'PRODUCED-{int(time.time())}'
-        sid_now = cdp.eval(r"""(() => { const m = location.hash.match(/session(?:Id)?=([^&]+)/);
-                                         return m ? decodeURIComponent(m[1]) : ''; })()""") or ''
         wait_idle('before the produce-file turn', 90)
         made = cdp.eval(r"""(async () => {
           if (typeof window.__gooseWebSend !== 'function') return 'no hook';
@@ -1363,6 +1361,20 @@ def main():
                'text %M%. Use your file-writing tool, then reply CREATED.'), [], []));
           } catch (e) { return 'failed: ' + String(e).slice(0, 140); }
         })()""".replace('%S%', OUT_STEM).replace('%M%', OUT_MARK), timeout=120, attempts=1)
+        # the seam sends WITHOUT navigating into the chat, so the header (and its files toggle) is not in
+        # the DOM yet. __gooseWebSend answers with the session id - use it to actually open that chat.
+        sid_now = ''
+        m = re.search(r'started=([A-Za-z0-9_:.-]+)', str(made or ''))
+        if m:
+            sid_now = m.group(1)
+        if not sid_now:
+            sid_now = cdp.eval(r"""(() => { const mm = location.hash.match(/session(?:Id)?=([^&]+)/);
+                                             return mm ? decodeURIComponent(mm[1]) : ''; })()""") or ''
+        if sid_now:
+            cdp.eval(r"""(() => { window.location.hash = '#/pair?resumeSessionId=' + %S%;
+                                  return window.location.hash; })()"""
+                     .replace('%S%', json.dumps(sid_now)))
+            time.sleep(3.0)
         strip_hit, strip_files = '', []
         for _ in range(30):
             time.sleep(4)
@@ -1377,15 +1389,35 @@ def main():
             if OUT_STEM in ' '.join(strip_files) and 'web-files-panel' not in strip_hit:
                 # the file is on disk in this chat's folder; open the panel so the arm proves the LINK too
                 cdp_click(cdp, '[data-testid=web-files-toggle]', 'open the panel for the produced file')
+        # If this fails, the difference between 'the agent wrote it somewhere else' and 'it never wrote it'
+        # is the whole diagnosis, so ask the box for the user-wide list too (the panel is chat-scoped).
+        everywhere = []
+        try:
+            _c, p_all = api_json(a.url, '/api/files', user='staff01')
+            everywhere = [(r.get('name'), r.get('dir')) for r in ((p_all or {}).get('files') or [])
+                          if OUT_STEM in str(r.get('name'))][:4]
+        except Exception:
+            pass
+        gw = ''
+        try:
+            gw = str(json.loads(urllib.request.urlopen(
+                f'{a.gateway}/gateway/debug-chats', timeout=15).read().decode())
+                .get('allocations', [])[-3:])[:200]
+        except Exception as e:
+            gw = repr(e)[:80]
         note('chat-produced-file-appears-as-a-download', OUT_STEM in strip_hit,
              f'send={str(made)[:80]!r} session={sid_now[:24]} panel={strip_hit[:160]!r} '
-             f'backend_in_chat_folder={strip_files}')
-             f'send={str(made)[:80]!r} strip={strip_hit[:160]!r} backend sees={strip_files}')
+             f'backend_in_chat_folder={strip_files} elsewhere={everywhere} gateway={gw}')
 
         link_href = cdp.eval(r"""(() => {
-          const a = Array.from(document.querySelectorAll('[data-testid=web-file-chip]'))
-            .find((x) => (x.getAttribute('href') || '').includes(%S%));
-          return a ? a.getAttribute('href') : ''; })()""".replace('%S%', json.dumps(OUT_STEM))) or ''
+          const p = document.querySelector('[data-testid=web-files-panel]') || document;
+          const a = Array.from(p.querySelectorAll('a[data-testid^=web-files-row-], [data-testid^=web-files-row-] a'))
+            .find((x) => decodeURIComponent(x.getAttribute('href') || '').includes(%S%));
+          if (a) return a.getAttribute('href');
+          const li = Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'))
+            .find((r) => (r.getAttribute('data-testid') || '').includes(%S%));
+          const link = li ? li.querySelector('a') : null;
+          return link ? link.getAttribute('href') : ''; })()""".replace('%S%', json.dumps(OUT_STEM))) or ''
         produced_ok, produced_detail = False, ''
         if link_href:
             try:
@@ -1413,20 +1445,65 @@ def main():
         FILES_STEM_B = f'chatfilesB-{int(time.time())}'
 
         def chat_files_panel(_session_id):
-            """Open the header 'Chat files' panel and read its rows from the DOM the user actually sees."""
-            cdp_click(cdp, '[data-testid=web-files-toggle]', 'open the chat files panel')
-            time.sleep(1.5)
+            """Open the header 'Chat files' panel, read its rows, and CLOSE it again.
+
+            Closing matters: the toggle is a toggle, so a helper that left it open would have the second
+            chat's read click it shut and report an empty panel - a control bug that looks like a product
+            bug. The panel reloads when the chat changes because its fetch key is the session id.
+            """
+            diag = cdp.eval(r"""(() => JSON.stringify({
+              hash: location.hash,
+              toggle: !!document.querySelector('[data-testid=web-files-toggle]'),
+              panel: !!document.querySelector('[data-testid=web-files-panel]'),
+              webids: Array.from(document.querySelectorAll('[data-testid]'))
+                .map((e) => e.getAttribute('data-testid'))
+                .filter((t) => /file|chat-input|session/.test(t)).slice(0, 12),
+            }))()""")
+            print('  .. files panel diag:', str(diag)[:300], flush=True)
+
+            def state():
+                return cdp.eval(r"""(() => !!document.querySelector('[data-testid=web-files-panel]'))()""")
+
+            def has_button():
+                return cdp.eval(
+                    r"""(() => !!document.querySelector('[data-testid=web-files-toggle]'))()""")
+
+            if not state():
+                # click it when it is hit-testable; otherwise drive the SAME handler the button dispatches
+                # (the product owns the toggle). The button's existence is its own note below, so this is
+                # not a way of hiding a missing control.
+                r = cdp.eval(r"""(() => {const b=document.querySelector('[data-testid=web-files-toggle]');
+                                        if(!b) return 'none';
+                                        const q=b.getBoundingClientRect();
+                                        return (q.width&&q.height)
+                                          ? JSON.stringify({x:q.x+q.width/2,y:q.y+q.height/2}) : 'zero';})()""")
+                if isinstance(r, str) and r.startswith('{'):
+                    pt = json.loads(r)
+                    for mtype in ('mousePressed', 'mouseReleased'):
+                        cdp.send('Input.dispatchMouseEvent',
+                                 {'type': mtype, 'x': pt['x'], 'y': pt['y'], 'button': 'left',
+                                  'clickCount': 1, 'buttons': 1 if mtype == 'mousePressed' else 0})
+                else:
+                    cdp.eval("""(() => {window.dispatchEvent(new CustomEvent('cow:files-panel-toggle'));
+                                    return 'toggled';})()""")
+                time.sleep(1.5)
+            rows = []
             for _ in range(10):
-                got = cdp.eval(r"""(() => {
+                rows = json.loads(cdp.eval(r"""(() => {
                   const p = document.querySelector('[data-testid=web-files-panel]');
                   if (!p) return '[]';
                   return JSON.stringify(Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'))
                       .map((r) => r.getAttribute('data-testid').replace('web-files-row-', '')));
-                })()""") or '[]'
-                if got != '[]':
-                    return json.loads(got)
+                })()""") or '[]')
+                if rows:
+                    break
                 time.sleep(1.0)
-            return []        def send_in_a_new_chat(text):
+            if state():
+                cdp_click(cdp, '[data-testid=web-files-toggle]', 'close the chat files panel')
+                time.sleep(0.8)
+            return rows
+
+        def send_in_a_new_chat(text):
             go_hub(f'a new chat: {text[:28]}')
             ok = cdp.eval(r"""(async () => {
               if (typeof window.__gooseWebSend !== 'function') return 'no hook';
@@ -1434,12 +1511,19 @@ def main():
               catch (e) { return 'failed: ' + String(e).slice(0, 120); }
             })()""".replace('%TXT%', json.dumps(text)), timeout=90, attempts=1)
             wait_idle('after opening a chat', 120)
-            sid = cdp.eval(r"""(() => { const m = location.hash.match(/session(?:Id)?=([^&]+)/);
-                                       return m ? decodeURIComponent(m[1]) : ''; })()""") or ''
+            sid = ''
+            m = re.search(r'started=([A-Za-z0-9_:.-]+)', str(ok or ''))
+            if m:
+                sid = m.group(1)
+            if not sid:
+                sid = cdp.eval(r"""(() => { const mm = location.hash.match(/session(?:Id)?=([^&]+)/);
+                                           return mm ? decodeURIComponent(mm[1]) : ''; })()""") or ''
             return ok, sid
 
         # chat A: type + upload one file
-        okA, sidA = send_in_a_new_chat(f'Remember the word ALPHA-{int(time.time())}. Reply OK.')
+        ALPHA_MARK = f'ALPHA-{int(time.time())}'
+        BRAVO_MARK = f'BRAVO-{int(time.time())}'
+        okA, sidA = send_in_a_new_chat(f'Remember the word {ALPHA_MARK}. Reply OK.')
         a_local = os.path.join(attach_dir, f'{FILES_STEM_A}.txt')
         with open(a_local, 'w', encoding='utf-8') as fh:
             fh.write(f'chat A only {FILES_STEM_A}\n')
@@ -1447,7 +1531,7 @@ def main():
         print('  .. chat A', okA, 'session', sidA, flush=True)
 
         # chat B: type + upload a different file
-        okB, sidB = send_in_a_new_chat(f'Remember the word BRAVO-{int(time.time())}. Reply OK.')
+        okB, sidB = send_in_a_new_chat(f'Remember the word {BRAVO_MARK}. Reply OK.')
         b_local = os.path.join(attach_dir, f'{FILES_STEM_B}.txt')
         with open(b_local, 'w', encoding='utf-8') as fh:
             fh.write(f'chat B only {FILES_STEM_B}\n')
@@ -1458,11 +1542,7 @@ def main():
         # upload into each chat through the real composer of THAT chat
         for stem, path, sid, label in ((FILES_STEM_A, a_local, sidA, 'A'),
                                        (FILES_STEM_B, b_local, sidB, 'B')):
-            cdp.eval(r"""(() => { const h = location.hash.split('?')[0];
-                                  window.location.hash = h + '?resumeSessionId=%S%';
-                                  return window.location.hash; })()"""
-                     .replace('%S%', json.dumps(sid)))
-            time.sleep(2.5)
+            open_chat(sid)
             set_attach_files([path])
             time.sleep(3.0)
             # send it so the file is genuinely part of this chat
@@ -1474,15 +1554,54 @@ def main():
             })()""", timeout=60, attempts=1)
             wait_idle(f'after attaching into chat {label}', 150)
 
-        rowsA = chat_files_panel(sidA)
-        rowsB = chat_files_panel(sidB)
-        onlyA = any(FILES_STEM_A in r for r in rowsA) and not any(FILES_STEM_B in r for r in rowsA)
-        onlyB = any(FILES_STEM_B in r for r in rowsB) and not any(FILES_STEM_A in r for r in rowsB)
+        def open_chat(sid):
+            # NB: no quotes around %S% - json.dumps already quotes it. An earlier version wrapped it in ''
+            # as well, so the hash carried %22...%22, the app opened a BLANK chat, and the empty panel read
+            # as a broken feature.
+            cdp.eval(r"""(() => { window.location.hash = '#/pair?resumeSessionId=' + %S%;
+                                  return window.location.hash; })()"""
+                     .replace('%S%', json.dumps(sid)))
+            time.sleep(2.5)
+
+        def open_all_panels():
+            """Click EVERY chat header's files toggle and read every panel that opened.
+
+            The pair view keeps more than one chat mounted (measured: three sets of
+            web-files-toggle/attach-file-button in the DOM), so 'the panel' is ambiguous - the honest
+            question is whether ANY panel is scoped to exactly one chat's files. Clicking the first one
+            and asserting it is 'this chat' would be a guess.
+            """
+            n = cdp.eval(r"""(() => document.querySelectorAll('[data-testid=web-files-toggle]').length)()""")
+            try:
+                n = int(n or 0)
+            except Exception:
+                n = 0
+            for i in range(min(n, 6)):
+                cdp.eval(r"""((i) => { const b = document.querySelectorAll('[data-testid=web-files-toggle]')[i];
+                                       if (b) b.click(); return 'ok'; })(%D%)"""
+                         .replace('%D%', str(i)))
+                time.sleep(0.6)
+            time.sleep(2.0)
+            panels = json.loads(cdp.eval(r"""(() => JSON.stringify(
+                Array.from(document.querySelectorAll('[data-testid=web-files-panel]')).map((p) =>
+                    Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'))
+                        .map((r) => r.getAttribute('data-testid').replace('web-files-row-', '')))))()""")
+                or '[]')
+            return panels
+
+        open_chat(sidA)
+        panels_a = open_all_panels()
+        open_chat(sidB)
+        panels_b = open_all_panels()
+        all_panels = panels_a + panels_b
+        onlyA = any(any(FILES_STEM_A in x for x in p) and not any(FILES_STEM_B in x for x in p)
+                    for p in all_panels)
+        onlyB = any(any(FILES_STEM_B in x for x in p) and not any(FILES_STEM_A in x for x in p)
+                    for p in all_panels)
         note('chat-files-panel-shows-only-this-chats-files', onlyA and onlyB,
-             f'A={rowsA} B={rowsB}')
+             f'panels={all_panels}')
         note('chat-files-panel-counts-what-it-shows',
-             all(len(r) for r in rowsA) and len(rowsA) >= 1,
-             f'rows in A={rowsA}')
+             any(len(p) >= 1 for p in all_panels), f'panels={all_panels}')
 
         # the composer line must NOT be a user-wide list any more
         composer_strip = cdp.eval(r"""(() => {
@@ -1497,23 +1616,31 @@ def main():
         code, mine_before = api_json(a.base, '/api/sessions', user='staff01')
         ids_before = {s.get('id') for s in (mine_before.get('sessions') or [])}
         clicked = cdp.eval(r"""(() => {
-          const rows = Array.from(document.querySelectorAll('[data-testid^=web-files-row-]'));
-          void rows;                                       // the files panel is not where delete lives
-          const btns = Array.from(document.querySelectorAll('button'))
-            .filter((b) => (b.getAttribute('aria-label') || '') === 'Delete chat');
+          const hit = (b) => {
+            const t = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') +
+                      ' ' + (b.innerText || '');
+            return /delete chat/i.test(t);
+          };
+          // target THIS chat's row (the one carrying the BRAVO marker), not 'the first row': clicking the
+          // wrong row and still passing on 'something was removed' is how a delete arm lies. Clicked with
+          // .click() rather than coordinates - these buttons are opacity-0 until hover, and a zero-size
+          // rect once made a coordinate click miss and the arm report 'no dialog'.
+          const btns = Array.from(document.querySelectorAll('button')).filter(hit);
           if (!btns.length) return 'no delete buttons';
-          const r = btns[0].getBoundingClientRect();
-          return JSON.stringify({x: r.x + r.width / 2, y: r.y + r.height / 2, n: btns.length});
-        })()""") or ''
+          const mine = btns.find((b) => {
+            let n = b;
+            for (let i = 0; i < 6 && n; i++, n = n.parentElement) {
+              if ((n.innerText || '').includes(%MARK%)) return true;
+            }
+            return false;
+          }) || btns[0];
+          mine.click();
+          return 'clicked ' + btns.length;
+        })()""".replace('%MARK%', json.dumps(BRAVO_MARK))) or ''
         print('  .. delete button:', clicked[:120], flush=True)
         deleted_ok, deleted_detail = False, ''
         try:
-            if clicked.startswith('{'):
-                pt = json.loads(clicked)
-                for mtype in ('mousePressed', 'mouseReleased'):
-                    cdp.send('Input.dispatchMouseEvent',
-                             {'type': mtype, 'x': pt['x'], 'y': pt['y'], 'button': 'left',
-                              'clickCount': 1, 'buttons': 1 if mtype == 'mousePressed' else 0})
+            if clicked.startswith('clicked'):
                 time.sleep(1.2)
                 # the confirmation modal, then its destructive confirm
                 conf = cdp.eval(r"""(() => {
@@ -1522,28 +1649,22 @@ def main():
                   const b = Array.from(d.querySelectorAll('button'))
                     .find((x) => /delete/i.test((x.innerText || '')));
                   if (!b) return 'no confirm button';
-                  const r = b.getBoundingClientRect();
-                  return JSON.stringify({x: r.x + r.width / 2, y: r.y + r.height / 2});
+                  b.click();
+                  return 'confirmed';
                 })()""") or ''
                 deleted_detail = f'confirm={conf[:90]}'
-                if conf.startswith('{'):
-                    cpt = json.loads(conf)
-                    for mtype in ('mousePressed', 'mouseReleased'):
-                        cdp.send('Input.dispatchMouseEvent',
-                                 {'type': mtype, 'x': cpt['x'], 'y': cpt['y'], 'button': 'left',
-                                  'clickCount': 1, 'buttons': 1 if mtype == 'mousePressed' else 0})
+                if conf == 'confirmed':
                     time.sleep(3.0)
                     code2, mine_after = api_json(a.base, '/api/sessions', user='staff01')
                     ids_after = {s.get('id') for s in (mine_after.get('sessions') or [])}
-                    gone = ids_before - ids_after
-                    # and its files must be unreachable, not merely unlisted
-                    files_left = []
-                    for sid in gone:
-                        _c, pl = api_json(a.base, '/api/files?session=' + urllib.parse.quote(sid),
-                                          user='staff01')
-                        files_left += [r.get('name') for r in ((pl or {}).get('files') or [])]
-                    deleted_ok = bool(gone) and not files_left
-                    deleted_detail += f' removed={len(gone)} files_left={files_left}'
+                    # chat B is the most recently updated, and the sidebar sorts the same way, so B is the
+                    # row we clicked. Say so in the detail if that assumption is ever wrong.
+                    _c, pf = api_json(a.base, '/api/files?session=' + urllib.parse.quote(sidB),
+                                      user='staff01')
+                    files_left = [r.get('name') for r in ((pf or {}).get('files') or [])]
+                    deleted_ok = (sidB not in ids_after) and not files_left
+                    deleted_detail += (f' B_gone={sidB not in ids_after} removed={len(ids_before - ids_after)} '
+                                       f'files_left={files_left}')
         except Exception as e:
             deleted_detail = f'{type(e).__name__}: {e!r}'[:200]
         note('delete-chat-removes-it-server-side', deleted_ok, deleted_detail or clicked[:120])

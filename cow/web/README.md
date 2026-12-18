@@ -325,11 +325,70 @@ version of that arm passed on the toast listing files Desktop had thrown away),
 goose opened the path), `chat-produced-file-appears-as-a-download`,
 `chat-produced-file-downloads-with-its-bytes`, `attach-too-big-tells-the-user` and
 `server-refuses-an-oversized-upload`. Server-side the same rules are proven as functions by
-`test_files.py` (17 arms, VERDICT FILES OK) and against the live box by `prove_files_api.py` (12 arms,
-VERDICT FILE API OK, run as root so it can check the bytes on disk). `probe_attach.py` is the instrument
-that found the original gate: it prints `appConfig`, every `input[type=file]`, the toast text and the row.
+`test_files.py` (24 arms, VERDICT FILES OK) and against the live box by `prove_files_api.py` (VERDICT FILE
+API OK, run as root so it can check the bytes on disk). `probe_attach.py` is the instrument that found the
+original gate: it prints `appConfig`, every `input[type=file]`, the toast text and the row.
 Image **generation** stays off (that one really is a local StrataTray feature); attaching a picture works
 because it arrives as bytes.
+
+### One folder per chat, and a files panel on the right (18 Dec morning)
+
+His next screenshot: **'Files from this chat (12)' ... 'there is only on file'** and *'that line in the chat
+box should only be about THE file you are sending now (claude uses a third window to the right to show ALL
+chat files if they click a thing at the top)'*. So the label was lying - the list was **user-wide** - and a
+user-wide list does not belong over a composer anyway.
+
+| what | where | why it is done this way |
+|---|---|---|
+| the chat's folder | **the gateway** allocates it for every chat: `gateway.chat_new_session` rewrites `session/new`'s `cwd` to `homes/<user>/chats/<token>` on both ACP transports (`ws_stamp_stream` for the websocket, `chat_stamp_http` + `chat_scan_sse` for POST + the SSE stream), and `backend.ensure_session` does the same for `POST /api/sessions` | 'the harness should take care of this (if it can already do per user, it should be able to have chat folders)'. The browser never chooses a path: uploads carry `session` and we resolve the folder. Because it is the cwd, files the agent writes with **relative** names land there too, which is the only way 'files from this chat' can be true. |
+| sid → folder map | `homes/<user>/chats/.goose-web-chats.json`, written by `remember_chat_folder` (backend) and `chat_remember` (gateway), **plus a `.goose-web-chat.json` marker inside the folder** | `session/new` names the session, so we cannot name the folder after the id up front; and a backend restart (which empties the in-memory `SESSIONS_DB`) must not orphan a chat's files. The marker exists because two processes write one index and a lost entry would silently hide a chat's files. |
+| scoped list | `GET /api/files?session=<id>` | one chat's folder only. Without `session` it stays user-wide, which is now an explicit choice at the bottom of the panel ('All my files on this box'), not the default thing in front of someone typing. |
+| the panel | `ui/desktop/src/web/WebFilesPanel.tsx`, opened by a button at the top of the chat (`WEB.filePanel`) | Desktop's own `Button`, `defineMessages/useIntl`, lucide icons - same rule as everywhere: it should feel like Goose Desktop. |
+| the composer | the strip is **gone** (`WebFileStrip.tsx` deleted) | the attachment row above the composer already names the one file you are sending now. |
+
+Proved by `two-chats-were-created`, `chat-files-panel-shows-only-this-chats-files` (A's panel has A's file
+and **not** B's, and the reverse), `composer-no-longer-lists-all-my-files`, and on the box by
+`files-list-is-scoped-to-one-chat` + `upload-lands-in-the-chat-folder`.
+
+**Which process owns the folder is the part that was wrong first.** The per-chat folder began life in
+`backend.ensure_session`, which only runs for `POST /api/sessions`. The browser never calls that route:
+`/api/acp-info` hands it the **gateway's** socket (`backend.py:1421` → `ws://<box>:3281/acp`) and Desktop
+creates the chat with `acpNewSession(cwd, …)` (`ui/desktop/src/acp/sessions.ts:254-276`), sending
+`session/new` with a cwd **the browser chose**, straight through the relay to the worker. So chats staff
+actually opened never had a folder and the panel was right to look empty. Control
+`cow/web/test_chat_folders.py` (24 arms, `VERDICT CHAT FOLDERS OK`) asks the shipping relay functions on
+both transports, and it caught two bugs before the box ever saw the code: the reply direction was parsed
+only for masked text frames (a WS **ping or pong would have been stranded in the leftover buffer and the
+tab would have died blaming the model), and the binding for POST + SSE had no place to happen because
+`POST /acp` answers `202` with an empty body — the reply arrives later on `GET /acp`.
+
+**Known edge, stated rather than hidden:** a chat created *before* this change has its cwd in the profile
+home, so files that chat's agent wrote with relative paths live there and show up under 'All my files on
+this box', not in the panel. Its uploads still go to `chats/<sid>` because the folder is resolved from the
+session id. No migration is attempted - moving files under an old chat whose agent may still be running is
+a worse surprise than a slightly incomplete panel.
+
+### Delete a chat: it has to go
+
+**'the delete chat button clears the user chat.. but the chats stay on server/history... fix that.'**
+Measured first with `cow/web/probe_delete.py`, which speaks ACP to the worker the way the browser does:
+`session/delete` is **answered OK**, `session/list` **still returns the chat**, and the row is still in
+`homes/<user>/data/sessions/sessions.db`. (Read that store with its `-wal`; my first probe opened it
+`immutable=1`, SQLite ignored goose's recent writes, and the counts lied.) goose 1.63 declares the delete
+capability (`acp/server.rs:1833`) and `on_delete_session` calls `session_manager.delete_session`
+(`acp/server/manage_sessions.rs:96`), so the call is real - it is just not enough for us, because our
+backend keeps its own record, jobs, and the chat's folder.
+
+`DELETE /api/sessions/<id>` therefore does all of it: asks goose, **purges the stored row and its
+`messages` / `usage_ledger` children itself**, drops our session record and jobs, and removes the chat
+folder (`?files=keep` keeps the folder as an audit trail). Ownership comes from our record **or** from the
+row existing in *this user's* store - so a restart does not make a chat undeletable. The web app calls it
+after the ACP delete (`web/webDelete.ts` from `acp/deleteSessionWithCleanup.ts`), never instead of it.
+
+Proved by `delete-chat-removes-it-server-side` (browser: clicks the sidebar row's real **Delete chat**
+button and its confirmation modal, then asks the server what is left) and on the box by
+`delete-answered`, `delete-removed-the-chat-folder`, `delete-left-the-other-chat-alone`,
+`delete-removed-it-from-the-list`.
 
 Voice/dictation is gone from the page **and** Settings (`WEB.hideDictation`, `WEB.hideVoiceSettings`);
 the Image chip renders just `Off` in Desktop's greyed style with `Disabled by admin` in the hover tooltip

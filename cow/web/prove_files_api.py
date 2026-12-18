@@ -54,6 +54,7 @@ def main():
     ap.add_argument('--base', default='http://127.0.0.1:3280')
     ap.add_argument('--user', default='staff01')
     ap.add_argument('--homes', default='/srv/goose-web/homes')
+    ap.add_argument('--profile', default='Fast')
     a = ap.parse_args()
 
     code, _, raw = call(a.base, '/api/web-config', a.user)
@@ -129,20 +130,22 @@ def main():
     note('oversize-upload-wrote-nothing', not stored, f'stored={stored}')
 
     # --- per-chat folders and a delete that deletes (the two things Shane said were wrong) ---------
-    code, s1 = call(a.base, '/api/sessions', 'POST', {'profile': a.profile}, user=a.user, timeout=240)
+    code, _h, s1raw = call(a.base, '/api/sessions', a.user, 'POST', {'profile': a.profile}, timeout=240)
+    s1 = json.loads(s1raw or b'{}')
     sid1 = s1.get('session_id')
-    code, s2 = call(a.base, '/api/sessions', 'POST', {'profile': a.profile}, user=a.user, timeout=240)
+    code, _h, s2raw = call(a.base, '/api/sessions', a.user, 'POST', {'profile': a.profile}, timeout=240)
+    s2 = json.loads(s2raw or b'{}')
     sid2 = s2.get('session_id')
     note('two-chats-created', bool(sid1) and bool(sid2), f'{code} {sid1} {sid2}')
 
     def upload_into(sid, tag):
-        return call(a.base, '/api/attachments', 'POST',
+        return call(a.base, '/api/attachments', a.user, 'POST',
                     {'name': f'{tag}.txt', 'session': sid,
                      'content_base64': base64.b64encode(f'{tag} content'.encode()).decode()},
-                    user=a.user, timeout=120)
+                    timeout=120)
 
-    c1, u1 = upload_into(sid1, 'onlychatA')
-    c2, u2 = upload_into(sid2, 'onlychatB')
+    c1, _h1, u1 = upload_into(sid1, 'onlychatA')
+    c2, _h2, u2 = upload_into(sid2, 'onlychatB')
     p1 = json.loads(u1 or b'{}').get('path', '')
     p2 = json.loads(u2 or b'{}').get('path', '')
     note('upload-lands-in-the-chat-folder',
@@ -150,7 +153,7 @@ def main():
          f'A={p1}')
 
     def listed(sid):
-        c, raw = call(a.base, '/api/files?session=' + urllib.parse.quote(sid), user=a.user)
+        c, _hh, raw = call(a.base, '/api/files?session=' + urllib.parse.quote(sid), a.user)
         return c, [r.get('name') for r in (json.loads(raw or b'{}').get('files') or [])]
 
     c1l, names1 = listed(sid1)
@@ -159,20 +162,20 @@ def main():
          c1l == 200 and names1 == ['onlychatA.txt'] and names2 == ['onlychatB.txt'],
          f'A={names1} B={names2} (user-wide would show both)')
 
-    c3, raw3 = call(a.base, '/api/files/download?path=' + urllib.parse.quote(p2), user=a.user)
+    c3, _h3, raw3 = call(a.base, '/api/files/download?path=' + urllib.parse.quote(p2), a.user)
     note('download-still-works-by-path', c3 == 200 and b'onlychatB content' in (raw3 or b''),
          f'{c3} {raw3[:60]!r}')
 
-    code, mine = call(a.base, '/api/sessions', user=a.user)
-    ids_before = {s.get('id') for s in (json.loads(mine or b'{}').get('sessions') or [])}
-    code, raw = call(a.base, '/api/sessions/' + urllib.parse.quote(sid2), method='DELETE', user=a.user)
+    code, _h, mineraw = call(a.base, '/api/sessions', a.user)
+    ids_before = {s.get('id') for s in (json.loads(mineraw or b'{}').get('sessions') or [])}
+    code, _h, raw = call(a.base, '/api/sessions/' + urllib.parse.quote(sid2), a.user, 'DELETE')
     out = json.loads(raw or b'{}')
     note('delete-answered', code == 200 and out.get('deleted') == sid2, f'{code} {str(out)[:180]}')
     c4l, names_after = listed(sid2)
     note('delete-removed-the-chat-folder', not names_after, f'files left={names_after}')
     note('delete-left-the-other-chat-alone', listed(sid1)[1] == ['onlychatA.txt'], listed(sid1)[1])
-    code, mine2 = call(a.base, '/api/sessions', user=a.user)
-    ids_after2 = {s.get('id') for s in (json.loads(mine2 or b'{}').get('sessions') or [])}
+    code, _h, mineraw2 = call(a.base, '/api/sessions', a.user)
+    ids_after2 = {s.get('id') for s in (json.loads(mineraw2 or b'{}').get('sessions') or [])}
     note('delete-removed-it-from-the-list', sid2 not in ids_after2 and sid1 in ids_after2,
          f'before={len(ids_before)} after={len(ids_after2)}')
 

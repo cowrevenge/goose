@@ -8,6 +8,7 @@ a temp homes directory. Run it before shipping; run prove_desktop.py on the box 
     python3 cow/web/test_files.py --homes /tmp/cowweb-files-homes
 """
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -167,6 +168,25 @@ def main():
          'a download is scoped by USER, not by chat - the panel is what scopes by chat')
     note('a-strangers-chat-folder-is-out-of-reach',
          backend.resolve_user_file('someoneelse', resA['path']) is None, resA['path'])
+
+    # 7b. the GATEWAY created this one (a chat opened from the browser), so backend never wrote an index
+    # entry for it: the folder exists with only a marker inside. If the panel cannot find it, 'files from
+    # this chat' is a lie for exactly the chats staff use.
+    tok = '20261218-090000-gatewaymade'
+    tdir = os.path.join(homes, user, 'chats', tok)
+    os.makedirs(tdir, exist_ok=True)
+    with open(os.path.join(tdir, 'agent-report.txt'), 'w') as fh:
+        fh.write('written by the agent with a relative path')
+    with open(os.path.join(tdir, '.goose-web-chat.json'), 'w') as fh:
+        json.dump({'session': 'chatGW', 'folder': tdir, 'bound_by': 'reply'}, fh)
+    note('a-chat-the-gateway-created-is-found-by-its-marker',
+         backend.chat_folder(user, 'chatGW') == tdir, backend.chat_folder(user, 'chatGW'))
+    note('and-its-files-are-listed',
+         [r['name'] for r in backend.list_user_files(user, session='chatGW')] == ['agent-report.txt'],
+         str([r['name'] for r in backend.list_user_files(user, session='chatGW')]))
+    note('the-marker-itself-is-not-shown-as-a-user-file',
+         '.goose-web-chat.json' not in [r['name'] for r in
+                                        backend.list_user_files(user, session='chatGW')])
 
     # 8. delete removes the folder AND the stored session row (measured: goose's own delete left the row)
     store = os.path.join(homes, user, 'data', 'sessions')

@@ -1152,17 +1152,45 @@ def _chat_index_write(user, mapping):
     os.replace(tmp, path)
 
 
+def _chat_folder_from_marker(user, sid):
+    """Find a chat's folder by the marker the gateway writes INSIDE it.
+
+    Two processes write one index (backend on POST /api/sessions, gateway when it sees a browser's
+    session/new), and a read-modify-write from one can lose the other's entry. A marker that lives with
+    the files cannot be lost that way, so we look for it whenever the index has nothing - and a chat's
+    files being invisible because a JSON write raced is exactly the 'systems get confused' failure.
+    """
+    base = os.path.join(CONFIG['homes'], user, CHAT_SUBDIR)
+    if not os.path.isdir(base):
+        return None
+    try:
+        names = sorted(os.listdir(base), key=lambda n: -os.path.getmtime(os.path.join(base, n))
+                       if os.path.exists(os.path.join(base, n)) else 0)
+    except OSError:
+        return None
+    for name in names[:FILE_LIST_LIMIT]:
+        marker = os.path.join(base, name, '.goose-web-chat.json')
+        try:
+            with open(marker, encoding='utf-8') as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if _safe_sid(data.get('session')) == _safe_sid(sid) and os.path.isdir(os.path.join(base, name)):
+            return name
+    return None
+
+
 def chat_folder(user, sid, create=False):
     """The ONE folder this chat owns: uploads go here and, because it is also the session's cwd, files the
     agent writes with relative paths land here too. We decide it, the browser only ever sends the session
     id - which is why the mapping is persisted: a backend restart must not orphan a chat's files.
 
-    Falls back to chats/<sid> when the index has no entry (an older chat, or an index we lost), so the
-    folder is still predictable and scoped to this user.
+    Resolved from the index first (written by whichever process created the chat), then from the marker
+    inside the folder, then chats/<sid> so the folder is still predictable and scoped to this user.
     """
     if not sid:
         return None
-    saved = _chat_index_read(user).get(_safe_sid(sid))
+    saved = _chat_index_read(user).get(_safe_sid(sid)) or _chat_folder_from_marker(user, sid)
     base = os.path.join(CONFIG['homes'], user, CHAT_SUBDIR)
     rel = saved or _safe_sid(sid)
     folder = os.path.join(base, rel)
