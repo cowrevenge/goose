@@ -801,15 +801,37 @@ def purge_session_row(user, sid):
         return f'failed {type(e).__name__}'
 
 
+def chat_index_has(user, sid):
+    """Do we hold a folder for this session id? That is OUR evidence that the chat is this user's, and it
+    exists for chats the browser created over ACP - which never touch SESSIONS_DB, because the tab talks to
+    the worker through the gateway and backend.py only records the chats it created itself."""
+    if not sid:
+        return False
+    try:
+        if _safe_sid(sid) in _chat_index_read(user):
+            return True
+    except Exception:
+        return False
+    return bool(_chat_folder_from_marker(user, sid))
+
+
 def delete_session(user, sid, keep_files=False):
     """Delete a chat for real: goose's live session, goose's stored row, our record and jobs, the folder.
 
     Ordered goose-first: if the worker refuses, the user still should not see the chat again after a
     reload, and the return value says what happened instead of claiming a clean delete.
+
+    Ownership comes from three places, because a chat can be known to only one of them: our in-memory
+    record, a row in THIS user's goose store, or a folder the harness allocated for that session id. The
+    third one is what makes this work for the chats staff actually delete - the browser creates those over
+    ACP via the gateway (backend.py:1421 hands out the gateway's socket), so SESSIONS_DB has never seen
+    them, and the first version of this answered 403 and left the folder behind (measured: the chat
+    vanished from the sidebar after the UI delete, and /api/files?session= still listed its file).
     """
     s = SESSIONS_DB.get(sid)
     owned = bool(s and s.get('user') == user)
-    if not owned and not session_row_exists(user, sid):
+    folder_known = chat_index_has(user, sid)
+    if not owned and not folder_known and not session_row_exists(user, sid):
         return None                                   # not theirs: the route answers 403
     goose = 'not tried'
     try:
@@ -827,8 +849,10 @@ def delete_session(user, sid, keep_files=False):
             SESSIONS_DB.pop(sid, None)
         USER_JOBS[user] = [j for j in USER_JOBS.get(user, []) if j.get('session') != sid]
     removed = False if keep_files else forget_chat_folder(user, sid)
-    log(f'{user} deleted chat {sid}: goose={goose} store={store} files_removed={removed}')
-    return {'deleted': sid, 'goose': goose, 'store': store, 'files_removed': removed}
+    log(f'{user} deleted chat {sid}: goose={goose} store={store} files_removed={removed} '
+        f'(record={bool(s)} folder_known={folder_known})')
+    return {'deleted': sid, 'goose': goose, 'store': store, 'files_removed': removed,
+            'record': bool(s), 'folder_known': folder_known}
 
 
 def start_prompt(user, sid, text):

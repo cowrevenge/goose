@@ -1820,6 +1820,12 @@ def main():
                     _c, pf = api_json(a.base, '/api/files?session=' + urllib.parse.quote(sidB),
                                       user='staff01')
                     files_left = [r.get('name') for r in ((pf or {}).get('files') or [])]
+                    if files_left:
+                        # Name what OUR endpoint actually said, or the failure reads as 'delete does not
+                        # remove files' when the truth might be that the UI hook never reached it.
+                        c_direct, direct = api_json(a.base, '/api/sessions/' + urllib.parse.quote(sidB),
+                                                    user='staff01', method='DELETE')
+                        deleted_detail += f' direct_delete={c_direct} {str(direct)[:140]}'
                     # THE claim he made: 'the chats stay on server/history'. So reload the page and look -
                     # a chat that is really gone does not come back, and this needs no endpoint of ours to
                     # trust (our /api/sessions only holds backend-created chats and would pass vacuously).

@@ -188,6 +188,28 @@ def main():
          '.goose-web-chat.json' not in [r['name'] for r in
                                         backend.list_user_files(user, session='chatGW')])
 
+    # The ACP half is proven on the box (prove_files_api / probe_delete); here we are testing ownership,
+    # folders and the store, so do not let it try to start a real worker on Windows.
+    backend.redial_session = lambda user, sid: None
+    # 7c. THE CASE THE BOX TAUGHT US: a chat the BROWSER created over ACP. backend never recorded it in
+    # SESSIONS_DB (the tab talks to the worker through the gateway), so ownership has to come from the
+    # folder the harness allocated. Without that, delete answered 403 and left the files behind while the
+    # sidebar happily dropped the row - 'the chats stay on server/history' from the other side.
+    gw_folder = os.path.join(homes, user, 'chats', '20261218-101500-broswermade')
+    os.makedirs(gw_folder, exist_ok=True)
+    with open(os.path.join(gw_folder, 'their-report.txt'), 'w') as fh:
+        fh.write('made by the agent in the browser chat')
+    with open(os.path.join(gw_folder, '.goose-web-chat.json'), 'w') as fh:
+        json.dump({'session': 'chatBROWSER', 'folder': gw_folder, 'bound_by': 'reply'}, fh)
+    out_b = backend.delete_session(user, 'chatBROWSER')
+    note('delete-works-for-a-chat-we-never-recorded',
+         bool(out_b) and out_b.get('record') is False and out_b.get('files_removed'),
+         str(out_b)[:200])
+    note('and-its-folder-really-goes', not os.path.isdir(gw_folder), gw_folder)
+    note('a-strangers-browser-chat-is-still-not-yours',
+         backend.delete_session('someoneelse', 'chatBROWSER') is None,
+         'no record, no store row, no folder of theirs')
+
     # 8. delete removes the folder AND the stored session row (measured: goose's own delete left the row)
     store = os.path.join(homes, user, 'data', 'sessions')
     os.makedirs(store, exist_ok=True)
