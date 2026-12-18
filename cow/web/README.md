@@ -528,3 +528,65 @@ switch arms assert the state *before* them, so a toggle that only animates fails
   the real formats are the next test.
 - **A MaxMind license key** (free) if we want offline GeoLite2 on the server; otherwise `--geo api` runs on
   ip-api.com with a cache.
+
+## SSO (the login is ours)
+
+Staff sign in with the team's Keycloak. There is no shared password and no "trust the header" mode:
+`cow/web/oidc.py` runs the authorization-code + PKCE(S256) flow against
+`http://10.0.0.90:32080/realms/sggs` as the confidential client **goose-test**, verifies the id_token
+itself (RS256 against the realm's JWKS, plus iss / exp / nbf / nonce / azp / aud), requires the
+**llm-users** entitlement, and only then mints our own `cowweb_session` cookie. `/logout` ends both
+sessions (ours and Keycloak's, via the end_session endpoint).
+
+| who | what they get |
+|---|---|
+| anyone | `/` redirects to `/login`; every `/api/*` answers 401 |
+| a team member (llm-users) | the app |
+| a member with goose-admins | the app **plus** the Team drawer on the left: all users, their chat names, a read-only transcript, and counts |
+| anyone outside the group | a page that says they are not in the goose team group, and a 403 on the admin routes |
+| a stranger typing `X-Auth-Request-User: boss` | 401 - that header is believed only from a peer in `--trusted-lb`, and nginx clears `X-Forwarded-User`, `X-Auth-Request-Email`, `X-Auth-Request-Groups` |
+
+Facts measured against the real realm. Each one cost a run, and none of them were visible from an
+offline control:
+
+- the id_token is `typ: "ID"`, not `"JWT"`; a verifier that only accepts JWT refuses every real login.
+- `roles` and `groups` are **not** scopes in this realm - asking for them bounces the whole auth
+  request with `invalid_scope`. The group claim comes from the client's mapper, so the scope we send is
+  `openid profile email`.
+- this realm has groups switched OFF, so the entitlement is a realm **role** named `llm-users`.
+- Keycloak 26.3.3 takes ONE `CredentialRepresentation` at `PUT /users/{id}/reset-password`; the array
+  form answers `Cannot parse the JSON`.
+- writing `GOOSE_WEB_OIDC` as a discovery URL is tolerated (we strip `/.well-known/...`), because the
+  box's own environment file shipped exactly that spelling.
+- `post_logout_redirect_uri` is honoured only for URIs registered on the client, or the browser stays
+  on Keycloak's own "Logout successful" page (which is how a logout arm reported 404).
+
+Box setup is `sudo bash cow/web/deploy/enable-sso.sh --cred <file>`: it stages the client secret at
+`/etc/goose-web/oidc-secret` (0640 root:goose-web) and references it as `@path` instead of leaving the
+secret in plaintext in the EnvironmentFile, then comments `GOOSE_WEB_DEV_USER` - because with SSO on a
+dev user left set is a back door that still lets the login page look real. (`GOOSE_WEB_DEV_USER` is
+ignored whenever SSO is configured, and the journal says so.)
+
+Controls, in the order to run them:
+
+| control | what it proves |
+|---|---|
+| `test_sso.py` | 45 arms offline: a fake IdP, a key generated at import, so tampered / forged / expired / `alg=none` / replayed-nonce tokens are all refused, and the cookie + trusted-peer rules are asked of the real functions |
+| `prove_sso.py` | 27 arms against the real IdP: the HTTP half (redirects, 401s, forged cookie/token) and a real headless-Chrome login for three people - admin, staff, outsider |
+| `test_admin.py` | 27 arms on the admin routes and their stats, offline, against a planted homes tree |
+| `prove_admin.py` | 12 arms: the Team drawer lists every person with real counts, a chat opens to its transcript, the banner names whose conversation it is, and a staff member is not offered the drawer (and gets 403 anyway) |
+| `tools/kc_gate.py` | provisioning with the ADMIN key (item 5: the admin key touches Keycloak REST only; the app uses goose-test) |
+
+## Team panel (item 6)
+
+`ui/desktop/src/web/WebAdminLauncher.tsx` + `WebAdminPanel.tsx`, mounted ONCE in `App.tsx` behind
+`WEB.adminPanel`. It is a left drawer, not a page, so the admin still sees the app they administer.
+Its button renders only when `/whoami` says the verified token carried `goose-admins`, and the three
+routes it calls (`/api/admin/users`, `/api/admin/sessions`, `/api/admin/messages`) refuse anybody else
+server-side.
+
+**Opening a chat is read-only, deliberately.** Loading another person's session into your own worker
+would run their agent under your browser and blur whose actions are whose; the transcript answers what
+an admin wants ("what did staff ask, and did it work") and the banner says whose conversation you are
+reading. Live handoff is its own feature with its own audit trail.
+

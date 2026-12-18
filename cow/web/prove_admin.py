@@ -23,6 +23,50 @@ import prove_sso as PS     # noqa: E402  (Cdp, chrome_exe, with_chrome, sso_logi
 BASE = 'http://10.0.0.93'
 
 
+def seed_a_chat(base, user, pw, text='Reply with exactly the word ADMINTOUR and nothing else.'):
+    """Give one person a chat WITH a message in it, so the transcript arm can fail.
+
+    Measured: the box had one stored chat and it had 0 messages, so 'clicking a chat opens it' could
+    only ever report zero turns - an arm that cannot fail on a working feature. We create the chat
+    through the app's own routes (as that person, via a real login) and wait for the turn to finish.
+    """
+    import json
+    import urllib.request
+
+    ck = PS.login_cookie(base, user, pw)
+    if not ck:
+        return False, 'no cookie'
+    hdr = {'Cookie': f'cowweb_session={ck}', 'Content-Type': 'application/json'}
+
+    def call(path, body=None, method='GET'):
+        req = urllib.request.Request(base + path, headers=hdr, method=method,
+                                     data=json.dumps(body).encode() if body is not None else None)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = r.read().decode('utf-8', 'replace')
+                try:
+                    return r.status, json.loads(raw)
+                except Exception:
+                    return r.status, {'raw': raw[:200]}
+        except Exception as e:
+            return 0, {'error': repr(e)[:160]}
+
+    st, sess = call('/api/sessions', {'profile': 'Fast'}, 'POST')
+    sid = (sess or {}).get('session_id') or (sess or {}).get('sessionId')
+    if not sid:
+        return False, f'create {st} {str(sess)[:120]}'
+    st, job = call(f'/api/sessions/{sid}/prompt', {'text': text}, 'POST')
+    if st != 200:
+        return False, f'prompt {st} {str(job)[:120]}'
+    for _ in range(90):
+        st, js = call(f'/api/sessions/{sid}/messages')
+        msgs = (js or {}).get('messages') or (js or {}).get('updates') or []
+        if msgs:
+            return True, f'{sid} has {len(msgs)} message(s)'
+        time.sleep(2)
+    return False, f'{sid} produced no messages'
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--base', default=BASE)
@@ -42,13 +86,29 @@ def main():
     sp = staff.get(f'password_{su}') or staff.get('password')
     note('credentials-are-on-disk', bool(au and ap_ and su and sp), f'admin={au} staff={su}')
 
+    # --- seed: an admin walk over an empty box proves nothing about opening a chat
+    seeded, detail = (False, 'no staff credentials')
+    if su and sp:
+        try:
+            seeded, detail = seed_a_chat(base, su, sp)
+        except Exception as e:
+            seeded, detail = False, repr(e)[:160]
+    note('a-chat-with-a-real-message-exists', seeded, detail)
+
     # --- the admin sees the drawer and can walk it
     def as_admin(cdp):
+        # do_logout=False: sso_login ends with a real logout (that is its own arm in prove_sso), and an
+        # arm that logs the tester out before asking anything else reports 'not signed in' on a box
+        # that works.
         r = PS.sso_login(cdp, base, au, ap_, do_logout=False)
         who = cdp.eval('''fetch('/whoami',{credentials:'include'}).then(r=>r.json())''') or {}
         out = {'logged_in': who.get('user') == au, 'admin': bool(who.get('admin')),
                'button': False, 'people': [], 'chats': [], 'opened': None, 'banner': '',
-               'stats_line': ''}
+               'stats_line': '',
+               # if the login itself failed, the arms below would all fail with no reason. Keep the
+               # login's own evidence in the result so one run tells us which step broke.
+               'login': {k: r.get(k) for k in ('at_app', 'fill', 'url', 'refused',
+                                               'refused_reason', 'body', 'api_status')}}
         for _ in range(20):
             if cdp.eval('''!!document.querySelector('[data-testid="web-admin-toggle"]')'''):
                 out['button'] = True
@@ -86,13 +146,16 @@ def main():
                 out['opened'] = int(turns)
                 break
             time.sleep(0.5)
-        out['banner'] = str(cdp.eval('''(document.querySelector('[data-testid="web-admin-transcript-banner"]')||{}).innerText||'''))
+        # textContent, not innerText: an element that is present but not laid out reports '' for
+        # innerText in headless Chrome, and cdp.eval then handed back None - which read as 'the banner
+        # is missing' on a panel that had it.
+        out['banner'] = cdp.eval('''(document.querySelector('[data-testid="web-admin-transcript-banner"]')?.textContent || '')''') or ''
         out['panel'] = bool(cdp.eval('''!!document.querySelector('[data-testid="web-admin-panel"]')'''))
-        out['error'] = str(cdp.eval('''(document.querySelector('[data-testid="web-admin-error"]')||{}).innerText||'''))
+        out['error'] = cdp.eval('''(document.querySelector('[data-testid="web-admin-error"]')?.textContent || '')''') or ''
         return out
 
     adm = PS.with_chrome(as_admin) if (au and ap_) else {}
-    note('admin: signed-in', adm.get('logged_in') is True, f"{adm.get('admin')}")
+    note('admin: signed-in', adm.get('logged_in') is True, f"login={adm.get('login')}")
     note('admin: sees-the-team-button', adm.get('button') is True, adm.get('error'))
     people = adm.get('people') or []
     note('admin: panel-lists-every-person',
@@ -118,7 +181,9 @@ def main():
         except Exception:
             denied = None
         return {'user': who.get('user'), 'admin': bool(who.get('admin')),
-                'button': bool(has), 'users_status': denied}
+                'button': bool(has), 'users_status': denied,
+                'login': {k: (PS.LAST_LOGIN or {}).get(k) for k in
+                          ('at_app', 'fill', 'url', 'refused', 'refused_reason', 'body', 'api_status')}}
 
     stf = PS.with_chrome(as_staff) if (su and sp) else {}
     note('staff: signed-in-but-not-admin', stf.get('user') == su and stf.get('admin') is False, stf)

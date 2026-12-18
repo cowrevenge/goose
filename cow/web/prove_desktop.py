@@ -194,6 +194,22 @@ def http_login(base, user, pw):
         return ''
 
 
+def browser_login(cdp, base, user, pw):
+    """Fill Keycloak's form IN THE CONTROL'S OWN TAB and return what the app did with it.
+
+    The import lives inside the function so this module can be imported without dragging prove_sso (and
+    therefore prove_desktop, which proves_sso imports) round-tripping at import time - and so the tab
+    login cannot fail with 'local variable _ps is not associated with a value' just because a caller
+    used it a line before its import.
+    """
+    try:
+        import prove_sso as _ps
+        return _ps.sso_login(cdp, base, user, pw, do_logout=False) or {}
+    except Exception as e:
+        print('browser login failed:', repr(e)[:160], flush=True)
+        return {'error': repr(e)[:160]}
+
+
 def api_json(base, path, user=None, method='GET', body=None, timeout=25):
     """Ask our BACKEND directly (not the page) so a settings arm proves the write landed server-side.
     Identity comes from the SSO cookie this control earned at startup (see auth_headers)."""
@@ -517,7 +533,18 @@ def main():
                 print('no Keycloak password on disk for', _u, flush=True)
             SSO_COOKIE = ''
             if _p:
-                SSO_COOKIE = http_login(a.base, _u, _p) or sso_cookie(cdp, a.base, _u, _p)
+                # TWO identities, for two different clients. The HTTP login gives THIS process a cookie
+                # for its direct /api/* calls; the browser needs its own session in its own jar, which
+                # only the form fill in this tab produces. Measured: doing only the HTTP one left the
+                # tab standing on Keycloak's form and every page arm failed with buttons=['Show password'].
+                SSO_COOKIE = http_login(a.base, _u, _p)
+                _br = browser_login(cdp, a.base, _u, _p)
+                out = bool(_br.get('at_app')) and not _br.get('refused')
+                note('browser-tab-is-signed-in', out,
+                     {k: _br.get(k) for k in ('at_app', 'fill', 'whoami', 'api_status',
+                                              'refused', 'refused_reason')})
+                if not SSO_COOKIE:
+                    SSO_COOKIE = sso_cookie(cdp, a.base, _u, _p) or ''
             import prove_sso as _ps
             _diag = {k: v for k, v in (_ps.LAST_LOGIN or {}).items()
                      if k in ('detail', 'fill', 'url', 'body', 'at_app', 'refused',

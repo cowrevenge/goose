@@ -272,6 +272,11 @@ def sso_login(cdp, base, user, pw, do_logout=True):
     out['api_status'] = s
     out['api_ok'] = s == 200
     out['cookie_visible'] = cdp.eval('''/cowweb_session=/.test(document.cookie)''')
+    if not do_logout:
+        # The caller only wants the session (an arm that continues in this tab must not be logged out of
+        # it). Note this is the RETURN, not merely a do_logout= parameter - the first version added the
+        # parameter, printed 'do_logout present: True' from grep of the signature, and still logged out.
+        return out
     lo = cdp.eval('''fetch('/api/logout',{method:'POST',credentials:'include'})
                     .then(r=>r.json()).then(j=>j.logout||'/')''')
     if lo:
