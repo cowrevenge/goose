@@ -1498,14 +1498,25 @@ def main():
              f'panels={panels} backend_in_chat_folder={strip_files} elsewhere={everywhere} gateway={gw}')
 
         link_href = cdp.eval(r"""(() => {
-          const p = document.querySelector('[data-testid=web-files-panel]') || document;
-          const a = Array.from(p.querySelectorAll('a[data-testid^=web-files-row-], [data-testid^=web-files-row-] a'))
+          // EVERY open panel, not the first one: open_all_panels leaves several mounted (one per chat) and
+          // querySelector('[data-testid=web-files-panel]') returns an EMPTY one first, which is how this arm
+          // reported href='' while the row was plainly listed two lines above.
+          const scopes = Array.from(document.querySelectorAll('[data-testid=web-files-panel]'));
+          const pools = scopes.length ? scopes : [document];
+          for (const p of pools) {
+            const rows = Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'));
+            const li = rows.find((r) => (r.getAttribute('data-testid') || '').includes(%S%));
+            const direct = rows.find((r) => {
+              const a = r.matches('a') ? r : r.querySelector('a');
+              return a && decodeURIComponent(a.getAttribute('href') || '').includes(%S%);
+            });
+            const target = li ? (li.matches('a') ? li : li.querySelector('a'))
+                              : (direct ? (direct.matches('a') ? direct : direct.querySelector('a')) : null);
+            if (target) return target.getAttribute('href');
+          }
+          const anyA = Array.from(document.querySelectorAll('[data-testid^=web-files-row-] a'))
             .find((x) => decodeURIComponent(x.getAttribute('href') || '').includes(%S%));
-          if (a) return a.getAttribute('href');
-          const li = Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'))
-            .find((r) => (r.getAttribute('data-testid') || '').includes(%S%));
-          const link = li ? li.querySelector('a') : null;
-          return link ? link.getAttribute('href') : ''; })()""".replace('%S%', json.dumps(OUT_STEM))) or ''
+          return anyA ? anyA.getAttribute('href') : ''; })()""".replace('%S%', json.dumps(OUT_STEM))) or ''
         produced_ok, produced_detail = False, ''
         if link_href:
             try:
@@ -1636,13 +1647,34 @@ def main():
             placed = set_attach_files([path], marker=mark)
             print(f'  .. attach into chat {label}:', placed, flush=True)
             time.sleep(3.0)
-            # send it so the file is genuinely part of this chat
-            cdp.eval(r"""(async () => {
-              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
-              try { return 'started=' + String(await window.__gooseWebSend(
-                    'Just acknowledge the attachment.', [], [])); }
-              catch (e) { return 'failed: ' + String(e).slice(0, 120); }
-            })()""", timeout=60, attempts=1)
+            # Send it through THAT chat's own send button, not the seam. __gooseWebSend takes its own
+            # attachments array, and passing [] means the chip sitting in the composer is never sent - which
+            # is why the uploads 'worked' (the file was on disk under some chat) and the panel stayed empty.
+            # The button is disabled while the upload is in flight (canSubmit waits for boxUploadPending), so
+            # poll rather than click a dead button and conclude the feature is broken.
+            sent_via = ''
+            for _ in range(25):
+                sent_via = cdp.eval(r"""((mk) => {
+                  const inputs = Array.from(document.querySelectorAll('[data-testid=attach-file-input]'));
+                  for (const inp of inputs) {
+                    let n = inp;
+                    for (let k = 0; k < 12 && n; k++, n = n.parentElement) {
+                      if ((n.innerText || '').includes(mk)) {
+                        const btn = Array.from(n.querySelectorAll('button'))
+                          .find((b) => /send/i.test((b.getAttribute('aria-label') || '')));
+                        if (!btn) return 'no send button in that chat';
+                        if (btn.disabled) return 'disabled (upload in flight)';
+                        btn.click();
+                        return 'clicked';
+                      }
+                    }
+                  }
+                  return 'that chat is not mounted'; })(%M%)"""
+                                     .replace('%M%', json.dumps(mark))) or ''
+                if sent_via == 'clicked':
+                    break
+                time.sleep(1.2)
+            print(f'  .. send in chat {label}:', sent_via, flush=True)
             wait_idle(f'after attaching into chat {label}', 150)
 
         open_chat(cdp, sidA)
