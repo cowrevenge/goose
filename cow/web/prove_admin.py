@@ -155,9 +155,12 @@ def main():
         # navigation-collapse button at zIndex Z_INDEX.HEADER (100) in the top-left corner - on top of this
         # drawer's header. Only a HIT TEST proves that, so ask the browser what is actually at the pixels we
         # need: the 'Team' title and the Close button must resolve INSIDE the panel.
-        out['cover'] = json.loads(cdp.eval(r"""(() => {
+        # returnByValue gives the object back directly, so no JSON.parse/json.loads in Python - and the
+        # last time I wrapped it in json.loads this file had no module-level `json` import (it is local to
+        # seed_a_chat) and the arm crashed the run with a NameError instead of reporting.
+        out['cover'] = cdp.eval(r"""(() => {
           const panel = document.querySelector('[data-testid=web-admin-panel]');
-          if (!panel) return JSON.stringify({ missing: true });
+          if (!panel) return { missing: true };
           const b = panel.getBoundingClientRect();
           const at = (x, y) => {
             const e = document.elementFromPoint(x, y);
@@ -169,7 +172,7 @@ def main():
           const cb = close ? close.getBoundingClientRect() : null;
           const nav = document.querySelector('button[title*="navigation" i], button[aria-label*="navigation" i]');
           const tb = nav ? nav.getBoundingClientRect() : null;
-          return JSON.stringify({
+          return {
             panel_box: { x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height) },
             panel_z: getComputedStyle(panel).zIndex,
             title_at: at(b.left + 24, b.top + 16),
@@ -180,7 +183,7 @@ def main():
             nav_toggle_box: tb ? { x: Math.round(tb.left), y: Math.round(tb.top),
                                    w: Math.round(tb.width), h: Math.round(tb.height),
                                    z: getComputedStyle(nav.parentElement || nav).zIndex } : null,
-          }); })()""") or '{}')
+          }; })()""") or {}
         out['error'] = cdp.eval('''(document.querySelector('[data-testid="web-admin-error"]')?.textContent || '')''') or ''
         return out
 
@@ -199,7 +202,7 @@ def main():
          bool((adm.get('cover') or {}).get('title_at', {}).get('in_panel')) and
          bool((adm.get('cover') or {}).get('close_at', {}).get('in_panel')) and
          bool((adm.get('cover') or {}).get('refresh_at', {}).get('in_panel')),
-         json.dumps(adm.get('cover'))[:220])
+         str(adm.get('cover'))[:260])
     note('admin: it-says-whose-conversation-this-is',
          'read-only' in str(adm.get('banner')).lower() and su in str(adm.get('banner')),
          adm.get('banner'))

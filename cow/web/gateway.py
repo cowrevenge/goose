@@ -492,6 +492,9 @@ def stamp_thinking(user, method, path, body):
     with LOCK:
         THINK_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
                              'enable_thinking': kwargs['enable_thinking'],
+                             # name the chat, so a control can ask about ITS prompt instead of 'the last
+                             # thing this user did' (see the ws stamp site below for why that mattered)
+                             'session_id': (params or {}).get('sessionId'),
                              'prompt_id': msg.get('id')})
     return json.dumps(msg).encode(), kwargs['enable_thinking']
 
@@ -950,6 +953,12 @@ def ws_stamp_stream(user, profile, buf):
                     THINK_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
                                          'enable_thinking': kwargs['enable_thinking'],
                                          'effort': eff_now,
+                                         # Name the chat. Without this the control can only ask 'what did
+                                         # this user last do', and by the time an arm checks thinking the
+                                         # fold check has left a thinking=High chat behind it - so the arm
+                                         # read someone else's prompt and failed a chat that was never asked
+                                         # to think.
+                                         'session_id': params.get('sessionId'),
                                          'via': 'websocket', 'prompt_id': msg.get('id')})
                 log(f'thinking stamped (ws) user={user} profile={profile} '
                     f'enable_thinking={kwargs["enable_thinking"]}')

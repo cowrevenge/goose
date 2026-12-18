@@ -605,8 +605,18 @@ def cleanup_control_chats(base, gateway, user):
                                   user=user, method='DELETE')
             if code in (200, 204, 404):
                 gone += 1
-            else:
-                failed.append(f'{sid}:{code} {str(body)[:60]}')
+                continue
+            # 403 'not your session' is what a chat says once clear_sessions.py has archived its store away:
+            # no record, no row, so the ownership proof is gone with the data. Ask the only question that
+            # still matters - are there FILES? - and count it clean when the answer is nothing. A stale
+            # allocation is not litter; a folder still holding the upload is.
+            if code == 403:
+                _c2, fl = api_json(base, '/api/files?session=' + urllib.parse.quote(sid), user=user)
+                if not ((fl or {}).get('files') or []):
+                    gone += 1
+                    print(f'  .. cleanup: {sid} was already empty (403, no files) - counted clean', flush=True)
+                    continue
+            failed.append(f'{sid}:{code} {str(body)[:60]}')
         except Exception as e:
             failed.append(f'{sid}:{type(e).__name__}')
     print(f'  .. control chats removed: {gone} of {len(sids)}'
@@ -720,6 +730,16 @@ def main():
                     net_seen.append(((m['params'].get('request') or {}).get('method'), u[:90]))
 
         st = json.loads(cdp.eval(JS_STATE) or '{}')
+        # POLL the boot state. These two arms read the page once, immediately after navigating, and after
+        # the ship's service restart that single read saw an unbooted React app: page-boots reported
+        # body_chars=0 and image-chip-inert reported chip=None while every later arm passed. Same lesson the
+        # chip label already learned ('a single early read once printed chip=None and failed a feature that
+        # was working'). It can still say NO: if after ~24s there is no composer, the page is really broken.
+        for _boot in range(12):
+            if (st.get('editables', 0) or 0) > 0 and (st.get('body_chars', 0) or 0) > 40:
+                break
+            time.sleep(2)
+            st = json.loads(cdp.eval(JS_STATE) or '{}')
         note('page-boots', st.get('editables', 0) > 0 and st.get('body_chars', 0) > 40, st.get('body_chars'))
         offered = [h for h in HIDDEN if h in st.get('buttons', [])]
         note('sidebar-trimmed', not offered, f'still offered={offered}')
@@ -764,6 +784,9 @@ def main():
         time.sleep(1.2)
 
         # send a message that needs a tool and a token only the reply carries.
+        # The thinking stamp carries no session id, so THIS is how the arm below attributes a stamp to
+        # itself: the moment we sent. Recorded here, before any of the send paths run.
+        sent_at = time.time()
         # Focus the composer, then use REAL input events (Input.insertText + key events): React's own
         # handlers do not fire reliably for a synthetic value assignment plus a dispatched KeyboardEvent.
         text = (f'Reply with the word made of the letters Z E P H Y R followed by 77, on its own line. '
@@ -878,9 +901,21 @@ def main():
             stamps = []
             print(f'  .. debug-thinking unavailable: {e!r}', flush=True)
         mine = [s for s in stamps if s.get('user') == 'staff01']
-        last_stamp = mine[-1] if mine else None
+        # Ask about THIS chat. `mine[-1]` was 'the last thing this user did', and by the time this arm runs
+        # the fold check has left a thinking=High Deep chat behind it - so the arm read someone else's
+        # prompt and reported enable_thinking True for a chat that was never asked to think. Prefer the
+        # stamp that names this session (gateway records session_id now); fall back to the ones sent after
+        # we sent, which is the attribution available on an older gateway.
+        m_sid = re.search(r'session=([A-Za-z0-9_:.-]+)', str(hook or ''))
+        sid_think = m_sid.group(1) if m_sid else ''
+        named = [s for s in mine if sid_think and s.get('session_id') == sid_think]
+        windowed = [s for s in mine if (s.get('t') or 0) >= sent_at - 2]
+        wanted = named or windowed
+        last_stamp = wanted[-1] if wanted else None
         note('thinking-stamped', bool(last_stamp) and last_stamp.get('enable_thinking') is False,
-             f'last={last_stamp}')
+             f'last={last_stamp} chat={sid_think or "(no id from the seam)"} '
+             f'attributed_by={"session" if named else "send-time"} '
+             f'candidates={len(wanted)} of_all_user_stamps={len(mine)}')
         print(f'  .. copy buttons on the page: {last.get("copy_buttons")}; '
               f'collapsible nodes: {last.get("thinking_blocks")}')
 

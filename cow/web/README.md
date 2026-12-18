@@ -683,6 +683,27 @@ would run their agent under your browser and blur whose actions are whose; the t
 an admin wants ("what did staff ask, and did it work") and the banner says whose conversation you are
 reading. Live handoff is its own feature with its own audit trail.
 
+**The drawer sits ABOVE the header chrome (18 Dec).** It was `z-40`, and `AppLayout` paints the
+navigation-collapse button in that same top-left corner at `zIndex: Z_INDEX.HEADER` (**100**, see
+`components/Layout/constants.ts`) - so that little button painted over the drawer's title, its totals and
+the Refresh/Close buttons. It is now `z-[101]`: above the header, still below POPOVER (9999), OVERLAY
+(10000) and DROPDOWN_ABOVE_OVERLAY (10001). `prove_admin` proves it with a **hit test**, not by reading
+CSS: `document.elementFromPoint` at the title, the Refresh button and the Close button must each resolve
+inside `[data-testid=web-admin-panel]`, and the arm prints the panel box, its computed z-index and the
+toggle's box (`panel_z: '101'`). An arm that greps a class list cannot fail on a stacking bug; one that
+asks the browser what is actually on top can.
+
+**Controls clean up after themselves (18 Dec).** The drawer had reached **489 chats** and he said
+*'you were supposed to clear all these sessions'* - and they were mine: measured with `clear_sessions.py`
+before the wipe, staff01 alone had **rows=479, chat folders=468, files=495 (141 KB)**, because every run of
+`prove_desktop` creates a dozen chats and left them there. `sudo python3 cow/web/clear_sessions.py --run`
+archives everything to `/var/backups/goose-web/clear-<stamp>` (never a bare `rm`) and verifies 0 rows / 0
+folders / 0 files per user. The durable fix is in the control: `cleanup_control_chats()` now runs at the end
+of every `prove_desktop` and deletes what that run created - taken from the **gateway's own allocations**
+plus our session list - through the product's `DELETE /api/sessions/<id>`, so the same run also
+re-exercises the delete path. It is an arm (`controls-clean-up-after-themselves`), not a courtesy: if it
+quietly stops working, the drawer fills up again and the next person blames the app instead of the control.
+
 ## Two decisions, written down instead of argued later
 
 **The Team drawer stays READ-ONLY (item 9, Shane asked 'live or read-only? just do it').** An admin
