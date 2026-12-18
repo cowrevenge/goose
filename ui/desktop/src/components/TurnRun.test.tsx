@@ -186,16 +186,24 @@ describe('TurnRun', () => {
     expect(row()).toHaveTextContent('Used remember_memory');
   });
 
-  it('is "Thought" when the run is thinking alone', () => {
+  it('is "Thought" when the run is thinking alone, and opens ONE collapse', () => {
     const { runs, rowContexts } = runsOf([
       msg('u1', 'user', [text('hi')]),
       msg('a1', 'assistant', [thinking('hmm'), text('hello')]),
     ]);
     draw(runs[0], rowContexts);
     expect(row()).toHaveTextContent('Thought');
+    // The double collapse he reported: 'Thought' wrapping 'Thinking' wrapping the same text. With
+    // nothing but reasoning in the run, the group header is the only collapse there should be.
     fireEvent.click(row());
-    fireEvent.click(screen.getByText('Thinking'));
+    expect(screen.queryByText('Thinking')).toBeNull();
     expect(screen.getByText('hmm')).toBeInTheDocument();
+    expect(row()).toHaveAttribute('aria-expanded', 'true');
+    // and one click folds the whole thing again - the steps stay drawn but hidden, so assert the hidden
+    // class rather than that the text is gone from the DOM (that is how the row keeps a step open)
+    fireEvent.click(row());
+    expect(row()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('turn-run').querySelector('.turn-run-steps')).toHaveClass('hidden');
   });
 
   it('says what it is doing right now while the turn is in it', () => {

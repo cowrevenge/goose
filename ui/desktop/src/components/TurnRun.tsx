@@ -257,11 +257,14 @@ function TurnRun({
           {run.steps.map((step, at) => {
             if (step.kind === 'thinking') {
               if (onlyFailed) return null;
+              // One collapse for a run that is nothing but reasoning: the group header above already
+              // says 'Thought', so the step must not open a second one around the same text.
               return (
                 <ThinkingStepRow
                   key={step.key}
                   text={step.text}
                   running={live && step === lastStep}
+                  bare={run.steps.every((s) => s.kind !== 'tool')}
                 />
               );
             }

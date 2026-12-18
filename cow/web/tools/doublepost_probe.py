@@ -107,6 +107,32 @@ HOOK = r"""(() => {
     wrap.prototype = ES.prototype;
     window.EventSource = wrap;
   }
+  // The web bundle does NOT use EventSource for ACP - it streams the POST response with fetch, so a
+  // hook that stops at WS+ES sees three frames and reports 'no user_message_chunk' for a stream that
+  // was never observed. Wrap fetch too, and read the body WITHOUT consuming it (clone).
+  const realFetch = window.fetch;
+  if (realFetch) {
+    window.fetch = function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const p = realFetch.apply(this, arguments);
+      if (url.indexOf('/acp') < 0) return p;
+      try {
+        if (init && typeof init.body === 'string') push('fetch-out', init.body);
+      } catch (e) {}
+      return p.then((res) => {
+        try {
+          res.clone().text().then((t) => {
+            // an SSE body is 'data: {...}' lines; parse each so one frame is one entry
+            String(t || '').split('\n').forEach((ln) => {
+              if (ln.startsWith('data:')) push('fetch-in', ln.slice(5).trim());
+            });
+            if (t && t.indexOf('data:') < 0) push('fetch-in', t);
+          }).catch(() => {});
+        } catch (e) {}
+        return res;
+      });
+    };
+  }
   return 'hooked';
 })()"""
 
@@ -145,6 +171,7 @@ def run(cdp, base):
     log('sent; session =', str(sent)[:90])
 
     t0 = time.time()
+    best = None
     while time.time() - t0 < 150:
         got = cdp.eval(r"""(() => {
           const mark = %s;
@@ -153,35 +180,46 @@ def run(cdp, base):
           const per = withMark.map(n => ((n.innerText || '').split(mark).length - 1));
           const frames = (window.__ACP || []).filter(f =>
               (f.text || '').indexOf(mark) >= 0 || f.type === 'user_message_chunk');
+          const answered = (document.body.innerText || '').indexOf('PONG') >= 0;
           return JSON.stringify({bubbles: withMark.length, per: per, total_nodes: nodes.length,
+                                 answered: answered,
                                  frames: frames.slice(0, 12),
                                  frame_count: (window.__ACP || []).length,
                                  types: (function(){const m={};(window.__ACP||[]).forEach(f=>{m[f.type]=(m[f.type]||0)+1});return m;})()});
         })()""" % json.dumps(MARK)) or '{}'
         j = json.loads(got)
-        if j.get('bubbles'):
-            log('frames naming the marker, or any user_message_chunk:')
-            for f in (j.get('frames') or []):
-                log('   ', json.dumps(f)[:320])
-            log(f"  frames seen={j.get('frame_count')} by type={j.get('types')} message_nodes={j.get('total_nodes')}")
-            occ = j['per']
-            total = sum(occ)
-            log('=' * 46)
-            log(f'marker bubbles={j["bubbles"]} occurrences per bubble={occ} total={total} (we sent it ONCE)')
-            if total == 1 and j['bubbles'] == 1:
-                log('VERDICT NO DOUBLE POST through the seam - the composer path is the suspect now')
-                return 0
-            if max(occ) >= 2:
-                log('VERDICT DOUBLE POST = APPEND: one bubble holds it twice, so the client received a')
-                log('        user_message_chunk for text it already had and findMessageForChunk matched the')
-                log('        local echo (messages.ts:68 appended). Read messageId/_meta above.')
-                return 0
-            log('VERDICT DOUBLE POST = TWO MESSAGES: the echo and the stream each made a message, so the')
-            log('        chunk never adopted the local message id (findMessageForChunk returned undefined).')
-            return 0
+        # do NOT stop at the first bubble: that is the optimistic echo, and the duplicate arrives with
+        # the stream. Wait until the agent answered (or the clock runs out) and report the WORST state.
+        if j.get('bubbles') and j.get('answered'):
+            best = j
+            break
+        if j.get('bubbles') and (best is None or sum(j.get('per') or []) > sum(best.get('per') or [])):
+            best = j
         time.sleep(3)
-    log('VERDICT PROBE INCONCLUSIVE - the marker never rendered (a send failure, not a duplicate)')
-    return 1
+    if best is None:
+        log('VERDICT PROBE INCONCLUSIVE - the marker never rendered (a send failure, not a duplicate)')
+        return 1
+    if True:
+        log('frames naming the marker, or any user_message_chunk:')
+        for f in (best.get('frames') or []):
+            log('   ', json.dumps(f)[:320])
+        log(f"  frames seen={best.get('frame_count')} by type={best.get('types')} "
+            f"message_nodes={best.get('total_nodes')} answered={best.get('answered')}")
+        occ = best['per']
+        total = sum(occ)
+        log('=' * 46)
+        log(f'marker bubbles={best["bubbles"]} occurrences per bubble={occ} total={total} (we sent it ONCE)')
+        if total == 1 and best['bubbles'] == 1:
+            log('VERDICT NO DOUBLE POST - the client holds one message with the text once')
+            return 0
+        if max(occ) >= 2:
+            log('VERDICT DOUBLE POST = APPEND: one bubble holds it twice, so the client received a')
+            log('        user_message_chunk for text it already had and merged it in (messages.ts:68).')
+            return 0
+        log('VERDICT DOUBLE POST = TWO MESSAGES: the client holds two user messages with the same text.')
+        log('        If no user_message_chunk frame appears above, the second copy is ours (a second')
+        log('        local add), not the worker - and the fix is in the client, not the adapter.')
+        return 0
 
 
 def main():

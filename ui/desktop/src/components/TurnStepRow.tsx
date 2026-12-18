@@ -72,9 +72,33 @@ export function TurnStepRow({ label, detail, failed, running, children }: TurnSt
   );
 }
 
-/** A thinking block as a step of a run: closed until it is clicked. */
-export function ThinkingStepRow({ text, running }: { text: string; running?: boolean }) {
+/** A thinking block as a step of a run: closed until it is clicked.
+ *
+ *  `bare` is the shape he asked for on 2026-12-18: 'Thinking appears under TWO collapses for no real
+ *  reason ... so the user can collapse the whole thing'. When the run has nothing but reasoning, the run
+ *  row above already says 'Thought' and carries the chevron - a second 'Thinking' header under it is a
+ *  collapse with nothing to decide. bare renders the reasoning straight into the open group, so it reads
+ *  in short blocks as it streams and one click folds the whole thing. A run that also made calls keeps the
+ *  per-step header: there it is one row among several and opening it is a real choice.
+ */
+export function ThinkingStepRow({
+  text,
+  running,
+  bare,
+}: {
+  text: string;
+  running?: boolean;
+  bare?: boolean;
+}) {
   const stepLabel = useStepLabel();
+  if (bare) {
+    return (
+      <div className="turn-step turn-step-thinking-bare min-w-0 py-[3px]">
+        {running && <Loader2 className="mb-1 h-3 w-3 animate-spin opacity-60" />}
+        <TurnThinkingText text={text} />
+      </div>
+    );
+  }
   return (
     <TurnStepRow label={stepLabel('thinking')} running={running}>
       <TurnThinkingText text={text} />

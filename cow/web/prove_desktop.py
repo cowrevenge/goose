@@ -1963,19 +1963,29 @@ def main():
             f'{DPMARK} reply with exactly the word PONG and nothing else.')
         wait_idle('after the double-post probe turn', 160)
         time.sleep(2.0)
+        # Count the USER bubbles only. A reasoning block that quotes the prompt also contains the marker,
+        # and my first version of this arm counted it as a duplicate message - which would have sent me
+        # to fix a double post that was never there. Report both numbers so the difference is visible.
         dp = json.loads(cdp.eval(r"""(() => {
           const mark = %M%;
           const nodes = Array.from(document.querySelectorAll('[data-testid=message-container]'));
-          const withMark = nodes.filter(n => (n.innerText || '').includes(mark));
-          return JSON.stringify({ bubbles: withMark.length,
-                                  per: withMark.map(n => ((n.innerText || '').split(mark).length - 1)),
-                                  nodes: nodes.length });
+          const user = nodes.filter(n => (n.className || '').split(/\s+/).includes('user'));
+          const any = nodes.filter(n => (n.innerText || '').includes(mark));
+          const cnt = (n) => ((n.innerText || '').split(mark).length - 1);
+          return JSON.stringify({
+            user_bubbles: user.filter(n => (n.innerText || '').includes(mark)).length,
+            user_per: user.filter(n => (n.innerText || '').includes(mark)).map(cnt),
+            any_bubbles: any.length,
+            any_per: any.map(cnt),
+            reasoning_quote: any.filter(n => /Thought|Thinking/.test(n.innerText || '')).length,
+            nodes: nodes.length });
         })()""".replace('%M%', json.dumps(DPMARK))) or '{}')
-        per_dp = dp.get('per') or []
+        per_dp = dp.get('user_per') or []
         note('user-message-paints-exactly-once',
-             dp.get('bubbles') == 1 and bool(per_dp) and max(per_dp) == 1,
-             f'bubbles={dp.get("bubbles")} occurrences_per_bubble={per_dp} '
-             f'message_nodes={dp.get("nodes")} sent={str(ok_dp)[:24]} sid={sid_dp}')
+             dp.get('user_bubbles') == 1 and bool(per_dp) and max(per_dp) == 1,
+             f'user_bubbles={dp.get("user_bubbles")} user_occurrences={per_dp} '
+             f'(any_node_bubbles={dp.get("any_bubbles")} of which reasoning-quotes={dp.get("reasoning_quote")}) '
+             f'message_nodes={dp.get("nodes")} sent={str(ok_dp)[:22]} sid={sid_dp}')
 
         # ---- 'loop goals. should be PER chat'. The Loop card seeded itself from an UNKEYED localStorage
         # copy that every save also wrote, so a goal typed for one job appeared in every other chat (his
@@ -1984,32 +1994,47 @@ def main():
         # unkeyed global must not exist afterwards. Save (not Start) so no loop is armed on his box.
         GOAL_A = f'LOOPGOAL-{int(time.time())}'
 
-        def click_visible_loop(kind):
+        def click_visible_loop(kind, timeout=30):
             """Click a Loop-card control belonging to the chat ON SCREEN. More than one chat stays
             mounted, so a bare querySelector can hit a hidden tab's composer and measure the wrong chat
             (exactly what the attach arms did before I scoped them). Only a laid-out box counts and the
             LAST visible one is the active view; the counts are returned so a mis-target is visible in
-            the arm's own detail line rather than silently passing."""
+            the arm's own detail line rather than silently passing.
+
+            It also WAITS. The composer's left cluster is hidden while a turn runs, and the Loop control
+            is not in the DOM at all at that moment - a single read reported 'no-visible-toggle' and
+            failed an arm whose product was fine. So this polls until the control is laid out, and the
+            state it saw is returned so 'absent' is distinguishable from 'not laid out yet'."""
             sel = {'toggle': '[data-testid=loop-toggle]',
                    'save': '[data-testid=loop-save]'}[kind]
-            box = cdp.eval(r"""(() => {
-              const all = Array.from(document.querySelectorAll(%S%));
-              const vis = all.filter((e) => { const b = e.getBoundingClientRect();
-                                              return b.width > 4 && b.height > 4; });
-              if (!vis.length) return JSON.stringify({ why: 'none visible', total: all.length });
-              const e = vis[vis.length - 1];
-              try { e.scrollIntoView({ block: 'center' }); } catch (err) {}
-              const b = e.getBoundingClientRect();
-              return JSON.stringify({ x: b.x + b.width / 2, y: b.y + b.height / 2,
-                                      total: all.length, visible: vis.length });
-            })()""".replace('%S%', json.dumps(sel)))
-            p = json.loads(box or '{}')
-            if p.get('x') is None:
-                return f'no-visible-{kind}{p}', p
-            for mtype in ('mousePressed', 'mouseReleased'):
-                cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': p['x'], 'y': p['y'],
-                                                      'button': 'left', 'clickCount': 1})
-            return f'{kind}@{int(p["x"])},{int(p["y"])}/vis{p.get("visible")}of{p.get("total")}', p
+            end = time.time() + timeout
+            p = {}
+            while time.time() < end:
+                box = cdp.eval(r"""(() => {
+                  const all = Array.from(document.querySelectorAll(%S%));
+                  const vis = all.filter((e) => { const b = e.getBoundingClientRect();
+                                                  return b.width > 4 && b.height > 4; });
+                  if (!vis.length) {
+                    return JSON.stringify({ why: 'none visible', total: all.length,
+                      composer: !!document.querySelector('[data-testid=chat-input]'),
+                      on_hub: !location.hash.includes('pair'),
+                      hash: (location.hash || '').slice(0, 40) });
+                  }
+                  const e = vis[vis.length - 1];
+                  try { e.scrollIntoView({ block: 'center' }); } catch (err) {}
+                  const b = e.getBoundingClientRect();
+                  return JSON.stringify({ x: b.x + b.width / 2, y: b.y + b.height / 2,
+                                          total: all.length, visible: vis.length });
+                })()""".replace('%S%', json.dumps(sel)))
+                p = json.loads(box or '{}')
+                if p.get('x') is not None:
+                    for mtype in ('mousePressed', 'mouseReleased'):
+                        cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': p['x'],
+                                                              'y': p['y'], 'button': 'left',
+                                                              'clickCount': 1})
+                    return f'{kind}@{int(p["x"])},{int(p["y"])}/vis{p.get("visible")}of{p.get("total")}', p
+                time.sleep(1.5)
+            return f'no-visible-{kind}{p}', p
 
         def visible_loop_card_value():
             return cdp.eval(r"""(() => {
@@ -2062,13 +2087,22 @@ def main():
         # covered=true topmost=BUTTON#web-files-close, RECLOSED covered=false). Close everything, wait until
         # the page agrees, then measure; if a panel will not shut, say so instead of blaming the watermark.
         shut_wm = 0
-        for _try in range(6):
+        box_wm = {}
+        for _try in range(20):
             cdp.eval(r"""(() => { window.dispatchEvent(new CustomEvent('cow:files-panel-close'));
                                   return 'closed'; })()""")
             time.sleep(0.7)
             shut_wm = int(cdp.eval(
                 r"""(() => document.querySelectorAll('[data-testid=web-files-panel]').length)()""") or 0)
-            if shut_wm == 0:
+            box_wm = json.loads(cdp.eval(r"""(() => {
+              const t = document.querySelector('[data-testid=web-files-toggle]');
+              if (!t) return JSON.stringify({ present: false });
+              const r = t.getBoundingClientRect();
+              return JSON.stringify({ present: true, w: Math.round(r.width), h: Math.round(r.height) });
+            })()""") or '{}')
+            # 'covered=None' in a run meant the toggle had NO layout box: the composer is hidden while a
+            # turn runs, so the measurement was impossible, not failed. Wait for a real box.
+            if shut_wm == 0 and box_wm.get('w', 0) > 4 and box_wm.get('h', 0) > 4:
                 break
         wm = json.loads(cdp.eval(r"""(() => {
           const links = Array.from(document.querySelectorAll('a[href*="goose-docs.ai"]'));
@@ -2086,7 +2120,40 @@ def main():
         note('goose-watermark-gone-and-button-reachable',
              wm.get('links') == 0 and wm.get('toggle') and wm.get('covered') is False and shut_wm == 0,
              f'watermark_links={wm.get("links")} toggle={wm.get("toggle")} '
-             f'covered={wm.get("covered")} topmost={wm.get("top")} panels_open={shut_wm}')
+             f'covered={wm.get("covered")} topmost={wm.get("top")} panels_open={shut_wm} box={box_wm}')
+
+        # ---- 'Thinking appear be under TWO collapses for no real reasons ... so the user can collapse the
+        # whole thing'. A run that is nothing but reasoning has ONE fold: the group row that says
+        # 'Thought'. A 'Thinking' button INSIDE that group was a second collapse around the same text
+        # (components/TurnStepRow.tsx now renders that step bare; a run with calls still gets per-step
+        # rows, because there opening one step is a real choice). Go back to the chat that only reasoned
+        # and answered, and assert the structure - it can fail, and it reports how many groups it looked
+        # at so 'zero groups' is never mistaken for a pass.
+        open_chat(cdp, sid_dp)
+        wait_idle('before the reasoning fold check', 120)
+        time.sleep(1.5)
+        folds = json.loads(cdp.eval(r"""(() => {
+          const groups = Array.from(document.querySelectorAll('[data-testid=turn-run]'));
+          const bad = [];
+          let thoughtGroups = 0;
+          for (const g of groups) {
+            const head = g.querySelector('button');
+            const headText = head ? (head.innerText || '').replace(/\s+/g, ' ').trim() : '';
+            if (!/^Thought\b/i.test(headText)) continue;
+            thoughtGroups++;
+            // open it so the steps exist, then look for a second collapse around the same text
+            try { head.click(); } catch (e) {}
+            const inner = Array.from(g.querySelectorAll('button'))
+              .filter((b) => b !== head && /^Thinking\b/i.test((b.innerText || '').trim()));
+            if (inner.length) bad.push({ head: headText.slice(0, 26), inner: inner.length });
+          }
+          return JSON.stringify({ groups: groups.length, thought_groups: thoughtGroups,
+                                  bad, sid: (location.hash || '').slice(0, 40) });
+        })()""") or '{}')
+        note('reasoning-folds-once',
+             (folds.get('thought_groups') or 0) >= 1 and not (folds.get('bad') or []),
+             f'turn_run_groups={folds.get("groups")} thought_groups={folds.get("thought_groups")} '
+             f'double_folded={folds.get("bad")} at={folds.get("sid")}')
 
         # ---- the composer line must NOT be a user-wide list any more
         composer_strip = cdp.eval(r"""(() => {
@@ -2170,10 +2237,18 @@ def main():
                     # trust (our /api/sessions only holds backend-created chats and would pass vacuously).
                     cdp.send('Page.navigate', {'url': a.url})
                     time.sleep(7)
+                    # Read the HISTORY list, not the window. A deleted chat still open as a TAB is not
+                    # 'still on the server' - the tab strip is its own surface and keeps the title until
+                    # the tab is closed. My own new arms leave several chats mounted, so a previous
+                    # version of this arm saw a tab and reported the chat as back.
                     sidebar = cdp.eval(r"""(() => {
                       const nav = document.querySelector('nav, [class*=sidebar], [class*=Navigation]')
                                   || document.body;
-                      return (nav.innerText || '').replace(/\s+/g, ' ').slice(0, 6000); })()""") or ''
+                      const clone = nav.cloneNode(true);
+                      Array.from(clone.querySelectorAll(
+                        '[role=tablist], [role=tab], [class*=tab-strip], [class*=TabStrip], '
+                        + '[data-testid*=tab-]')).forEach((n) => n.remove());
+                      return (clone.innerText || '').replace(/\s+/g, ' ').slice(0, 6000); })()""") or ''
                     back_in_history = BRAVO_MARK in sidebar
                     deleted_ok = (not files_left) and (not back_in_history) and bool(files_before)
                     deleted_detail += (f' files_before={files_before} files_left={files_left} '
