@@ -612,8 +612,11 @@ def _safe_sid(sid):
 def new_chat_folder(user):
     """homes/<user>/chats/<stamp>-<hex>: unique, inside THIS user's tree, and created before the worker
     is asked to use it (goose refuses a cwd that does not exist, which would kill the chat outright)."""
+    # 'chat-' prefix because a chat with no turn yet has no title of its own, and Desktop falls back to the
+    # basename of the working dir - so staff would otherwise see a bare '20261218-030404-a39d77' in the
+    # sidebar where the name belongs. 'chat-...' at least reads like a conversation.
     folder = os.path.join(_chat_root(user),
-                          f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}")
+                          f"chat-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}")
     try:
         os.makedirs(folder, exist_ok=True)
         return folder

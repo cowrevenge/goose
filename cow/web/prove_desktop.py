@@ -1940,9 +1940,19 @@ def main():
                   const leaves = [...document.querySelectorAll('div,p,span,pre')]
                       .filter((e) => !e.children.length);
                   const hit = leaves.some((e) => (e.innerText || '').includes(%MARK%));
-                  const bad = leaves.map((e) => (e.innerText || ''))
-                      .find((s) => /Resource not found|does not exist|404|no way on/i.test(s));
-                  return JSON.stringify({ hit, bad: bad ? bad.slice(0, 160) : null });
+                  // The error scan has to be narrow, and it was not: '404' as a bare substring caught our
+                  // OWN chat folder name (20261218-030404-A39D77 - 03:04:04 contains '404') rendered as a
+                  // sidebar row title, and three model-switch arms failed on a page with no error at all.
+                  // So: word-boundary numbers only, not inside navigation, and never a string that is just
+                  // one of our tokens.
+                  const token = /^\s*[0-9a-f:./_-]{8,}\s*$/i;
+                  const ours = /chat-\d{8}-\d{6}-[0-9a-f]{6}/i;      // a folder WE named, not an error
+                  const inNav = (e) => !!e.closest('nav, aside, [class*=sidebar], [class*=Navigation]');
+                  const bad = leaves.map((e) => ({ e, s: (e.innerText || '') }))
+                      .filter(({ e, s }) => !inNav(e) && !token.test(s) && !ours.test(s) &&
+                            /Resource not found|does not exist|\b404\b|no way on|HTTP [45]\d\d|Error:/i.test(s))
+                      .map(({ s }) => s.slice(0, 160))[0] || null;
+                  return JSON.stringify({ hit, bad });
                 })()""".replace('%MARK%', json.dumps(marker)))
                 pr = json.loads(probe or '{}')
                 if pr.get('bad'):

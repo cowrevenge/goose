@@ -37,6 +37,7 @@ import queue
 import re
 import secrets
 import shutil
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -739,7 +740,12 @@ def session_row_exists(user, sid):
     src = _session_store_path(user)
     if not os.path.exists(src):
         return False
-    tmp = f'/tmp/cowweb-ownership-{os.getpid()}.db'
+    # tempfile.gettempdir(), not '/tmp': this module runs on the Linux box AND in the Windows controls, and
+    # a hardcoded /tmp made shutil.copy raise on Windows - which this function SWALLOWS and answers False.
+    # So every Windows-side arm that asked 'is the row in the store' got a polite lie, and a delete arm
+    # 'passed' because the purge found nothing to do. Measured: the row was in the file (sqlite said so
+    # directly) while this returned False.
+    tmp = os.path.join(tempfile.gettempdir(), f'cowweb-ownership-{os.getpid()}-{threading.get_ident()}.db')
     try:
         import sqlite3
         for suffix in ('', '-wal', '-shm'):
