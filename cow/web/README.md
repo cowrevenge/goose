@@ -586,6 +586,31 @@ sessions (ours and Keycloak's, via the end_session endpoint).
 | anyone outside the group | a page that says they are not in the goose team group, and a 403 on the admin routes |
 | a stranger typing `X-Auth-Request-User: boss` | 401 - that header is believed only from a peer in `--trusted-lb`, and nginx clears `X-Forwarded-User`, `X-Auth-Request-Email`, `X-Auth-Request-Groups` |
 
+### Who signs in with what (18 Dec evening)
+
+| account | who it is | realm roles (`sggs`) | what it gets |
+| --- | --- | --- | --- |
+| `cowrevenge` | **Shane's own account** - first-party, not a fixture | `llm-users`, `goose-admins` | the app + the Team drawer. Proven by using it: `GET /whoami` -> `{"user":"cowrevenge","admin":true,"sso":true}` and `GET /api/admin/users` -> 200 with rows |
+| `goose-test` | **the control's** identity (`prove_admin` logs in as it) | `llm-users`, `goose-admins` | the same, but it is a test fixture - not to be handed out as if it were his |
+| `staff01` | a staff member | `llm-users` | the app; `GET /api/admin/users` -> 403 `{"need": "goose-admins"}` |
+| `goose-noentitle` | nobody on the team | none | the 'not in the goose team group' page |
+
+Provision or re-check one account in a command (`cow/web/tools/kc_user.py`). It reads the realm's password
+policy and the role **ids** from the server, sets a **non-temporary** password (so the first login is not
+hijacked by an update-password screen), writes the credential file the controls read, and then verifies by
+**signing in** and asking the app who it thinks you are:
+
+```
+python C:\goose-src\cow\web\tools\kc_user.py cowrevenge --admin --email sthintel@gmail.com --first Shane --last Hodge
+python C:\goose-src\cow\web\tools\kc_user.py cowrevenge --admin --verify-only    # -> VERDICT USER READY
+python C:\goose-src\cow\web\tools\kc_user.py staff01 --admin --verify-only       # -> VERDICT USER INCOMPLETE  (the control that can say NO)
+```
+
+Two Keycloak-26 facts that each cost a run and are now encoded there: `POST /users/{id}/reset-password`
+**404s** on this build, so the password is set by creating the user with `credentials` in the body; and
+`PUT /users/{id}` needs the verb stated, because my `req()` defaults to POST whenever a body is present -
+that 404 was my verb, not a missing endpoint.
+
 Facts measured against the real realm. Each one cost a run, and none of them were visible from an
 offline control:
 
