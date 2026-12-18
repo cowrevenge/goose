@@ -1186,16 +1186,45 @@ def main():
         note('attach-button-present', bool(facts.get('attach_button')) and bool(facts.get('attach_input')),
              f'button={facts.get("attach_button")} hidden_input={facts.get("attach_input")}')
 
-        def set_attach_files(paths, marker=''):
+        def chat_input_index(cdp, marker, exclude=''):
+            """Which mounted composer belongs to WHICH chat - asked of the page, not guessed.
+
+            Ten chats are mounted at once and every one of them renders a hidden
+            [data-testid=attach-file-input]. The first version of this walked up from an input to the first
+            ancestor whose text contained the chat's marker - but a high enough ancestor contains the text
+            of EVERY mounted chat, so all ten inputs 'matched' and both uploads landed in one composer
+            (measured: one panel listed chatfilesA AND chatfilesB, and the delete arm had nothing to delete).
+            So require the container to name THIS chat and not the other one, and prefer the tightest match.
+            """
+            js = r"""((mk, ex) => {
+              const inputs = Array.from(document.querySelectorAll('[data-testid=attach-file-input]'));
+              let best = -1, bestLen = 1e9;
+              inputs.forEach((inp, i) => {
+                let n = inp;
+                for (let k = 0; k < 14 && n; k++, n = n.parentElement) {
+                  const t = n.innerText || '';
+                  if (t.includes(mk)) {
+                    if (ex && t.includes(ex)) return;        // too broad a container: not this chat
+                    if (t.length < bestLen) { bestLen = t.length; best = i; }
+                    return;
+                  }
+                }
+              });
+              return JSON.stringify({best, mounted: inputs.length});
+            })(%M%, %X%)"""
+            try:
+                got = json.loads(cdp.eval(js.replace('%M%', json.dumps(marker or ''))
+                                                 .replace('%X%', json.dumps(exclude or ''))) or '{}')
+            except Exception:
+                got = {}
+            return int(got.get('best', -1)), int(got.get('mounted', 0))
+
+        def set_attach_files(paths, marker='', exclude=''):
             """Give the real <input type=file> a real file. React's onChange runs from this, so what
             follows is the product's own code path (useFileDrop -> FileReader), not my simulation.
 
-            WHICH input matters: the pair view keeps every chat you have opened mounted (measured TEN
-            [data-testid=attach-file-input] nodes at once), and DOM.querySelector returns the FIRST - an
-            arbitrary conversation, possibly not the one on screen. The upload then names THAT chat's
-            session and the file lands in the wrong folder - the exact confusion he objected to. So when
-            the caller says which chat it means (a marker only that chat's transcript contains), pick the
-            input that lives in that chat's own subtree; otherwise take the one that is on screen.
+            WHICH input matters (see chat_input_index): the upload names a session, and picking the wrong
+            composer files the work under the wrong chat.
             """
             try:
                 cdp.send('DOM.enable', {})
@@ -1208,23 +1237,9 @@ def main():
                     return 'input has no nodeId'
                 chosen, why = None, 'first-of-mounted'
                 if marker:
-                    # ask the page, in ONE call, which mounted composer's chat contains the marker
-                    hit = cdp.eval(r"""((mk) => {
-                      const inputs = Array.from(document.querySelectorAll('[data-testid=attach-file-input]'));
-                      for (let i = 0; i < inputs.length; i++) {
-                        let n = inputs[i];
-                        for (let k = 0; k < 12 && n; k++, n = n.parentElement) {
-                          if ((n.innerText || '').includes(mk)) return String(i);
-                        }
-                      }
-                      return '-1'; })(%M%)"""
-                                   .replace('%M%', json.dumps(marker)))
-                    try:
-                        idx = int(hit)
-                    except Exception:
-                        idx = -1
+                    idx, mounted = chat_input_index(cdp, marker, exclude)
                     if 0 <= idx < len(ids):
-                        chosen, why = ids[idx], f'chat containing the marker'
+                        chosen, why = ids[idx], f'the composer of that chat ({mounted} mounted)'
                 if chosen is None:
                     for nid in ids:
                         try:
@@ -1641,10 +1656,10 @@ def main():
         # upload into each chat through the real composer of THAT chat. The marker is what identifies it:
         # ten chats are mounted at once and the hidden file inputs are indistinguishable except by the
         # conversation they sit inside.
-        for stem, path, sid, label, mark in ((FILES_STEM_A, a_local, sidA, 'A', ALPHA_MARK),
-                                             (FILES_STEM_B, b_local, sidB, 'B', BRAVO_MARK)):
+        for stem, path, sid, label, mark, other in ((FILES_STEM_A, a_local, sidA, 'A', ALPHA_MARK, BRAVO_MARK),
+                                                    (FILES_STEM_B, b_local, sidB, 'B', BRAVO_MARK, ALPHA_MARK)):
             open_chat(cdp, sid)
-            placed = set_attach_files([path], marker=mark)
+            placed = set_attach_files([path], marker=mark, exclude=other)
             print(f'  .. attach into chat {label}:', placed, flush=True)
             time.sleep(3.0)
             # Send it through THAT chat's own send button, not the seam. __gooseWebSend takes its own
@@ -1654,23 +1669,25 @@ def main():
             # poll rather than click a dead button and conclude the feature is broken.
             sent_via = ''
             for _ in range(25):
-                sent_via = cdp.eval(r"""((mk) => {
+                sent_via = cdp.eval(r"""((mk, ex) => {
                   const inputs = Array.from(document.querySelectorAll('[data-testid=attach-file-input]'));
                   for (const inp of inputs) {
                     let n = inp;
-                    for (let k = 0; k < 12 && n; k++, n = n.parentElement) {
-                      if ((n.innerText || '').includes(mk)) {
-                        const btn = Array.from(n.querySelectorAll('button'))
-                          .find((b) => /send/i.test((b.getAttribute('aria-label') || '')));
-                        if (!btn) return 'no send button in that chat';
-                        if (btn.disabled) return 'disabled (upload in flight)';
-                        btn.click();
-                        return 'clicked';
-                      }
+                    for (let k = 0; k < 14 && n; k++, n = n.parentElement) {
+                      const t = n.innerText || '';
+                      if (!t.includes(mk)) continue;
+                      if (ex && t.includes(ex)) break;          // that container is every chat, not this one
+                      const btn = Array.from(n.querySelectorAll('button'))
+                        .find((b) => /send/i.test((b.getAttribute('aria-label') || '')));
+                      if (!btn) return 'no send button in that chat';
+                      if (btn.disabled) return 'disabled (upload in flight)';
+                      btn.click();
+                      return 'clicked';
                     }
                   }
-                  return 'that chat is not mounted'; })(%M%)"""
-                                     .replace('%M%', json.dumps(mark))) or ''
+                  return 'that chat is not mounted'; })(%M%, %X%)"""
+                                     .replace('%M%', json.dumps(mark))
+                                     .replace('%X%', json.dumps(other))) or ''
                 if sent_via == 'clicked':
                     break
                 time.sleep(1.2)
