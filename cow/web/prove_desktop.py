@@ -296,36 +296,37 @@ def open_chat(cdp, sid):
     time.sleep(2.5)
 
 
-def open_all_panels(cdp):
+def open_all_panels(cdp, wanted='', cap=12):
     """Click EVERY chat header's files toggle and read every panel that opened.
 
-    The pair view keeps more than one chat mounted (measured: three sets of web-files-toggle /
+    The pair view keeps more than one chat mounted (measured ten sets of web-files-toggle /
     attach-file-button in the DOM), so 'the panel' is ambiguous - the honest question is whether ANY panel
     is scoped to exactly one chat's files. Clicking the first one and asserting it is 'this chat' would be
-    a guess. Module level because two arms need it and one of them runs before the other's scope.
+    a guess.
+
+    `wanted` exists because of a measurement of my own: the first version clicked only the first SIX
+    toggles, and the chat whose file we were chasing was seventh in the mount order, so every panel it
+    opened was empty and the arm said the download was missing while the server listed the file in the
+    chat's folder. With a name to look for, it keeps clicking until the file shows up (or it runs out).
     """
     n = cdp.eval(r"""(() => document.querySelectorAll('[data-testid=web-files-toggle]').length)()""")
     try:
         n = int(n or 0)
     except Exception:
         n = 0
-    for i in range(min(n, 6)):
+    panels = []
+    for i in range(min(n, cap)):
         cdp.eval(r"""((i) => { const b = document.querySelectorAll('[data-testid=web-files-toggle]')[i];
                                if (b) b.click(); return 'ok'; })(%D%)"""
                  .replace('%D%', str(i)))
-        time.sleep(0.6)
-    # Each click now opens exactly ITS panel (WebFilesPanel filters the event by session id). Wait for the
-    # fetches rather than assuming 2 seconds is enough - a cold /api/files?session= on a fresh chat can be
-    # slower than the panel's first paint, and reading too early looks identical to 'the feature is broken'.
-    panels = []
-    for _ in range(8):
-        time.sleep(1.2)
+        time.sleep(0.35)
+        # read after every click: a fetch that has not answered yet looks exactly like a missing feature
         panels = json.loads(cdp.eval(r"""(() => JSON.stringify(
             Array.from(document.querySelectorAll('[data-testid=web-files-panel]')).map((p) =>
                 Array.from(p.querySelectorAll('[data-testid^=web-files-row-]'))
                     .map((r) => r.getAttribute('data-testid').replace('web-files-row-', '')))))()""")
             or '[]')
-        if panels:
+        if wanted and any(wanted in name for p in panels for name in p):
             break
     return panels
 
@@ -1185,19 +1186,60 @@ def main():
         note('attach-button-present', bool(facts.get('attach_button')) and bool(facts.get('attach_input')),
              f'button={facts.get("attach_button")} hidden_input={facts.get("attach_input")}')
 
-        def set_attach_files(paths):
+        def set_attach_files(paths, marker=''):
             """Give the real <input type=file> a real file. React's onChange runs from this, so what
-            follows is the product's own code path (useFileDrop -> FileReader), not my simulation."""
+            follows is the product's own code path (useFileDrop -> FileReader), not my simulation.
+
+            WHICH input matters: the pair view keeps every chat you have opened mounted (measured TEN
+            [data-testid=attach-file-input] nodes at once), and DOM.querySelector returns the FIRST - an
+            arbitrary conversation, possibly not the one on screen. The upload then names THAT chat's
+            session and the file lands in the wrong folder - the exact confusion he objected to. So when
+            the caller says which chat it means (a marker only that chat's transcript contains), pick the
+            input that lives in that chat's own subtree; otherwise take the one that is on screen.
+            """
             try:
                 cdp.send('DOM.enable', {})
                 doc = cdp.send('DOM.getDocument', {})
-                q = cdp.send('DOM.querySelector',
-                             {'nodeId': (doc.get('root') or {}).get('nodeId'),
-                              'selector': '[data-testid=attach-file-input]'})
-                if not q.get('nodeId'):
+                root = (doc.get('root') or {}).get('nodeId')
+                q = cdp.send('DOM.querySelectorAll',
+                             {'nodeId': root, 'selector': '[data-testid=attach-file-input]'})
+                ids = q.get('nodeIds') or []
+                if not ids:
                     return 'input has no nodeId'
-                cdp.send('DOM.setFileInputFiles', {'files': paths, 'nodeId': q['nodeId']})
-                return f'set {len(paths)} file(s)'
+                chosen, why = None, 'first-of-mounted'
+                if marker:
+                    # ask the page, in ONE call, which mounted composer's chat contains the marker
+                    hit = cdp.eval(r"""((mk) => {
+                      const inputs = Array.from(document.querySelectorAll('[data-testid=attach-file-input]'));
+                      for (let i = 0; i < inputs.length; i++) {
+                        let n = inputs[i];
+                        for (let k = 0; k < 12 && n; k++, n = n.parentElement) {
+                          if ((n.innerText || '').includes(mk)) return String(i);
+                        }
+                      }
+                      return '-1'; })(%M%)"""
+                                   .replace('%M%', json.dumps(marker)))
+                    try:
+                        idx = int(hit)
+                    except Exception:
+                        idx = -1
+                    if 0 <= idx < len(ids):
+                        chosen, why = ids[idx], f'chat containing the marker'
+                if chosen is None:
+                    for nid in ids:
+                        try:
+                            bm = cdp.send('DOM.getBoxModel', {'nodeId': nid})
+                            content = (bm.get('model') or {}).get('content') or []
+                            xs, ys = content[0::2], content[1::2]
+                            if xs and ys and (max(xs) - min(xs)) > 4 and (max(ys) - min(ys)) > 4:
+                                chosen, why = nid, 'the on-screen one'
+                                break
+                        except Exception:
+                            continue      # no box model = not visible; that is an answer, not a failure
+                if chosen is None:
+                    chosen = ids[0]
+                cdp.send('DOM.setFileInputFiles', {'files': paths, 'nodeId': chosen})
+                return f'set {len(paths)} file(s), {why}, of {len(ids)} mounted composer(s)'
             except Exception as e:
                 return f'failed: {e!r}'
 
@@ -1435,7 +1477,7 @@ def main():
         # The file is on disk in THIS chat's folder; now prove the panel the staff member sees, which is a
         # different claim. Every mounted chat's toggle is clicked because the pair view keeps several chats
         # mounted - asserting the FIRST panel is this chat's would be a guess.
-        panels = open_all_panels(cdp) if on_disk else []
+        panels = open_all_panels(cdp, wanted=OUT_STEM) if on_disk else []
         strip_hit = ' '.join(' '.join(p) for p in panels)
         everywhere = []
         try:
@@ -1585,11 +1627,14 @@ def main():
         note('two-chats-were-created', bool(sidA) and bool(sidB) and sidA != sidB,
              f'A={sidA} B={sidB}')
 
-        # upload into each chat through the real composer of THAT chat
-        for stem, path, sid, label in ((FILES_STEM_A, a_local, sidA, 'A'),
-                                       (FILES_STEM_B, b_local, sidB, 'B')):
+        # upload into each chat through the real composer of THAT chat. The marker is what identifies it:
+        # ten chats are mounted at once and the hidden file inputs are indistinguishable except by the
+        # conversation they sit inside.
+        for stem, path, sid, label, mark in ((FILES_STEM_A, a_local, sidA, 'A', ALPHA_MARK),
+                                             (FILES_STEM_B, b_local, sidB, 'B', BRAVO_MARK)):
             open_chat(cdp, sid)
-            set_attach_files([path])
+            placed = set_attach_files([path], marker=mark)
+            print(f'  .. attach into chat {label}:', placed, flush=True)
             time.sleep(3.0)
             # send it so the file is genuinely part of this chat
             cdp.eval(r"""(async () => {
