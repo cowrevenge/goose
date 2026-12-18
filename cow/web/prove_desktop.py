@@ -1219,7 +1219,7 @@ def main():
                 got = {}
             return int(got.get('best', -1)), int(got.get('mounted', 0))
 
-        def set_attach_files(paths, marker='', exclude=''):
+        def set_attach_files(paths, marker='', exclude='', force_index=None):
             """Give the real <input type=file> a real file. React's onChange runs from this, so what
             follows is the product's own code path (useFileDrop -> FileReader), not my simulation.
 
@@ -1236,7 +1236,9 @@ def main():
                 if not ids:
                     return 'input has no nodeId'
                 chosen, why = None, 'first-of-mounted'
-                if marker:
+                if force_index is not None and 0 <= force_index < len(ids):
+                    chosen, why = ids[force_index], f'forced index {force_index}'
+                if marker and chosen is None:
                     idx, mounted = chat_input_index(cdp, marker, exclude)
                     if 0 <= idx < len(ids):
                         chosen, why = ids[idx], f'the composer of that chat ({mounted} mounted)'
@@ -1653,46 +1655,61 @@ def main():
         note('two-chats-were-created', bool(sidA) and bool(sidB) and sidA != sidB,
              f'A={sidA} B={sidB}')
 
-        # upload into each chat through the real composer of THAT chat. The marker is what identifies it:
-        # ten chats are mounted at once and the hidden file inputs are indistinguishable except by the
-        # conversation they sit inside.
+        # upload into each chat through the real composer of THAT chat.
+        #
+        # Reload first. The pair view keeps EVERY chat you have opened mounted (measured ten
+        # [data-testid=attach-file-input] at once), and with that many hidden inputs 'which one is this
+        # chat's' is not answerable from the DOM alone: the marker walk matched a container holding all ten
+        # transcripts, both uploads went into one composer, one panel listed both files, and the chat the
+        # delete arm meant to delete had nothing in it. A fresh page mounts only the chat we navigate to -
+        # which is also what a staff member does (they do not keep ten chats open while attaching).
+        # Then verify with the SERVER rather than the DOM, and try again if it did not land.
         for stem, path, sid, label, mark, other in ((FILES_STEM_A, a_local, sidA, 'A', ALPHA_MARK, BRAVO_MARK),
                                                     (FILES_STEM_B, b_local, sidB, 'B', BRAVO_MARK, ALPHA_MARK)):
-            open_chat(cdp, sid)
-            placed = set_attach_files([path], marker=mark, exclude=other)
-            print(f'  .. attach into chat {label}:', placed, flush=True)
-            time.sleep(3.0)
-            # Send it through THAT chat's own send button, not the seam. __gooseWebSend takes its own
-            # attachments array, and passing [] means the chip sitting in the composer is never sent - which
-            # is why the uploads 'worked' (the file was on disk under some chat) and the panel stayed empty.
-            # The button is disabled while the upload is in flight (canSubmit waits for boxUploadPending), so
-            # poll rather than click a dead button and conclude the feature is broken.
-            sent_via = ''
-            for _ in range(25):
-                sent_via = cdp.eval(r"""((mk, ex) => {
-                  const inputs = Array.from(document.querySelectorAll('[data-testid=attach-file-input]'));
-                  for (const inp of inputs) {
-                    let n = inp;
-                    for (let k = 0; k < 14 && n; k++, n = n.parentElement) {
-                      const t = n.innerText || '';
-                      if (!t.includes(mk)) continue;
-                      if (ex && t.includes(ex)) break;          // that container is every chat, not this one
-                      const btn = Array.from(n.querySelectorAll('button'))
-                        .find((b) => /send/i.test((b.getAttribute('aria-label') || '')));
-                      if (!btn) return 'no send button in that chat';
-                      if (btn.disabled) return 'disabled (upload in flight)';
-                      btn.click();
-                      return 'clicked';
-                    }
-                  }
-                  return 'that chat is not mounted'; })(%M%, %X%)"""
-                                     .replace('%M%', json.dumps(mark))
-                                     .replace('%X%', json.dumps(other))) or ''
-                if sent_via == 'clicked':
+            landed = []
+            for attempt in range(3):
+                cdp.send('Page.navigate', {'url': a.url})
+                time.sleep(5)
+                open_chat(cdp, sid)
+                placed = set_attach_files([path], marker=mark, exclude=other,
+                                          force_index=(0 if attempt else None))
+                print(f'  .. attach into chat {label} (try {attempt + 1}):', placed, flush=True)
+                time.sleep(3.0)
+                # Send with THAT chat's own send button, not the seam: __gooseWebSend takes its own
+                # attachments array, so passing [] never sends the chip sitting in the composer. The button
+                # is disabled while the upload is in flight (canSubmit waits for boxUploadPending), so poll.
+                sent_via = ''
+                for _ in range(25):
+                    sent_via = cdp.eval(r"""((mk, ex) => {
+                      const inputs = Array.from(document.querySelectorAll('[data-testid=attach-file-input]'));
+                      for (const inp of inputs) {
+                        let n = inp;
+                        for (let k = 0; k < 14 && n; k++, n = n.parentElement) {
+                          const t = n.innerText || '';
+                          if (!t.includes(mk)) continue;
+                          if (ex && t.includes(ex)) break;      // that container is every chat, not this one
+                          const btn = Array.from(n.querySelectorAll('button'))
+                            .find((b) => /send/i.test((b.getAttribute('aria-label') || '')));
+                          if (!btn) return 'no send button in that chat';
+                          if (btn.disabled) return 'disabled (upload in flight)';
+                          btn.click();
+                          return 'clicked';
+                        }
+                      }
+                      return 'that chat is not mounted'; })(%M%, %X%)"""
+                                         .replace('%M%', json.dumps(mark))
+                                         .replace('%X%', json.dumps(other))) or ''
+                    if sent_via == 'clicked':
+                        break
+                    time.sleep(1.2)
+                print(f'  .. send in chat {label}:', sent_via, flush=True)
+                wait_idle(f'after attaching into chat {label}', 150)
+                _c, pf_check = api_json(a.base, '/api/files?session=' + urllib.parse.quote(sid),
+                                        user='staff01')
+                landed = [r.get('name') for r in ((pf_check or {}).get('files') or [])]
+                if any(stem in (n or '') for n in landed):
                     break
-                time.sleep(1.2)
-            print(f'  .. send in chat {label}:', sent_via, flush=True)
-            wait_idle(f'after attaching into chat {label}', 150)
+            print(f'  .. chat {label} folder now holds {landed}', flush=True)
 
         open_chat(cdp, sidA)
         panels_a = open_all_panels(cdp)
