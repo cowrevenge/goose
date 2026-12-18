@@ -8,7 +8,9 @@ Every arm states the evidence it looked at, and each can say NO:
   model-chip            the bar shows a provider/model (so Desktop's own picker is wired to the worker)
   agent-replies         the model's answer appears OUTSIDE the composer (token only the reply carries)
   tools-ran             a tool row appeared and the command's own output text is on the page
-  thinking-stamped      the gateway reports what it put on that prompt (profile Flash => enable_thinking False)
+  thinking-stamped      the gateway's thinking stamp for THIS chat agrees with the chip he is looking at
+                        (the wire matches the UI; the gateway keeps the human's last pick per user+profile
+                        on purpose, so asserting a fixed level was the wrong claim)
   settings-nav          Settings offers Models/Chat/Prompts/Keyboard/Auth and NOT Agent/App
   settings-models-ours  Models lists OUR profiles with hosts/model/thinking visible, plus Add and Save
   settings-save-persisted  editing a hint in the panel and clicking Save changes the file the gateway
@@ -76,6 +78,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 # Windows cp1252 has no 📄: a control that prints an attachment chip straight out of the page used to
@@ -573,6 +576,74 @@ JS_STATE = r"""(() => {
 })()""".replace('%TOKEN%', json.dumps(REPLY_TOKEN)).replace('%CMD%', json.dumps(CMD_MARK))
 
 
+def _cookie_for(base, user):
+    """A session cookie for a named person, earned the way the page earns it.
+
+    Measured: when prove_admin called cleanup_control_chats, every DELETE answered 401 'sign in' - the
+    helper was riding on prove_desktop's already-logged-in cookie, which does not exist in the admin
+    control's process. So ask for a cookie here, from the same credential files the SSO control uses.
+    Read each file SEPARATELY: the first version merged them into one dict, so keycloak-staff01.txt's
+    `user:`/`password:` lines overwrote the admin file's and 'goose-test' came back with no credentials.
+    """
+    try:
+        import prove_sso as PS
+    except Exception as e:
+        print(f'  .. cleanup could not import prove_sso: {e!r}', flush=True)
+        return ''
+    pw = ''
+    for path in (getattr(PS, 'ADMIN_CRED', ''), getattr(PS, 'STAFF_CRED', '')):
+        if not path:
+            continue
+        try:
+            cred = PS.load(path) or {}
+        except Exception:
+            continue
+        pw = cred.get(f'password_{user}') or (cred.get('password') if cred.get('user') == user else '')
+        if pw:
+            break
+    if not pw:
+        print(f'  .. cleanup has no credentials for {user}', flush=True)
+        return ''
+    try:
+        return PS.login_cookie(base, user, pw) or ''
+    except Exception as e:
+        print(f'  .. cleanup login failed for {user}: {e!r}', flush=True)
+        return ''
+
+
+def _drawer_chats(base, user, admin_cookie):
+    """Exactly what the Team drawer would show for this person - the claim cleanup has to satisfy."""
+    d = _get_json(base, '/api/admin/sessions?user=' + urllib.parse.quote(user), admin_cookie)
+    rows = (d or {}).get('sessions') or (d or {}).get('chats') or []
+    return [str(r.get('id') or r.get('session_id') or r.get('session'))
+            for r in rows if (r.get('id') or r.get('session_id') or r.get('session'))]
+
+
+def _delete_chat(base, path, cookie):
+    """One DELETE as a named person, with that person's own cookie (not a module global)."""
+    rq = urllib.request.Request(base.rstrip('/') + path, method='DELETE',
+                                headers={'Cookie': f'cowweb_session={cookie}',
+                                         'Accept': 'application/json'})
+    try:
+        with urllib.request.urlopen(rq, timeout=25) as r:
+            return r.status, r.read(400).decode('utf-8', 'replace')
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(200).decode('utf-8', 'replace')
+    except Exception as e:
+        return 0, repr(e)[:160]
+
+
+def _get_json(base, path, cookie):
+    rq = urllib.request.Request(base.rstrip('/') + path,
+                                headers={'Cookie': f'cowweb_session={cookie}',
+                                         'Accept': 'application/json'})
+    try:
+        with urllib.request.urlopen(rq, timeout=25) as r:
+            return json.loads(r.read().decode('utf-8', 'replace') or '{}')
+    except Exception:
+        return {}
+
+
 def cleanup_control_chats(base, gateway, user):
     """Delete what the controls created. He, 18 Dec, on the Team drawer showing 479 chats for staff01:
     'you were supposed to clear all these sessions' - and they came back because EVERY run of this control
@@ -591,37 +662,50 @@ def cleanup_control_chats(base, gateway, user):
                 sids.add(str(r['session']))
     except Exception as e:
         print(f'  .. cleanup could not read the gateway allocations: {e!r}', flush=True)
-    try:
-        _c, mine = api_json(base, '/api/sessions', user=user)
-        for s in (mine or {}).get('sessions') or []:
-            if s.get('id'):
-                sids.add(str(s['id']))
-    except Exception as e:
-        print(f'  .. cleanup could not read /api/sessions: {e!r}', flush=True)
-    gone, failed = 0, []
+
+    ck = _cookie_for(base, user)
+    if not ck:
+        print(f'  .. cleanup: no cookie for {user}, nothing could be deleted', flush=True)
+        return 0, 0
+    for r in (_get_json(base, '/api/sessions', ck).get('sessions') or []):
+        if r.get('id'):
+            sids.add(str(r['id']))
+
+    # The drawer's OWN list. This is the source that was missing: staff01 still showed 26 chats / 238
+    # messages after a clean run because the gateway allocation log and our session list do not contain the
+    # chats the worker created on its own - and the drawer reads goose's store, not those two. Ask the admin
+    # route for exactly what he would see, then delete each one as its owner.
+    ack = _cookie_for(base, 'goose-test')
+    if ack:
+        for sid in _drawer_chats(base, user, ack):
+            sids.add(sid)
+        print(f'  .. cleanup: the drawer itself listed {len(sids)} chats to remove for {user}', flush=True)
+    else:
+        print('  .. cleanup: no admin cookie, so the drawer list could not be read', flush=True)
+
+    total = len(sids)
+    codes = {}
     for sid in sorted(sids):
         try:
-            code, body = api_json(base, '/api/sessions/' + urllib.parse.quote(sid),
-                                  user=user, method='DELETE')
-            if code in (200, 204, 404):
-                gone += 1
-                continue
-            # 403 'not your session' is what a chat says once clear_sessions.py has archived its store away:
-            # no record, no row, so the ownership proof is gone with the data. Ask the only question that
-            # still matters - are there FILES? - and count it clean when the answer is nothing. A stale
-            # allocation is not litter; a folder still holding the upload is.
-            if code == 403:
-                _c2, fl = api_json(base, '/api/files?session=' + urllib.parse.quote(sid), user=user)
-                if not ((fl or {}).get('files') or []):
-                    gone += 1
-                    print(f'  .. cleanup: {sid} was already empty (403, no files) - counted clean', flush=True)
-                    continue
-            failed.append(f'{sid}:{code} {str(body)[:60]}')
+            code, _body = _delete_chat(base, '/api/sessions/' + urllib.parse.quote(sid), ck)
         except Exception as e:
-            failed.append(f'{sid}:{type(e).__name__}')
-    print(f'  .. control chats removed: {gone} of {len(sids)}'
-          + (f' FAILED={failed[:4]}' if failed else ''), flush=True)
-    return gone, len(sids)
+            code = 0
+            print(f'  .. cleanup {sid} raised {type(e).__name__}', flush=True)
+        codes[code] = codes.get(code, 0) + 1
+
+    # THE completion criterion is the drawer being empty - not what my DELETE calls answered. Counting a
+    # 403 as clean because 'no files' was my invention and it nearly passed a run that still showed 22
+    # chats: the claim he made was about what the Team drawer shows, so that is what has to be re-read.
+    remaining = sorted(sids)
+    end = time.time() + 30
+    while remaining and time.time() < end:
+        time.sleep(2)
+        still = set(_drawer_chats(base, user, ack) if ack else [])
+        remaining = sorted(s for s in sids if s in still)
+    gone = total - len(remaining)
+    print(f'  .. control chats removed: {gone} of {total} (delete answers {codes})'
+          + (f' STILL IN THE DRAWER={remaining[:6]}' if remaining else ''), flush=True)
+    return gone, total
 
 
 def main():
@@ -784,8 +868,21 @@ def main():
         time.sleep(1.2)
 
         # send a message that needs a tool and a token only the reply carries.
-        # The thinking stamp carries no session id, so THIS is how the arm below attributes a stamp to
-        # itself: the moment we sent. Recorded here, before any of the send paths run.
+        # Say what this chat's thinking level IS before judging what the gateway stamped. The gateway keeps
+        # the human's last pick per (user, profile) on purpose ('a NEW chat must keep honouring it'), so a
+        # previous run that set thinking=High on Flash makes this arm read enable_thinking True and fail a
+        # feature that is working. Choosing Off here makes the claim deterministic and is still proved by
+        # the gateway's own stamp, not by my code.
+        try:
+            cdp_click(cdp, '[data-testid=thinking-picker]', 'open the thinking menu (pin Off for the stamp arm)')
+            time.sleep(1.0)
+            pin_off = cdp_click(cdp, '[data-testid=web-thinking-off]', 'choose Off (pin for the stamp arm)')
+            print(f'  .. thinking pinned for this chat: {pin_off}', flush=True)
+            time.sleep(1.0)
+        except Exception as e:
+            print(f'  .. could not pin thinking Off: {e!r}', flush=True)
+        # The moment we sent. The gateway's thinking stamp carries no session id on this path, so this is
+        # how the arm below attributes a stamp to itself.
         sent_at = time.time()
         # Focus the composer, then use REAL input events (Input.insertText + key events): React's own
         # handlers do not fire reliably for a synthetic value assignment plus a dispatched KeyboardEvent.
@@ -901,21 +998,41 @@ def main():
             stamps = []
             print(f'  .. debug-thinking unavailable: {e!r}', flush=True)
         mine = [s for s in stamps if s.get('user') == 'staff01']
-        # Ask about THIS chat. `mine[-1]` was 'the last thing this user did', and by the time this arm runs
-        # the fold check has left a thinking=High Deep chat behind it - so the arm read someone else's
-        # prompt and reported enable_thinking True for a chat that was never asked to think. Prefer the
-        # stamp that names this session (gateway records session_id now); fall back to the ones sent after
-        # we sent, which is the attribution available on an older gateway.
-        m_sid = re.search(r'session=([A-Za-z0-9_:.-]+)', str(hook or ''))
+        # What the CHIP says is the claim we can actually prove: the level the human sees is the level that
+        # goes on the wire. Asserting enable_thinking == False was wrong - the gateway keeps the human's
+        # last pick per (user, profile) ON PURPOSE (gateway.py: 'a NEW chat must keep honouring it'), so a
+        # run that left thinking=High on Flash correctly sends High and my arm called that a failure.
+        # It still cannot pass vacuously: the label must be one of the known levels, and the stamp must
+        # AGREE with it.
+        chip_state = cdp.eval(r"""(() => {
+          const p = document.querySelector('[data-testid=thinking-picker]');
+          return p ? (p.innerText || p.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40) : null;
+        })()""")
+        known = {'off': False, 'minimal': True, 'low': True, 'medium': True, 'high': True}
+        chip_thinks = None
+        if chip_state:
+            low = chip_state.lower()
+            for k, v in known.items():
+                if low.startswith(k):
+                    chip_thinks = v          # what the human is being SHOWN
+                    break
+        # Attribute a stamp to THIS chat: prefer the one naming the session the seam returned; otherwise the
+        # ones sent after we sent (an older gateway records no session id).
+        m_sid = re.search(r'started=([A-Za-z0-9_:.-]+)', str(hook or '')) or \
+            re.search(r'session=([A-Za-z0-9_:.-]+)', str(hook or ''))
         sid_think = m_sid.group(1) if m_sid else ''
         named = [s for s in mine if sid_think and s.get('session_id') == sid_think]
         windowed = [s for s in mine if (s.get('t') or 0) >= sent_at - 2]
         wanted = named or windowed
         last_stamp = wanted[-1] if wanted else None
-        note('thinking-stamped', bool(last_stamp) and last_stamp.get('enable_thinking') is False,
-             f'last={last_stamp} chat={sid_think or "(no id from the seam)"} '
-             f'attributed_by={"session" if named else "send-time"} '
-             f'candidates={len(wanted)} of_all_user_stamps={len(mine)}')
+        agree = (last_stamp is not None and chip_thinks is not None
+                 and bool(last_stamp.get('enable_thinking')) == chip_thinks)
+        note('thinking-stamped', agree,
+             f'chip_shows={chip_state!r} chip_means_thinking={chip_thinks} '
+             f'stamp_enable={None if not last_stamp else last_stamp.get("enable_thinking")} '
+             f'stamp_effort={None if not last_stamp else last_stamp.get("effort")} '
+             f'chat={sid_think or "(no id)"} attributed_by={"session" if named else "send-time"} '
+             f'candidates={len(wanted)}/{len(mine)}')
         print(f'  .. copy buttons on the page: {last.get("copy_buttons")}; '
               f'collapsible nodes: {last.get("thinking_blocks")}')
 

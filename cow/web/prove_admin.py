@@ -70,6 +70,8 @@ def seed_a_chat(base, user, pw, text='Reply with exactly the word ADMINTOUR and 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--base', default=BASE)
+    # The gateway is where the chat allocations live, and cleanup needs it to know what this run created.
+    ap.add_argument('--gateway', default=os.environ.get('GW', 'http://10.0.0.93:3281'))
     a = ap.parse_args()
     base = a.base.rstrip('/')
     checks = []
@@ -232,6 +234,14 @@ def main():
     note('staff: is-not-offered-the-drawer', stf.get('button') is False, stf.get('button'))
     note('staff: the-route-refuses-them-anyway', stf.get('users_status') == 403,
          stf.get('users_status'))
+
+    # Same rule as prove_desktop: a control that litters gets turned off, and this one seeds a chat on
+    # purpose so 'clicking a chat opens it' can fail. Delete what we created, through the product's DELETE.
+    try:
+        from prove_desktop import cleanup_control_chats
+        cleanup_control_chats(base, a.gateway, su or 'staff01')
+    except Exception as e:
+        print(f'  .. admin control cleanup did not run: {type(e).__name__}: {e!r}', flush=True)
 
     bad = [c for c in checks if not c[1]]
     print()
