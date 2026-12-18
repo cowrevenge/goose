@@ -210,6 +210,31 @@ def main():
          backend.delete_session('someoneelse', 'chatBROWSER') is None,
          'no record, no store row, no folder of theirs')
 
+    # 7d. THE TWO-FOLDER CASE the box caught on 2026-12-18: two processes allocate a folder for one chat
+    # (backend on POST /api/sessions, the gateway when it sees the browser's session/new) and they can
+    # disagree. The index named one folder, the marker inside another folder claimed the same session, and
+    # delete removed only the index one - it reported files_removed=True while /api/files?session= still
+    # listed the file. A delete that leaves the files is not a delete, so forget_chat_folder removes every
+    # folder that claims the session. This arm is what keeps that true.
+    idx_folder = os.path.join(homes, user, 'chats', '20261218-110000-indexsays')
+    mark_folder = os.path.join(homes, user, 'chats', 'chat-20261218-110005-markersays')
+    os.makedirs(idx_folder, exist_ok=True)
+    os.makedirs(mark_folder, exist_ok=True)
+    with open(os.path.join(mark_folder, 'the-real-file.txt'), 'w') as fh:
+        fh.write('the file the old delete left behind')
+    with open(os.path.join(mark_folder, '.goose-web-chat.json'), 'w') as fh:
+        json.dump({'session': 'chatTWO', 'folder': mark_folder, 'bound_by': 'reply'}, fh)
+    try:
+        backend._chat_index_write(user, {**backend._chat_index_read(user),
+                                         backend._safe_sid('chatTWO'): '20261218-110000-indexsays'})
+    except Exception as e:
+        note('two-folder-index-seed', False, repr(e)[:120])
+    out_t = backend.delete_session(user, 'chatTWO')
+    note('delete-reports-a-two-folder-chat', bool(out_t) and out_t.get('files_removed'), str(out_t)[:160])
+    note('delete-removes-the-folder-the-index-named', not os.path.isdir(idx_folder), idx_folder)
+    note('delete-removes-the-folder-the-marker-named', not os.path.isdir(mark_folder),
+         f'{mark_folder} still holds the file' if os.path.isdir(mark_folder) else 'gone')
+
     # 8. delete removes the folder AND the stored session row (measured: goose's own delete left the row)
     store = os.path.join(homes, user, 'data', 'sessions')
     os.makedirs(store, exist_ok=True)

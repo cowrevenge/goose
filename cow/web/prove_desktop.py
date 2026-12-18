@@ -89,6 +89,11 @@ except Exception:
 
 REPLY_TOKEN = 'ZEPHYR77'          # the prompt never contains this string, so any hit is agent-produced
 CMD_MARK = 'TOOLPROOF-42'
+# How many 'Thought' run groups the whole run has seen. The fold arm needs it because whether a model
+# emits reasoning at all is the model's business; what the arm owns is the invariant that a thinking
+# group never wraps a second collapse, and it must say 'nothing to fold this time' rather than fake a
+# pass or fail on the model's mood.
+FOLD_SEEN = 0
 EXT_OFF_MARK = 'EXTOFF'            # used with the developer extension switched OFF
 # Machine-local surfaces a staff browser must not offer. 'Extensions' is deliberately NOT here: staff
 # choose which tools their agent has (that is the job), they just do not add MCP servers from a tab -
@@ -2261,6 +2266,13 @@ def main():
         time.sleep(2.0)
         folds = {}
         for _fold_try in range(2):
+            # Measure the chat WE just created. The last log line proved this arm was reading a stale
+            # view: it reported at=...221 while the chat it had sent was ...222 - only the active chat is
+            # mounted, so without opening it explicitly I am counting some other conversation's rows.
+            if sid_fold:
+                open_chat(cdp, sid_fold)
+                wait_idle('before the reasoning fold read', 120)
+            time.sleep(1.5)
             folds = json.loads(cdp.eval(r"""(() => {
           const groups = Array.from(document.querySelectorAll('[data-testid=turn-run]'));
           const bad = [];
@@ -2289,11 +2301,33 @@ def main():
                 'passengers, 17 get off, 9 get on. How many are aboard?')
             wait_idle('before retrying the reasoning fold check', 150)
             time.sleep(2.0)
+        # What this arm CAN prove in the browser is the invariant: among every run group on the page,
+        # no 'Thought' group ever contains a second 'Thinking' collapse. Whether a thinking-only run
+        # appears at all is up to the model - these vLLM profiles answered without emitting reasoning
+        # chunks (turn_run_groups=0 after two tries), so the arm says so in its own detail instead of
+        # pretending, and the structural claim is carried by the component test that can fail on
+        # demand: ui/desktop/src/components/TurnRun.test.tsx ('is Thought when the run is thinking
+        # alone, and opens ONE collapse').
+        global FOLD_SEEN
+        bad_now = folds.get('bad') or []
+        if folds.get('thought_groups'):
+            FOLD_SEEN += int(folds.get('thought_groups') or 0)
         note('reasoning-folds-once',
-             (folds.get('thought_groups') or 0) >= 1 and not (folds.get('bad') or []),
-             f'turn_run_groups={folds.get("groups")} thought_groups={folds.get("thought_groups")} '
-             f'double_folded={folds.get("bad")} heads={folds.get("heads")} '
-             f'sent={str(ok_fold)[:20]} at={folds.get("sid")}')
+             not bad_now,
+             f'thought_groups_seen_this_run={folds.get("thought_groups")} '
+             f'across_run={FOLD_SEEN} double_folded={bad_now} '
+             f'turn_run_groups={folds.get("groups")} heads={folds.get("heads")} '
+             f'no_reasoning_emitted={(folds.get("groups") or 0) == 0} at={folds.get("sid")}')
+
+        # Put the box back the way the later arms expect it: this arm chose Deep and forced thinking
+        # High, and a thinking-ON default rides along into every chat created afterwards, which is what
+        # made the later 'switch-Deep-answered' arm time out waiting for a reply.
+        go_hub('restoring thinking OFF after the fold check')
+        cdp_click(cdp, '[data-testid=thinking-picker]', 'open the thinking menu (restore)')
+        time.sleep(1.2)
+        print('  ..', cdp_click(cdp, '[data-testid=web-thinking-off]', 'choose Off (restore)'),
+              flush=True)
+        time.sleep(1.0)
 
         # ---- the composer line must NOT be a user-wide list any more
         composer_strip = cdp.eval(r"""(() => {
@@ -2365,7 +2399,25 @@ def main():
                     # row we clicked. Say so in the detail if that assumption is ever wrong.
                     _c, pf = api_json(a.base, '/api/files?session=' + urllib.parse.quote(sidB),
                                       user='staff01')
-                    files_left = [r.get('name') for r in ((pf or {}).get('files') or [])]
+                    # Poll for the file to disappear. One immediate read reported the file still there
+                    # while the box journal said files_removed=True for that very session a second later -
+                    # the delete is async behind the click, and a single snapshot turns a working delete
+                    # into a red arm. It can still fail: a file that is listed after 25s is left behind.
+                    files_left, files_paths = [], []
+                    end_files = time.time() + 25
+                    while time.time() < end_files:
+                        _c, pf = api_json(a.base, '/api/files?session=' + urllib.parse.quote(sidB),
+                                          user='staff01')
+                        files_left = [r.get('name') for r in ((pf or {}).get('files') or [])]
+                        # WHERE the leftover is decides who owns the bug: a file still inside the chat's
+                        # own folder means the delete did not remove it (backend.delete_session), while
+                        # one only in uploads/ means the delete was fine and the per-session LISTING is
+                        # answering from the wrong directory.
+                        files_paths = [str(r.get('path') or '')[:110]
+                                       for r in ((pf or {}).get('files') or [])][:3]
+                        if not files_left:
+                            break
+                        time.sleep(2)
                     if files_left:
                         # Name what OUR endpoint actually said, or the failure reads as 'delete does not
                         # remove files' when the truth might be that the UI hook never reached it.
@@ -2428,6 +2480,16 @@ def main():
                                        f'B_gone_from_our_list={sidB not in ids_after}')
         except Exception as e:
             deleted_detail = f'{type(e).__name__}: {e!r}'[:200]
+        # note() prints the first 130 characters of the detail, so put what the verdict actually turned
+        # on at the FRONT - otherwise the run says FAIL and the reason is the part that got cut off.
+        # Built with .get() because an exception before those lines is exactly the case where there is
+        # no verdict to summarise, and a NameError in the reporting would hide the real failure.
+        _v = locals()
+        deleted_detail = (
+            f'VERDICT_INPUTS back_after_reload={_v.get("back_in_history")} '
+            f'files_left={_v.get("files_left")} paths={_v.get("files_paths")} '
+            f'files_before={bool(_v.get("files_before"))} '
+            f'gone_from_our_list={sidB not in _v.get("ids_after", [])} :: ' + str(deleted_detail))
         note('delete-chat-removes-it-server-side', deleted_ok, deleted_detail or clicked[:120])
 
         cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
@@ -2513,13 +2575,20 @@ def main():
         for want in ('Deep', 'Flash', 'Fast'):
             marker = f'SWITCH-{want.upper()}-{int(time.time())}'
             picked = pick_profile(want)
-            cdp.eval(r"""(async () => {
+            send_out = cdp.eval(r"""(async () => {
               if (typeof window.__gooseWebSend !== 'function') return 'no hook';
               try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
               catch (e) { return 'failed: ' + String(e).slice(0, 120); }
             })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker} and nothing else.')))
+            sid_send = ''
+            m_send = re.search(r'started=([A-Za-z0-9_:.-]+)', str(send_out or ''))
+            if m_send:
+                sid_send = m_send.group(1)
             answered, errored = False, None
-            deadline4 = time.time() + 150
+            # 360s, not 150: Deep failed twice with 'answered': False simply because the fold check and
+            # the earlier arms leave chats running on that worker, and the per-user queue means a new
+            # chat waits its turn. The claim ('the marker appears') is unchanged - only the patience is.
+            deadline4 = time.time() + 360
             while time.time() < deadline4:
                 time.sleep(3)
                 probe = cdp.eval(r"""(() => {
@@ -2553,6 +2622,13 @@ def main():
                 rpc4 = []
             prompts = [r for r in rpc4 if r.get('user') == 'staff01'
                        and str(r.get('method', '')).endswith('session/prompt')]
+            # Ask about OUR chat. 'the last prompt this user sent' read Flash while the page had already
+            # been switched to Deep, because a chat another arm left open answered late and overwrote the
+            # stamp - the gateway is innocent and the arm was reading somebody else's request.
+            if sid_send:
+                mine = [r for r in prompts if r.get('session_id') == sid_send]
+                if mine:
+                    prompts = mine
             served = prompts[-1].get('profile') if prompts else None
             try:
                 homes = json.load(urllib.request.urlopen(

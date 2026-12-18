@@ -1561,19 +1561,52 @@ def remember_chat_folder(user, sid, folder):
 
 
 def forget_chat_folder(user, sid):
-    """Delete the chat's folder and its index entry. Refuses anything outside this user's chats tree, so a
-    bad id cannot rm -rf a home."""
-    folder = chat_folder(user, sid)
-    removed = False
+    """Delete the chat's folder(s) and the index entry. Refuses anything outside this user's chats tree,
+    so a bad id cannot rm -rf a home.
+
+    It removes EVERY folder that claims this session, not the first one it can name. Two processes
+    allocate folders for one chat - backend on POST /api/sessions and the gateway when it sees the
+    browser's session/new - and they can disagree: measured on the box, deleting a chat the browser
+    created reported files_removed=True while /api/files?session= still listed the file inside a
+    different folder under the same user. The index said one place, the marker inside the folder said
+    another, and a delete that leaves the files behind is not a delete.
+    """
     root = os.path.realpath(os.path.join(CONFIG['homes'], user, CHAT_SUBDIR))
-    if folder:
-        real = os.path.realpath(folder)
-        if real.startswith(root + os.sep) and os.path.isdir(real):
-            try:
-                shutil.rmtree(real)
-                removed = True
-            except OSError as e:
-                log(f'could not remove {real}: {e}')
+    candidates = []
+    try:
+        saved = _chat_index_read(user).get(_safe_sid(sid))
+        if saved:
+            candidates.append(os.path.join(root, saved))
+    except Exception:
+        pass
+    try:
+        marked = _chat_folder_from_marker(user, sid)
+        if marked:
+            candidates.append(os.path.join(root, marked) if not os.path.isabs(marked) else marked)
+    except Exception:
+        pass
+    try:
+        candidates.append(os.path.join(root, _safe_sid(sid)))
+    except Exception:
+        pass
+    removed = False
+    seen = set()
+    for folder in candidates:
+        try:
+            real = os.path.realpath(folder)
+        except Exception:
+            continue
+        if real in seen:
+            continue
+        seen.add(real)
+        if real == root or not real.startswith(root + os.sep) or not os.path.isdir(real):
+            continue
+        try:
+            shutil.rmtree(real)
+            removed = True
+            log(f'removed chat folder {real} (session {sid})')
+        except OSError as e:
+            log(f'could not remove {real}: {e}')
     try:
         idx = _chat_index_read(user)
         if _safe_sid(sid) in idx:
