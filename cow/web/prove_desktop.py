@@ -573,6 +573,47 @@ JS_STATE = r"""(() => {
 })()""".replace('%TOKEN%', json.dumps(REPLY_TOKEN)).replace('%CMD%', json.dumps(CMD_MARK))
 
 
+def cleanup_control_chats(base, gateway, user):
+    """Delete what the controls created. He, 18 Dec, on the Team drawer showing 479 chats for staff01:
+    'you were supposed to clear all these sessions' - and they came back because EVERY run of this control
+    creates a dozen chats and leaves them. A control that litters is a control that gets turned off.
+
+    Sources of truth for what is ours: the gateway's own allocations (it records the session for every chat
+    it made for this user) plus our backend's session list. Deleted through the product's DELETE route - the
+    same one the UI uses - so the delete path stays exercised; goose's row, our record and the chat folder
+    all go with it. Returns how many went.
+    """
+    sids = set()
+    try:
+        allocs = json.load(urllib.request.urlopen(f'{gateway}/gateway/debug-chats', timeout=10))
+        for r in (allocs or {}).get('allocations') or []:
+            if r.get('user') == user and r.get('session'):
+                sids.add(str(r['session']))
+    except Exception as e:
+        print(f'  .. cleanup could not read the gateway allocations: {e!r}', flush=True)
+    try:
+        _c, mine = api_json(base, '/api/sessions', user=user)
+        for s in (mine or {}).get('sessions') or []:
+            if s.get('id'):
+                sids.add(str(s['id']))
+    except Exception as e:
+        print(f'  .. cleanup could not read /api/sessions: {e!r}', flush=True)
+    gone, failed = 0, []
+    for sid in sorted(sids):
+        try:
+            code, body = api_json(base, '/api/sessions/' + urllib.parse.quote(sid),
+                                  user=user, method='DELETE')
+            if code in (200, 204, 404):
+                gone += 1
+            else:
+                failed.append(f'{sid}:{code} {str(body)[:60]}')
+        except Exception as e:
+            failed.append(f'{sid}:{type(e).__name__}')
+    print(f'  .. control chats removed: {gone} of {len(sids)}'
+          + (f' FAILED={failed[:4]}' if failed else ''), flush=True)
+    return gone, len(sids)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--url', default='http://10.0.0.93/')
@@ -2735,6 +2776,17 @@ def main():
             proc.terminate()
         except Exception:
             pass
+
+    # A control that litters gets turned off, and this one had filled the Team drawer with 479 chats
+    # ('you were supposed to clear all these sessions'). Delete everything we created, THROUGH THE PRODUCT,
+    # so the same run also proves the delete path one more time. Made an arm, not a courtesy: if cleanup
+    # silently stops working the drawer fills up again and the next person blames the app.
+    try:
+        gone_c, total_c = cleanup_control_chats(a.base, a.gateway, a.user)
+        note('controls-clean-up-after-themselves', gone_c == total_c,
+             f'removed={gone_c} of={total_c}')
+    except Exception as e:
+        note('controls-clean-up-after-themselves', False, f'{type(e).__name__}: {e!r}'[:140])
 
     bad = [c for c in checks if not c[1]]
     print('=' * 46)

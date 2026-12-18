@@ -151,6 +151,36 @@ def main():
         # is missing' on a panel that had it.
         out['banner'] = cdp.eval('''(document.querySelector('[data-testid="web-admin-transcript-banner"]')?.textContent || '')''') or ''
         out['panel'] = bool(cdp.eval('''!!document.querySelector('[data-testid="web-admin-panel"]')'''))
+        # 'the admin panel is hidden by the collapse button' (Shane, 18 Dec). AppLayout paints the
+        # navigation-collapse button at zIndex Z_INDEX.HEADER (100) in the top-left corner - on top of this
+        # drawer's header. Only a HIT TEST proves that, so ask the browser what is actually at the pixels we
+        # need: the 'Team' title and the Close button must resolve INSIDE the panel.
+        out['cover'] = json.loads(cdp.eval(r"""(() => {
+          const panel = document.querySelector('[data-testid=web-admin-panel]');
+          if (!panel) return JSON.stringify({ missing: true });
+          const b = panel.getBoundingClientRect();
+          const at = (x, y) => {
+            const e = document.elementFromPoint(x, y);
+            return { tag: e ? e.tagName : null,
+                     cls: e ? String(e.className || '').slice(0, 70) : null,
+                     in_panel: !!(e && panel.contains(e)) };
+          };
+          const close = panel.querySelector('[data-testid=web-admin-close]');
+          const cb = close ? close.getBoundingClientRect() : null;
+          const nav = document.querySelector('button[title*="navigation" i], button[aria-label*="navigation" i]');
+          const tb = nav ? nav.getBoundingClientRect() : null;
+          return JSON.stringify({
+            panel_box: { x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height) },
+            panel_z: getComputedStyle(panel).zIndex,
+            title_at: at(b.left + 24, b.top + 16),
+            refresh_at: (() => { const r = panel.querySelector('[data-testid=web-admin-refresh]');
+                                 if (!r) return null; const q = r.getBoundingClientRect();
+                                 return at(q.left + q.width / 2, q.top + q.height / 2); })(),
+            close_at: cb ? at(cb.left + cb.width / 2, cb.top + cb.height / 2) : null,
+            nav_toggle_box: tb ? { x: Math.round(tb.left), y: Math.round(tb.top),
+                                   w: Math.round(tb.width), h: Math.round(tb.height),
+                                   z: getComputedStyle(nav.parentElement || nav).zIndex } : null,
+          }); })()""") or '{}')
         out['error'] = cdp.eval('''(document.querySelector('[data-testid="web-admin-error"]')?.textContent || '')''') or ''
         return out
 
@@ -165,6 +195,11 @@ def main():
          people[:1])
     note('admin: clicking-a-person-shows-their-chats', bool(adm.get('chats')), (adm.get('chats') or [])[:3])
     note('admin: clicking-a-chat-opens-it', bool(adm.get('opened')), f"turns={adm.get('opened')}")
+    note('admin: the-collapse-button-does-not-cover-the-drawer',
+         bool((adm.get('cover') or {}).get('title_at', {}).get('in_panel')) and
+         bool((adm.get('cover') or {}).get('close_at', {}).get('in_panel')) and
+         bool((adm.get('cover') or {}).get('refresh_at', {}).get('in_panel')),
+         json.dumps(adm.get('cover'))[:220])
     note('admin: it-says-whose-conversation-this-is',
          'read-only' in str(adm.get('banner')).lower() and su in str(adm.get('banner')),
          adm.get('banner'))

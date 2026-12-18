@@ -149,7 +149,13 @@ export default function WebAdminPanel({ open, onClose }: { open: boolean; onClos
   return (
     <aside
       data-testid="web-admin-panel"
-      className="absolute left-0 top-0 z-40 flex h-full w-[380px] max-w-[92vw] flex-col border-r border-border/60 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80"
+      // Above the layout's header chrome, not below it. AppLayout paints the navigation-collapse button
+      // at `zIndex: Z_INDEX.HEADER` (100) in the top-left corner - exactly where this drawer's header
+      // lives - so at `z-40` that little button sat ON TOP of 'Team', its count, and the Refresh/Close
+      // buttons (Shane's screenshot, 18 Dec: 'the admin panel is hidden by the collapse button'). 101
+      // clears the header and stays under everything that must outrank a drawer: POPOVER 9999,
+      // OVERLAY 10000, DROPDOWN_ABOVE_OVERLAY 10001 (components/Layout/constants.ts).
+      className="absolute left-0 top-0 z-[101] flex h-full w-[380px] max-w-[92vw] flex-col border-r border-border/60 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80"
     >
       <header className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
         <Users className="h-4 w-4 text-muted-foreground" />
