@@ -29,8 +29,8 @@ vi.mock('../ui/dropdown-menu', () => ({
   DropdownMenuContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 
-const renderToggle = (isLoading: boolean, onStartIdle = vi.fn()) =>
-  render(<LoopToggle sessionId="s1" isLoading={isLoading} onStartIdle={onStartIdle} />, {
+const renderToggle = (isLoading: boolean, onStartIdle = vi.fn(), sessionId = 's1') =>
+  render(<LoopToggle sessionId={sessionId} isLoading={isLoading} onStartIdle={onStartIdle} />, {
     wrapper: IntlTestWrapper,
   });
 
@@ -135,11 +135,67 @@ describe('LoopToggle', () => {
     fireEvent.click(save);
 
     await waitFor(() => expect(localStorage.getItem('goose.loop.lastGoal.s1')).toBe(''));
-    // The fallback every new chat seeds from is left alone.
-    expect(localStorage.getItem('goose.loop.lastGoal')).toBe('shared fallback');
+    // The unkeyed copy is NOT a feature to preserve. It is the leak: every chat used to seed itself
+    // from it, so one job's goal appeared in all the others. Reading it deletes it.
+    expect(localStorage.getItem('goose.loop.lastGoal')).toBeNull();
     expect(mockSetGrind).not.toHaveBeenCalled();
     expect(await screen.findByText('Loop Off')).toBeInTheDocument();
     // Nothing left to save.
     expect(save).toBeDisabled();
+  });
+
+  it('a goal saved in one chat does not appear in another', async () => {
+    mockGetItem.mockResolvedValue({});
+    // chat A stores a goal for its own job
+    const first = renderToggle(false, vi.fn(), 'chatA');
+    fireEvent.click(screen.getByText('Open loop menu'));
+    fireEvent.change(screen.getByTestId('loop-goal'), {
+      target: { value: 'make judged gold the real number for pandora_xi' },
+    });
+    fireEvent.click(screen.getByTestId('loop-save'));
+    await waitFor(() =>
+      expect(localStorage.getItem('goose.loop.lastGoal.chatA')).toBe(
+        'make judged gold the real number for pandora_xi'
+      )
+    );
+    // unmount, or the next render shares the document and getByText finds two 'Open loop menu' buttons
+    // (my first version of this arm failed on exactly that, not on the component)
+    first.unmount();
+
+    // chat B is an unrelated conversation with a fresh sessionId and no goal of its own. It must open
+    // EMPTY - this is exactly what he caught: another project's goal prefilled the card.
+    renderToggle(false, vi.fn(), 'chatB');
+    fireEvent.click(screen.getByText('Open loop menu'));
+    const box = await screen.findByTestId('loop-goal');
+    expect((box as HTMLTextAreaElement).value).toBe('');
+    expect(localStorage.getItem('goose.loop.lastGoal.chatB')).toBeNull();
+    // and chat A still has its own, untouched
+    expect(localStorage.getItem('goose.loop.lastGoal.chatA')).toBe(
+      'make judged gold the real number for pandora_xi'
+    );
+  });
+
+  it('a stale unkeyed global from the old build does not seed a new chat', async () => {
+    // What an upgraded profile has sitting in localStorage: the old build wrote this on every save.
+    localStorage.setItem('goose.loop.lastGoal', 'an old job left this here');
+    mockGetItem.mockResolvedValue({});
+    renderToggle(false, vi.fn(), 'freshChat');
+
+    fireEvent.click(screen.getByText('Open loop menu'));
+    const box = await screen.findByTestId('loop-goal');
+    expect((box as HTMLTextAreaElement).value).toBe('');
+    expect(localStorage.getItem('goose.loop.lastGoal')).toBeNull();
+    // Start cannot run an empty goal, so the leak could not silently arm a loop either.
+    expect(screen.getByTestId('loop-start')).toBeDisabled();
+  });
+
+  it("the session's own goal still wins over any local draft", async () => {
+    localStorage.setItem('goose.loop.lastGoal.s1', 'a draft I typed once');
+    mockGetItem.mockResolvedValue({ grind: 'the goal the loop is actually running' });
+    renderToggle(false);
+
+    fireEvent.click(screen.getByText('Open loop menu'));
+    const box = await screen.findByTestId('loop-goal');
+    expect((box as HTMLTextAreaElement).value).toBe('the goal the loop is actually running');
   });
 });

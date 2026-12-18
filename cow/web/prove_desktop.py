@@ -1951,7 +1951,109 @@ def main():
              f'mounted_chats={mounted} panels_after_close={shut} '
              f'panels_after_one_click={len(solo)} rows={solo}')
 
+        # ---- the double post he caught on the Desktop surface ('you are double posting again'). The
+        # composer paints what he typed immediately, and the worker streams the SAME prompt back as a
+        # user_message_chunk carrying the WORKER's id, so the client used to end up holding the text
+        # twice. goose's own store held it ONCE (tools/doublepost_query.py proved that against
+        # AppData/Roaming/Block/goose/data/sessions/sessions.db), which is exactly why the unit test in
+        # ui/desktop/src/acp/__tests__/userEchoOnce.test.ts is not enough by itself: this asks the page
+        # he actually looks at. It can fail - if the echo ever re-enters the transcript, max(per) is 2.
+        DPMARK = f'DOUBLEPOST-{int(time.time())}'
+        ok_dp, sid_dp = send_in_a_new_chat(
+            f'{DPMARK} reply with exactly the word PONG and nothing else.')
+        wait_idle('after the double-post probe turn', 160)
+        time.sleep(2.0)
+        dp = json.loads(cdp.eval(r"""(() => {
+          const mark = %M%;
+          const nodes = Array.from(document.querySelectorAll('[data-testid=message-container]'));
+          const withMark = nodes.filter(n => (n.innerText || '').includes(mark));
+          return JSON.stringify({ bubbles: withMark.length,
+                                  per: withMark.map(n => ((n.innerText || '').split(mark).length - 1)),
+                                  nodes: nodes.length });
+        })()""".replace('%M%', json.dumps(DPMARK))) or '{}')
+        per_dp = dp.get('per') or []
+        note('user-message-paints-exactly-once',
+             dp.get('bubbles') == 1 and bool(per_dp) and max(per_dp) == 1,
+             f'bubbles={dp.get("bubbles")} occurrences_per_bubble={per_dp} '
+             f'message_nodes={dp.get("nodes")} sent={str(ok_dp)[:24]} sid={sid_dp}')
+
+        # ---- 'loop goals. should be PER chat'. The Loop card seeded itself from an UNKEYED localStorage
+        # copy that every save also wrote, so a goal typed for one job appeared in every other chat (his
+        # screenshot showed another project's goal pre-filled in a brand-new one). The unit test covers
+        # the helper; this asks the shipped bundle: chat A saves a goal, chat B must open EMPTY, and the
+        # unkeyed global must not exist afterwards. Save (not Start) so no loop is armed on his box.
+        GOAL_A = f'LOOPGOAL-{int(time.time())}'
+
+        def click_visible_loop(kind):
+            """Click a Loop-card control belonging to the chat ON SCREEN. More than one chat stays
+            mounted, so a bare querySelector can hit a hidden tab's composer and measure the wrong chat
+            (exactly what the attach arms did before I scoped them). Only a laid-out box counts and the
+            LAST visible one is the active view; the counts are returned so a mis-target is visible in
+            the arm's own detail line rather than silently passing."""
+            sel = {'toggle': '[data-testid=loop-toggle]',
+                   'save': '[data-testid=loop-save]'}[kind]
+            box = cdp.eval(r"""(() => {
+              const all = Array.from(document.querySelectorAll(%S%));
+              const vis = all.filter((e) => { const b = e.getBoundingClientRect();
+                                              return b.width > 4 && b.height > 4; });
+              if (!vis.length) return JSON.stringify({ why: 'none visible', total: all.length });
+              const e = vis[vis.length - 1];
+              try { e.scrollIntoView({ block: 'center' }); } catch (err) {}
+              const b = e.getBoundingClientRect();
+              return JSON.stringify({ x: b.x + b.width / 2, y: b.y + b.height / 2,
+                                      total: all.length, visible: vis.length });
+            })()""".replace('%S%', json.dumps(sel)))
+            p = json.loads(box or '{}')
+            if p.get('x') is None:
+                return f'no-visible-{kind}{p}', p
+            for mtype in ('mousePressed', 'mouseReleased'):
+                cdp.send('Input.dispatchMouseEvent', {'type': mtype, 'x': p['x'], 'y': p['y'],
+                                                      'button': 'left', 'clickCount': 1})
+            return f'{kind}@{int(p["x"])},{int(p["y"])}/vis{p.get("visible")}of{p.get("total")}', p
+
+        def visible_loop_card_value():
+            return cdp.eval(r"""(() => {
+              const all = Array.from(document.querySelectorAll('[data-testid=loop-goal]'));
+              const vis = all.filter((e) => { const b = e.getBoundingClientRect();
+                                              return b.width > 4 && b.height > 4; });
+              if (!vis.length) return 'NO-CARD';
+              return vis[vis.length - 1].value;
+            })()""")
+
+        ok_ga, sid_ga = send_in_a_new_chat('Remember the word ZED. Reply OK.')
+        wait_idle('before opening chat A loop card', 140)
+        how_a, _ = click_visible_loop('toggle')
+        time.sleep(1.5)
+        typed = cdp.eval(r"""(() => {
+          const all = Array.from(document.querySelectorAll('[data-testid=loop-goal]'));
+          const t = all.filter((e) => { const b = e.getBoundingClientRect();
+                                        return b.width > 4 && b.height > 4; }).pop();
+          if (!t) return 'no textarea';
+          const d = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+          if (!d || !d.set) return 'no value setter';
+          d.set.call(t, %G%);
+          t.dispatchEvent(new Event('input', { bubbles: true }));
+          return 'typed';
+        })()""".replace('%G%', json.dumps(GOAL_A)))
+        how_save, _ = click_visible_loop('save')
+        time.sleep(1.2)
+        saved_a = visible_loop_card_value()
+        stored_a = cdp.eval(r"""(() => localStorage.getItem('goose.loop.lastGoal.' + %S%))()"""
+                            .replace('%S%', json.dumps(sid_ga)))
+        ok_gb, sid_gb = send_in_a_new_chat('Remember the word KAY. Reply OK.')
+        wait_idle('before opening chat B loop card', 140)
+        how_b, _ = click_visible_loop('toggle')
+        time.sleep(1.5)
+        card_b = visible_loop_card_value()
+        unkeyed = cdp.eval(r"""(() => localStorage.getItem('goose.loop.lastGoal'))()""")
+        note('loop-goal-is-per-chat',
+             saved_a == GOAL_A and card_b == '' and unkeyed is None and bool(stored_a),
+             f'chatA_card={str(saved_a)[:30]!r} chatA_key_stored={bool(stored_a)} '
+             f'chatB_card={str(card_b)[:30]!r} unkeyed_global={unkeyed!r} typed={typed} '
+             f'{how_a} {how_save} {how_b}')
+
         # ---- 'this "goose" logo points to goose website and is in the way of stuff. simply find and delete
+
         # it.' It was an <a href=https://goose-docs.ai> absolutely positioned top-right at z-[60], i.e. on
         # top of the Chat-files button. Two claims: it is gone, and the button under it can actually be hit.
         # 'covered' is only a claim about the WATERMARK while nothing else is open. The Chat-files drawer is

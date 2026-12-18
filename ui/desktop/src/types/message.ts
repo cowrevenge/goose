@@ -191,6 +191,10 @@ export type MessageMetadata = {
   steer?: boolean;
   usage?: MessageUsage | null;
   userVisible: boolean;
+  /** We painted this user message from the composer; later chunks naming the same text are the worker
+   *  echoing it back, not new content. Set by the adapter when it recognises its own echo, so the
+   *  judgement survives the moment the message adopts the worker's id. */
+  localUserEcho?: boolean;
 };
 
 export type MessageContent =

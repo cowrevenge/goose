@@ -37,6 +37,11 @@ export function applyContentChunk(
   }
 
   const messageId = update.messageId ?? gooseMeta.messageId;
+  // Remember the un-ided local echo BEFORE the match, because findMessageForChunk below CLAIMS it
+  // (it assigns the worker's id to the pending message) and afterwards I cannot tell 'this message is
+  // ours' from 'this message came from the worker'.
+  const pendingUserEcho = role === 'user' ? lastMergeableMessageWithRole(state, 'user') : undefined;
+  const echoHadNoId = !!pendingUserEcho && !pendingUserEcho.id;
   const existing = findMessageForChunk(state, role, messageId, gooseMeta.created);
 
   if (existing) {
@@ -64,6 +69,22 @@ export function applyContentChunk(
       return messagesChangeWithLocalSteerConfirmation(state, existing, gooseMeta.steer);
     }
 
+    // The composer paints what the user typed immediately; the worker then streams the SAME prompt back
+    // as a user_message_chunk. A user message arrives complete, not tokenised, so when the text we are
+    // handed is already the whole text of that message, appending it is what showed staff their own
+    // message twice inside one bubble (measured on the box 2026-12-18: goose's own store holds the text
+    // ONCE, so this was never a backend write). Where we just adopted an un-ided local echo the chunk
+    // may also arrive in pieces, and each piece is already inside the text we painted - a piece that
+    // adds nothing is dropped, not appended.
+    if (role === 'user' && content.type === 'text' && content.text && existing === pendingUserEcho) {
+      const have = messagePlainText(existing);
+      const ours = echoHadNoId || existing.metadata?.localUserEcho === true;
+      if (ours && (have.trim() === content.text.trim() || have.includes(content.text))) {
+        if (existing.metadata) existing.metadata.localUserEcho = true;
+        return messagesChangeWithLocalSteerConfirmation(state, existing, gooseMeta.steer);
+      }
+    }
+
     if (lastContent?.type === 'text' && content.type === 'text') {
       lastContent.text += content.text;
     } else if (content.type === 'image' && hasImageContent(existing, content)) {
@@ -74,6 +95,19 @@ export function applyContentChunk(
 
     return messagesChangeWithLocalSteerConfirmation(state, existing, gooseMeta.steer);
   } else {
+    // ...or the ids never matched at all. The local echo has ITS id (createUserMessage assigns one) and
+    // the worker's chunk carries the worker's, so without this the echo becomes a SECOND user message
+    // and turn grouping paints it under the first - the same doubled bubble seen from the other side.
+    const echo =
+      role === 'user' && content.type === 'text' && content.text.trim()
+        ? repeatedLocalUserEcho(state, content.text)
+        : undefined;
+    if (echo) {
+      if (messageId && !echo.id) echo.id = messageId;
+      if (echo.metadata) echo.metadata.localUserEcho = true;
+      return messagesChangeWithLocalSteerConfirmation(state, echo, gooseMeta.steer);
+    }
+
     const message: Message = {
       ...(messageId ? { id: messageId } : {}),
       role,
@@ -186,6 +220,28 @@ export function findMessageForChunk(
   }
 
   return undefined;
+}
+
+/** The text of a message, joined across its text blocks. */
+function messagePlainText(message: Message): string {
+  return message.content
+    .filter((block) => block.type === 'text')
+    .map((block) => (block.type === 'text' ? block.text : ''))
+    .join('');
+}
+
+/** The last user message, if it already says exactly this. That is our own composer echo being streamed
+ *  back by the worker, not a second thing the user said. */
+function repeatedLocalUserEcho(state: AdapterState, text: string): Message | undefined {
+  const last = state.messages[state.messages.length - 1];
+  if (!last || last.role !== 'user') {
+    return undefined;
+  }
+  if (last.metadata?.userVisible === false) {
+    return undefined;
+  }
+  const have = messagePlainText(last);
+  return have.trim() !== '' && have.trim() === text.trim() ? last : undefined;
 }
 
 function lastMergeableMessageWithRole(

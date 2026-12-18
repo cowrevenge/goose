@@ -1,5 +1,5 @@
 import { Repeat } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { acpGetSessionListItem, acpSetSessionGrind } from '../../acp/sessions';
 import { defineMessages, useIntl } from '../../i18n';
 import { cn } from '../../utils';
@@ -35,24 +35,31 @@ const i18n = defineMessages({
 
 const LAST_GOAL_KEY = 'goose.loop.lastGoal';
 
+/** Read THIS chat's loop draft. Nothing else - that is the whole point of this function.
+ *
+ *  An earlier build also wrote an UNKEYED copy on every save and seeded any chat that had no key of
+ *  its own from it, so a goal typed for one job appeared in every other chat: measured 2026-12-18, a
+ *  brand-new WebUI chat opened the Loop card pre-filled with another project's goal ('make judged gold
+ *  the real number for pandora_xi, then take out the 32-bit layout'). The goal that actually RUNS the
+ *  loop has always lived in the session (`grind`, read over ACP), so the unkeyed copy was never
+ *  load-bearing - only a leak. Read the per-chat key alone, and delete the stale global when we see it
+ *  so an old profile cannot bring it back.
+ */
 function readLastGoal(sessionId: string): string {
   try {
-    return (
-      localStorage.getItem(`${LAST_GOAL_KEY}.${sessionId}`) ??
-      localStorage.getItem(LAST_GOAL_KEY) ??
-      ''
-    );
+    if (localStorage.getItem(LAST_GOAL_KEY) !== null) {
+      localStorage.removeItem(LAST_GOAL_KEY);
+    }
+    return localStorage.getItem(`${LAST_GOAL_KEY}.${sessionId}`) ?? '';
   } catch {
     return '';
   }
 }
 
+/** Store THIS chat's draft. An empty goal clears this chat only; no other chat is touched. */
 function saveLastGoal(sessionId: string, goal: string) {
   try {
     localStorage.setItem(`${LAST_GOAL_KEY}.${sessionId}`, goal);
-    // An empty goal clears this chat only. The unkeyed copy is the fallback a new chat starts
-    // from, so overwriting it with '' would silently wipe that convenience for every chat.
-    if (goal) localStorage.setItem(LAST_GOAL_KEY, goal);
   } catch {
     // Only a convenience; the goal itself lives in the session.
   }
@@ -74,11 +81,22 @@ export function LoopToggle({ sessionId, isLoading, onStartIdle }: LoopToggleProp
   const [error, setError] = useState<string | null>(null);
   // The goal already stored for this chat; Save is offered only when the draft differs from it.
   const [storedGoal, setStoredGoal] = useState<string | null>(null);
+  // The card can be opened before acpGetSessionListItem answers, and then it would be showing a local
+  // draft while the loop is actually running the SESSION's goal. Track whether the card is up and
+  // whether staff have touched the box, so the answer can correct the card without stomping a typing
+  // session. (The goal that runs the loop is always the session's - the local key is only a draft.)
+  const openRef = useRef(false);
+  const touchedRef = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
       const item = await acpGetSessionListItem(sessionId);
-      setGrind(item.grind ?? null);
+      const g = item.grind ?? null;
+      setGrind(g);
+      if (openRef.current && !touchedRef.current && g !== null) {
+        setDraft(g);
+        setStoredGoal(g);
+      }
     } catch {
       // Leave the last known state; the next turn end refreshes again.
     }
@@ -96,8 +114,10 @@ export function LoopToggle({ sessionId, isLoading, onStartIdle }: LoopToggleProp
 
   const onOpenChange = (next: boolean) => {
     setOpen(next);
+    openRef.current = next;
     setError(null);
     if (next) {
+      touchedRef.current = false;
       const seeded = grind ?? readLastGoal(sessionId);
       setDraft(seeded);
       setStoredGoal(seeded);
@@ -175,7 +195,10 @@ export function LoopToggle({ sessionId, isLoading, onStartIdle }: LoopToggleProp
           placeholder={intl.formatMessage(i18n.goalPlaceholder)}
           value={draft}
           readOnly={on}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => {
+            touchedRef.current = true;
+            setDraft(event.target.value);
+          }}
           // The menu's typeahead would otherwise eat keystrokes.
           onKeyDown={(event) => event.stopPropagation()}
         />
