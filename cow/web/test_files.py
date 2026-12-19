@@ -355,6 +355,13 @@ def main():
     note('delete-of-a-goose-state-file-is-refused',
          backend.delete_user_file(user, os.path.join(homes, user, 'data', 'sessions', 'sessions.db')) is None,
          'a file that was listed is not the same thing as a file that is safe to remove')
+    # 11. the harness rules file is ours, not the chat's output (gateway writes it into <home>/config, but a
+    #     stray one in a chat folder must never read as 'what this chat produced')
+    with open(os.path.join(mix_folder, 'AGENTS.md'), 'w', encoding='utf-8') as fh:
+        fh.write('# rules\n')
+    after_agents = [r['name'] for r in backend.list_user_files(user, session=mix)]
+    note('a-stray-agents-md-is-not-listed-as-chat-output',
+         not any(n.lower() == 'agents.md' for n in after_agents), str(after_agents))
 
     print()
     print('VERDICT', 'FILES OK' if not FAILS else f'FILES BROKEN: {FAILS}')

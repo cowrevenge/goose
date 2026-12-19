@@ -246,6 +246,82 @@ def profile_of(path):
     return p or None
 
 
+def ensure_agents_rules(home):
+    """Put the harness rule in the place goose already reads on EVERY request: <home>/config/AGENTS.md.
+
+    Shane, 19 Dec, pasted the rule and said it is an ALL requirement: 'they're fenced code blocks in
+    Markdown, one command per block under numbered steps. The box and copy button aren't from the AI. It only
+    writes plain text, and the chat app draws the rest... Put the rule in the system prompt or a rules file
+    (CLAUDE.md, AGENTS.md) that the harness sends with every request.'
+
+    Two facts decided the placement, both read from this tree rather than assumed:
+      * goose loads a global hints file from its config dir (crates/goose/src/hints/load_hints.rs:232
+        global_hint_paths -> Paths::in_config_dir('AGENTS.md')), and Paths::config_dir() honours
+        GOOSE_PATH_ROOT (crates/goose/src/config/paths.rs:41-48) - which is exactly the home we set per
+        user+profile. So one file per home covers every chat that home runs, with no per-chat writes and no
+        AGENTS.md littering the chat folder (where it would show up in the Outputs rail as something the
+        agent 'produced').
+      * the small local fleets we run copy a SAMPLE more reliably than they follow a description
+        ('Keep the example in there'), so the rule below carries his example verbatim.
+
+    Ours to refresh, not to own: a file carrying our marker is rewritten when the rule changes, and a file a
+    human wrote themselves (no marker) is left completely alone.
+    """
+    cfg_dir = os.path.join(home, 'config')
+    path = os.path.join(cfg_dir, AGENTS_RULES_FILENAME)
+    try:
+        if os.path.isfile(path):
+            with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+                now = fh.read()
+            if AGENTS_RULES_MARKER not in now:
+                log(f'agents rules left alone (written by a human): {path}')
+                return False
+            if now == AGENTS_RULES_TEXT:
+                return False
+        os.makedirs(cfg_dir, exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(AGENTS_RULES_TEXT)
+        log(f'agents rules written: {path} ({len(AGENTS_RULES_TEXT)} bytes)')
+        return True
+    except OSError as e:
+        # a rules file is polish; a home that cannot take one must still start a chat
+        log(f'agents rules skipped for {home}: {e!r}')
+        return False
+
+
+AGENTS_RULES_FILENAME = 'AGENTS.md'
+AGENTS_RULES_MARKER = '# written by cow/web/gateway.py'
+AGENTS_RULES_TEXT = AGENTS_RULES_MARKER + ' - the team rule for how to give a person a command.\n' + '''
+## Commands for the user to run
+
+- Put every command the user should run in its own fenced code block, with a
+  language tag (powershell, bash).
+- One step per block. Never put two steps in one block.
+- Number the steps. Above each block, write one short line saying what it does.
+- The block holds only the runnable command: no prompt characters, comments,
+  output or placeholders.
+- Write every command out in full. Never say "same as above with -Apply".
+- Order: extract, dry run, apply. Apply is always its own step and says
+  "only if the dry run ends clean".
+- Use inline `code` for file names and flags in a sentence, never for a
+  command the user should run.
+
+Example:
+
+1. Dry run:
+
+```powershell
+pwsh "$HOME\\Downloads\\<kit>\\<kit>.ps1"
+```
+
+2. Apply, only if the dry run ends clean:
+
+```powershell
+pwsh "$HOME\\Downloads\\<kit>\\<kit>.ps1" -Apply
+```
+'''
+
+
 def provision_home(home, spec, user=None, profile=None):
     """Give a fresh goose home the tools staff need, so 'run a command' is a real tool call.
 
@@ -381,6 +457,7 @@ def worker_for(user, env_extra=None, key=None, home=None, profile=None):
         if home != os.path.join(STATE['homes'], user):
             link_shared_sessions(home, user)
         provision_home(home, STATE.get('provision') or {}, user=user, profile=profile)
+        ensure_agents_rules(home)   # the command-format rule goose sends with every request
         port = free_port()
         key_secret = 'goose-acp-' + secrets.token_urlsafe(24).replace('-', 'x').replace('_', 'x')[:32]
         env = dict(os.environ)

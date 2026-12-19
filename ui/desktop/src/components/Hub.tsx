@@ -26,7 +26,7 @@ import {
   selectNextChatExtensions,
   type NextChatExtensionDraft,
 } from '../utils/nextChatExtensions';
-import { formatAcpError } from '../acp/errors';
+import { formatAcpError, isTransportFailure } from '../acp/errors';
 import { toastError } from '../toasts';
 import { formatClockDisplay } from '../utils/timeUtils';
 import { acpGetLiveVoiceAvailability } from '../acp/liveVoice';
@@ -161,9 +161,23 @@ export default function Hub({
       const dir = userSelectedWorkingDirRef.current
         ? workingDir
         : await getEffectiveWorkingDir(initialWorkingDir);
-      const session = await createSession(dir, sessionOptions);
-      setNextChatExtensionDraft(null);
-      return session;
+      // One quiet retry when the request never reached the server. A cold goose worker can take tens of
+      // seconds to answer session/new, and a browser fetch that trips over that window is the failure that
+      // used to surface as a toast staff could not read - so try once more before bothering them with it.
+      // A server-side error (a JSON-RPC message) is NOT retried: the box answered, answering twice is the
+      // box's choice, and re-sending a prompt that already failed risks running it twice.
+      try {
+        const session = await createSession(dir, sessionOptions);
+        setNextChatExtensionDraft(null);
+        return session;
+      } catch (firstError) {
+        if (!isTransportFailure(firstError)) throw firstError;
+        console.warn('session/new did not reach the server; retrying once', firstError);
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        const session = await createSession(dir, sessionOptions);
+        setNextChatExtensionDraft(null);
+        return session;
+      }
     } catch (error) {
       console.error('Failed to create session:', error);
       toastError({ title: "Couldn't start chat", msg: formatAcpError(error) });

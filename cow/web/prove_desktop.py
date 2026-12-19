@@ -2740,6 +2740,83 @@ def main():
         print('  .. delete arm full detail:', deleted_detail[:900], flush=True)
         note('delete-chat-removes-it-server-side', deleted_ok, deleted_detail or clicked[:120])
 
+        # ---- the per-run summary has to live IN THE TEXT (Shane, 19 Dec: 'this should be in the TEXT and
+        # not in the window. so that you can scroll up and find out which text produced a file. AND click
+        # downloadable'). WHERE is the claim, so this arm is not satisfied by the old fixed strip: the
+        # conversation ScrollArea carries [data-drop-zone], and the card must be inside it.
+        go_hub('the per-turn file card')
+        card_mark = f'perturncard-{int(time.time())}'
+        card_sent = cdp.eval(r"""(async () => {
+          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+          try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [])); }
+          catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+        })()""".replace('%TXT%', json.dumps(
+            f'Use your shell to run exactly: echo hello > {card_mark}.txt && ls {card_mark}.txt '
+            'Then tell me the file name.')))
+        m_sid = re.search(r'started=([A-Za-z0-9_:.-]+)', str(card_sent or ''))
+        if m_sid:
+            try:
+                cdp.send('Page.navigate',
+                         {'url': f'{a.url.rstrip("/")}/#/pair?resumeSessionId={m_sid.group(1)}'})
+                time.sleep(4)
+            except Exception:
+                pass
+        card_ok = False
+        card_detail = f'no card seen (send={str(card_sent)[:60]})'
+        deadline_card = time.time() + 240
+        while time.time() < deadline_card:
+            time.sleep(4)
+            cards = json.loads(cdp.eval(r"""(() => {
+              const out = [];
+              for (const t of document.querySelectorAll('[data-testid=web-turn-outputs]')) {
+                out.push({ text: (t.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+                           in_conversation: !!t.closest('[data-drop-zone]'),
+                           links: t.querySelectorAll('a').length });
+              }
+              return JSON.stringify(out); })()""") or '[]')
+            if cards:
+                card_ok = any(c.get('in_conversation') and card_mark in str(c.get('text'))
+                              and int(c.get('links') or 0) > 0 for c in cards)
+                card_detail = f'cards={cards}'
+                if card_ok:
+                    break
+        note('per-run-file-card-lives-in-the-transcript', card_ok, card_detail)
+
+        # ---- the reference behaviour he called an ALL requirement: commands the user runs arrive as fenced
+        # code blocks with a copy button. This is the end-to-end half - the harness rule (gateway
+        # AGENTS.md) plus MarkdownContent drawing the box and the button, in the browser, from a real model.
+        # It can say NO in either direction: no block (the model ignored the rule) or a block without the
+        # button (the UI is not drawing it), and the detail prints which.
+        go_hub('the fenced command blocks')
+        fence_prompt = ('I have a kit at $HOME\\Downloads\\kit-999.zip and the script is '
+                        '$HOME\\Downloads\\kit-999\\kit-999.ps1. Tell me exactly what to run: three '
+                        'numbered steps, one command per step, each command in its own fenced code block '
+                        'with a language tag.')
+        cdp.eval(r"""(async () => {
+          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+          try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [])); }
+          catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+        })()""".replace('%TXT%', json.dumps(fence_prompt)))
+        fence_ok = False
+        fence_detail = 'no code block in the conversation yet'
+        deadline_fence = time.time() + 240
+        while time.time() < deadline_fence:
+            time.sleep(4)
+            blocks = json.loads(cdp.eval(r"""(() => {
+              const zone = document.querySelector('[data-drop-zone]') || document.body;
+              const pres = Array.from(zone.querySelectorAll('pre'));
+              const copy = zone.querySelectorAll('[data-testid=markdown-copy-code]');
+              return JSON.stringify({ pres: pres.length,
+                                      copy: copy.length,
+                                      sample: pres.length ? (pres[0].innerText || '').replace(/\s+/g, ' ').trim().slice(0, 90) : '' });
+            })()""") or '{}')
+            if int(blocks.get('pres') or 0) > 0:
+                fence_ok = int(blocks.get('copy') or 0) >= 1
+                fence_detail = str(blocks)
+                if fence_ok:
+                    break
+        note('commands-render-as-fenced-blocks-with-a-copy-button', fence_ok, fence_detail)
+
         cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
                               if (i) i.value = ''; return 'cleared'; })()""")
 

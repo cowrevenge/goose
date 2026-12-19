@@ -212,6 +212,7 @@ const CodeBlock = memo(function CodeBlock({
     <div className="relative group w-full" dir="ltr">
       <button
         onClick={handleCopy}
+        data-testid="markdown-copy-code"
         className="absolute right-2 bottom-2 p-1.5 rounded-lg bg-gray-700/50 text-gray-300 font-sans text-sm
                  opacity-0 group-hover:opacity-100 transition-opacity duration-200
                  hover:bg-gray-600/50 hover:text-gray-100 z-10"

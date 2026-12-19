@@ -66,7 +66,53 @@ export function formatAcpError(error: unknown): string {
   if (error instanceof RequestError && error.code === AUTH_REQUIRED_CODE) {
     return 'Sign in to your provider, then try again.';
   }
-  return errorMessage(error);
+  // A browser fetch that cannot reach the server does not reject with an Error - it rejects with a
+  // ProgressEvent, which has no message, so the old path fell through to String(err) and staff were shown
+  // "Couldn't start chat  [object Event]" (Shane, 19 Dec, on the web app). An Event is not something a
+  // person can act on: name the failure, say what to check, and keep their message.
+  if (isTransportFailure(error)) {
+    return transportMessage(error);
+  }
+  const message = errorMessage(error);
+  if (!message || message === '[object Event]' || /^\[object /.test(message)) {
+    return transportMessage(error);
+  }
+  return message;
+}
+
+/**
+ * Did the request fail to reach the server (as opposed to the server answering with an error)?
+ * Anything with an Event shape, and the fetch/TypeError network spellings, count. A JSON-RPC error with a
+ * real message does NOT - that is the server talking, and its message is worth showing.
+ */
+export function isTransportFailure(error: unknown): boolean {
+  if (typeof Event !== 'undefined' && error instanceof Event) {
+    return true;
+  }
+  if (error instanceof TypeError) {
+    return /fetch|network|load failed|terminated/i.test(error.message || '');
+  }
+  if (!isRecord(error)) {
+    return false;
+  }
+  const type = (error as Record<string, unknown>).type;
+  const hasMessage = 'message' in error && typeof (error as Record<string, unknown>).message === 'string';
+  return (
+    typeof type === 'string' &&
+    ['error', 'timeout', 'offline'].includes(type) &&
+    !hasMessage &&
+    !('code' in error)
+  );
+}
+
+export function transportMessage(error: unknown): string {
+  const offline =
+    typeof navigator !== 'undefined' && (navigator as { onLine?: boolean }).onLine === false;
+  if (offline) {
+    return 'You appear to be offline - the chat could not reach the box. Reconnect and press send again; your message is still here.';
+  }
+  void error;
+  return 'The box did not answer, so the chat could not start. Check that the gateway is running, then try again - press send once more and your message is still here.';
 }
 
 interface AcpJsonRpcError {

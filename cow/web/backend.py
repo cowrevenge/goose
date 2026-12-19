@@ -1454,7 +1454,10 @@ FILE_SKIP_DIRS = {'config', 'data', 'state', 'logs', '.git', 'node_modules', '__
                   '.venv', 'venv', '.cache', '.cargo', 'target'}
 # and not the files goose keeps at the TOP of a home either (they are provider state, not the user's work)
 FILE_SKIP_ROOT = {'config.yaml', 'config.yml', 'config.toml', 'sessions.db', 'sessions.db-wal',
-                  'sessions.db-shm', 'goose.log'}
+                  'sessions.db-shm', 'goose.log',
+                  # the harness rule goose loads (gateway writes it into <home>/config). If a person or an
+                  # agent ever puts one in a chat folder it is still not something the chat 'produced'.
+                  'agents.md'}
 TEXT_SUFFIXES = {'.txt', '.md', '.csv', '.tsv', '.log', '.json', '.jsonl', '.yaml', '.yml', '.xml',
                  '.ini', '.conf', '.cfg', '.toml', '.py', '.js', '.ts', '.tsx', '.jsx', '.rs', '.c',
                  '.h', '.cpp', '.hpp', '.go', '.sh', '.bash', '.sql', '.html', '.css', '.env',

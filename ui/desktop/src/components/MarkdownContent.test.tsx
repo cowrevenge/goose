@@ -206,6 +206,11 @@ console.log('Hello, World!');
       // It should get the same hover "copy" button that tagged code blocks
       // get, since it now renders through the shared CodeBlock component.
       expect(preElements[0].querySelector('[data-testid="copy-icon"]')).toBeInTheDocument();
+      // The copy control is the whole reason the reference look works for staff, and a browser control has
+      // to be able to point at it: it sits on the block's wrapper (opacity-0 until hover), so assert it as a
+      // sibling of the pre, not inside it.
+      const wrapper = preElements[0].closest('div') as HTMLElement | null;
+      expect(wrapper?.querySelector('[data-testid="markdown-copy-code"]')).toBeInTheDocument();
     });
   });
 
