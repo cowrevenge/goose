@@ -534,6 +534,34 @@ them too. Each ships with a test that can say NO.
 | 'loop goals. should be PER CHAT' | every save wrote a per-chat key **and** an unkeyed `goose.loop.lastGoal`, and any chat that had never saved one fell back to that global - so one project's grind seeded every other chat | per-chat only; the stale global is deleted on sight; and if the session's own grind arrives while the card is open and untouched, the card shows the **session's** goal, so the card can no longer contradict the loop it controls | `LoopToggle.test.tsx` (10 arms, incl. 'chat A saves, chat B opens empty' and 'a stale global does not seed a new chat') + the browser arm `loop-goal-is-per-chat` |
 | 'Thinking appear be under TWO collapses for no real reasons ... it should be long / short / short so the user can collapse the whole thing' | `TurnRun` wrapped the run in a **'Thought'** group and `ThinkingStepRow` put its **own** 'Thinking' header around the same text | a thinking-only run renders **bare** into the open group (`bare={run.steps.every((s) => s.kind !== 'tool')}`): one click folds everything, and the text keeps arriving in short blocks as it streams. A run with tool calls keeps its per-step header, where the extra level carries meaning | `TurnRun.test.tsx` asserts NO 'Thinking' button inside a 'Thought' group and that folding sets `aria-expanded=false`; the browser arm `reasoning-folds-once` asserts the invariant across every mounted chat |
 
+### Where the output of a run lives: an Outputs rail and a per-run summary (19 Dec)
+
+He sent a screenshot of the target UI (Claude) and said **'we want the bottom summary of produced files in
+that run, and a right side collapse of all files in the chat ... (do not cover the admin button... so put
+admin left of if slighly)'**. Two different asks, so two components - both web-only, both reading the **same**
+endpoint (`GET /api/files?session=`) as the chat-files overlay, so the three views cannot disagree.
+
+| surface | component | what it promises | the measured proof |
+| --- | --- | --- | --- |
+| right rail, all files in this chat | `ui/desktop/src/web/WebOutputsRail.tsx` | lists the chat's files with name + uppercase type + a download that carries the session; collapses to an edge strip; footer count and bytes; refreshes every 8s and says **why** it is empty via `data-last-status` / `data-last-error` | docked `x=1122 w=260 h=854`, `rows=['testymctest.txt TXT']`, `data-session` names the chat it answered, telemetry `{count:'1', status:'200'}` |
+| bottom strip, files THIS run produced | `ui/desktop/src/web/WebTurnOutputs.tsx` | only files whose mtime is at or after the **last user message's `created`** - 'this run' is the turn's own boundary, never 'files that happen to exist'; renders **nothing** when the turn produced none, because an empty box with a confident title teaches people to ignore it | `'THIS RUN PRODUCED testymctest.txt TXT'` at `x=539 y=640`, `above_composer=True` |
+| the button that must not be covered | `ui/desktop/src/web/WebAdminLauncher.tsx` | Team sits off the rail's own CSS variable (`[right:calc(var(--web-outputs-w,0px)+96px)]`), so one source of truth moves it in both rail states | Team `x=996`, Chat files `x=1076`, rail `x=1122`: all clickable, `admin_over_files=False`, `admin_over_rail=False` |
+
+`BaseChat`'s chat view became a flex **row** with the rail as a sibling so the rail takes layout space
+instead of stacking over the transcript. Tests: `WebOutputsRail.test.tsx` (5 arms) +
+`WebTurnOutputs.test.tsx` (3 arms) - both set `__GOOSE_WEB__` **before** a dynamic `await import` of the
+component, or `WEB.filePanel` is false and every arm passes vacuously.
+
+The instrument is `cow/web/tools/admin_button_where.py`: it drives a **real** turn that writes a file
+(`seq 1 100 > testymctest.txt`), opens the chat it just created (`/#/pair?resumeSessionId=`), then requires
+the rail to name the file **and** the bottom strip to name it, with no overlaps - `VERDICT MATCHES THE
+REFERENCE`. Two traps it now avoids: `querySelector` returns the **hidden duplicate mounts** (one `BaseChat`
+per open chat, under `absolute inset-0 hidden`, reported `0x0`), so every selector picks the **largest
+laid-out** match; and the rail mounts **before** the turn writes anything, so breaking the wait loop on
+'the answer text mentions the file' read an empty rail as a product bug - it waits for the file in the
+**rail rows** with a 40s floor. It also deletes the chat it created (`cleanup_control_chats`), because a
+control that litters gets turned off.
+
 ### A refused sign-in must not be a dead end (18 Dec 22:25)
 
 He screenshotted `10.0.0.93/oidc/callback?state=...` saying **'Sign-in did not complete'**. The journal
