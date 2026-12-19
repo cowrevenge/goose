@@ -9,8 +9,19 @@ Then: python run_ctl.py --poll
 Direct: python tools/desktop_tests.py            (prints the tail and exits with vitest's code)
 """
 import os
+import re
 import subprocess
 import sys
+
+# The report lines carry ANSI colour and box glyphs; printing them to a cp1252 console raised
+# UnicodeEncodeError AFTER a passing run (measured: 'charmap codec can't encode characters in position
+# 5-11' on a line that said nothing but 'Test Files 140 passed'). Replace, never raise.
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 DESKTOP = os.environ.get('DESKTOP_DIR', r'C:\goose-src\ui\desktop')
 OUT = os.environ.get('OUT', os.path.join(DESKTOP, 'vitest-full.log'))
@@ -33,7 +44,7 @@ def main():
     text = open(OUT, encoding='utf-8', errors='replace').read()
     for line in text.splitlines():
         if any(k in line for k in ('Test Files', 'Tests ', 'FAIL')):
-            print(line.strip()[:200], flush=True)
+            print(ANSI.sub('', line).strip()[:200], flush=True)
     print(f'full report: {OUT}')
     print('VERDICT DESKTOP TESTS OK' if rc == 0 else f'VERDICT DESKTOP TESTS BROKEN rc={rc}')
     return rc

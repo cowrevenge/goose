@@ -4,7 +4,7 @@ import { ChatState } from '../../types/chatState';
 import type { Session } from '../../types/session';
 import { acpChatSessionController } from '../chatSessionController';
 import { acpChatSessionActions, acpChatSessionStore } from '../chatSessionStore';
-import { acpPromptSession } from '../prompt';
+import { acpCancelPrompt, acpPromptSession } from '../prompt';
 import { acpTruncateSessionConversation } from '../sessions';
 
 // The store is NOT mocked here: the gate that decides whether an edit is accepted reads the real
@@ -71,6 +71,15 @@ async function seed(messages: Message[]) {
   acpChatSessionActions.setMessages(SESSION_ID, messages);
 }
 
+/** What the real in-flight turn does when the cancel lands: it dies and clears the cancellation, which
+ *  is what releases waitForPromptCancellation. A mocked cancel that only resolves leaves the edit waiting
+ *  on a turn that never noticed, so the test has to speak for the model. */
+function makeCancelKillTheTurn(attemptId: string) {
+  vi.mocked(acpCancelPrompt).mockImplementation(async () => {
+    acpChatSessionActions.clearPromptCancellation(SESSION_ID, attemptId);
+  });
+}
+
 describe('edit in place after a finished turn', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -93,26 +102,77 @@ describe('edit in place after a finished turn', () => {
     expect(messages.map((m) => m.role)).toEqual(['user']);
     expect((messages[0].content[0] as { text?: string }).text).toBe('edited');
     expect(acpPromptSession).toHaveBeenCalled();
+    // an idle chat has nothing to stop: a cancel here would mean we cancelled a turn that already ended
+    expect(acpCancelPrompt).not.toHaveBeenCalled();
   });
 
-  it('does not lose the edit when the session still looks busy', async () => {
+  it('STOPS a running turn and runs the edit, instead of erroring', async () => {
+    // The staff ask (20 Dec): 'edit in place, STOPS the current chat and runs, instead of erroring'.
+    // Before this the save threw 'stop the reply and try again' and the typed text depended on the view
+    // still being mounted. This is a live turn: Streaming with an active attempt.
     await seed([userMessage('u1', 'original', 100), assistantMessage('a1', 'reply', 101)]);
+    acpChatSessionActions.startPromptAttempt(SESSION_ID, 'attempt-live');
+    expect(acpChatSessionStore.getSnapshot(SESSION_ID)?.chatState).toBe(ChatState.Streaming);
+    makeCancelKillTheTurn('attempt-live');
 
-    // a prompt attempt left open (a loop, a steer, or a finish that did not match) keeps the
-    // session out of Idle
-    acpChatSessionActions.startPromptAttempt(SESSION_ID, 'attempt-stuck');
+    await acpChatSessionController.updateMessage(SESSION_ID, 'u1', 'edited', 'edit', [], options);
 
-    const promise = acpChatSessionController.updateMessage(
-      SESSION_ID,
-      'u1',
-      'edited',
-      'edit',
-      [],
-      options
-    );
+    expect(acpCancelPrompt).toHaveBeenCalledWith(SESSION_ID);
+    expect(acpTruncateSessionConversation).toHaveBeenCalledWith(SESSION_ID, 100);
+    const messages = acpChatSessionStore.getSnapshot(SESSION_ID)?.messages ?? [];
+    expect(messages.map((m) => m.role)).toEqual(['user']);
+    expect((messages[0].content[0] as { text?: string }).text).toBe('edited');
+    expect(acpPromptSession).toHaveBeenCalled();
+  });
 
-    await expect(promise).rejects.toThrow(/not idle|busy|active/i);
-    // and nothing was destroyed while it was unclear whether the edit could go through
+  it('retries a cancel that fails once (the socket being mid-chunk is not a hung prompt)', async () => {
+    await seed([userMessage('u1', 'original', 100), assistantMessage('a1', 'reply', 101)]);
+    acpChatSessionActions.startPromptAttempt(SESSION_ID, 'attempt-flaky');
+    let calls = 0;
+    vi.mocked(acpCancelPrompt).mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('socket busy');
+      acpChatSessionActions.clearPromptCancellation(SESSION_ID, 'attempt-flaky');
+    });
+
+    await acpChatSessionController.updateMessage(SESSION_ID, 'u1', 'edited', 'edit', [], options);
+
+    expect(calls).toBe(2);
+    expect(acpTruncateSessionConversation).toHaveBeenCalledWith(SESSION_ID, 100);
+    expect(acpPromptSession).toHaveBeenCalled();
+  });
+
+  it('gives up WITHOUT destroying anything when the turn will not stop', async () => {
+    // This is the arm that keeps the retry honest: past the bound we must leave the chat exactly as it
+    // was - the running turn still streaming, nothing truncated - and the message must say the text is kept.
+    await seed([userMessage('u1', 'original', 100), assistantMessage('a1', 'reply', 101)]);
+    acpChatSessionActions.startPromptAttempt(SESSION_ID, 'attempt-stubborn');
+    vi.mocked(acpCancelPrompt).mockRejectedValue(new Error('no route to worker'));
+
+    await expect(
+      acpChatSessionController.updateMessage(SESSION_ID, 'u1', 'edited', 'edit', [], options)
+    ).rejects.toThrow(/edit is still here/i);
+
+    expect(acpTruncateSessionConversation).not.toHaveBeenCalled();
+    expect(acpPromptSession).not.toHaveBeenCalled();
+    // the cancellation was rolled back, so the live turn is live again rather than half-stopped
+    const snap = acpChatSessionStore.getSnapshot(SESSION_ID);
+    expect(snap?.activePromptAttemptId).toBe('attempt-stubborn');
+    expect(snap?.chatState).toBe(ChatState.Streaming);
+  });
+
+  it('refuses a load that has nothing to cancel, and says why', async () => {
+    // Not idle, but no prompt attempt of ours: a session load/replay. There is no turn to stop, so the
+    // only honest answer is to wait - and it must not reach for a cancel it does not own.
+    await seed([userMessage('u1', 'original', 100), assistantMessage('a1', 'reply', 101)]);
+    acpChatSessionActions.clearActivePromptAttempt(SESSION_ID);
+    acpChatSessionActions.setChatState(SESSION_ID, ChatState.LoadingConversation);
+
+    await expect(
+      acpChatSessionController.updateMessage(SESSION_ID, 'u1', 'edited', 'edit', [], options)
+    ).rejects.toThrow(/settling/i);
+
+    expect(acpCancelPrompt).not.toHaveBeenCalled();
     expect(acpTruncateSessionConversation).not.toHaveBeenCalled();
   });
 });

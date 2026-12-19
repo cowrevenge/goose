@@ -485,11 +485,34 @@ def chrome_exe():
 
 class Cdp:
     def __init__(self, ws_url):
-        import websockets.sync.client as wsc
-        self._w = wsc.connect(ws_url, max_size=None)
+        self._ws_url = ws_url
         self._id = 0
+        self._connect()
 
-    def send(self, method, params=None, timeout=30):
+    def _connect(self):
+        import websockets.sync.client as wsc
+        # ping_interval=None. The renderer is legitimately busy for minutes while a model turn streams,
+        # and websockets' default keepalive (ping every 20s, close if no pong in 20s) then tears the
+        # socket down with 'keepalive ping timeout'. Every arm downstream fails with a None while THE PAGE
+        # IS FINE - measured on the switch arms ('chip not clickable (None)'), which read as product bugs.
+        # Our own recv(timeout=...) already bounds every call, so the keepalive buys nothing here.
+        self._w = wsc.connect(self._ws_url, max_size=None, ping_interval=None, close_timeout=5)
+
+    def _reconnect(self):
+        try:
+            self._w.close()
+        except Exception:
+            pass
+        self._connect()
+        # A fresh socket is a fresh CDP session: replay whatever enables the run asked for, or the
+        # reconnect silently breaks every DOM/Input call that follows it.
+        for method in getattr(self, '_enabled', []):
+            try:
+                self._raw_send(method)
+            except Exception:
+                pass
+
+    def _raw_send(self, method, params=None, timeout=30):
         self._id += 1
         mid = self._id
         self._w.send(json.dumps({'id': mid, 'method': method, 'params': params or {}}))
@@ -501,6 +524,35 @@ class Cdp:
                     raise RuntimeError(f'{method}: {m["error"]}')
                 return m.get('result', {})
         raise TimeoutError(method)
+
+    def send(self, method, params=None, timeout=30, retries=1):
+        if method.endswith('.enable'):
+            self._enabled = getattr(self, '_enabled', [])
+            if method not in self._enabled:
+                self._enabled.append(method)
+        last = None
+        for attempt in range(max(1, retries + 1)):
+            try:
+                return self._raw_send(method, params, timeout)
+            except Exception as e:
+                last = e
+                if attempt >= retries:
+                    raise
+                if isinstance(e, RuntimeError):
+                    # A CDP PROTOCOL error ('Could not find node with given id') is the page saying no,
+                    # not the socket dying: a reconnect cannot fix a stale node id, it only doubles the
+                    # work and re-enables domains. Let the arm see the refusal.
+                    raise
+                # A dropped socket is recoverable (the tab survives); ask once more on a fresh connection
+                # rather than handing the arm a None and calling the product broken.
+                print(f'  .. cdp {method} failed ({e!r}); reconnecting and asking once more', flush=True)
+                time.sleep(1.5)
+                try:
+                    self._reconnect()
+                except Exception as e2:
+                    last = e2
+                    time.sleep(2)
+        raise RuntimeError(f'{method}: {last!r}')
 
     def recv(self, timeout=1):
         try:
@@ -2853,6 +2905,19 @@ def main():
                 fence_detail = f'MODEL IGNORED THE RULE (numbered prose, no fences): {b}'
             else:
                 fence_detail = f'NO ANSWER YET: {b}'
+        # Name the model that answered. The rule is in every home's config/AGENTS.md (agents_rules_box
+        # proves that on the box), so when a turn comes back as numbered prose it is the FLEET MODEL
+        # ignoring it - a different owner from 'the UI cannot render markdown', and the fix differs too
+        # (his own note: if it has to be right every time, ask for the steps as JSON).
+        if m_fence:
+            try:
+                rpc_f = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
+                mine_f = [r for r in rpc_f if r.get('user') == 'staff01'
+                          and str(r.get('method', '')).endswith('session/prompt')
+                          and r.get('session_id') == m_fence.group(1)]
+                fence_detail = f'{fence_detail} served_by_profile={mine_f[-1].get("profile") if mine_f else "?"}'
+            except Exception:
+                pass
         note('commands-render-as-fenced-blocks-with-a-copy-button', fence_ok, fence_detail)
 
         cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
@@ -2935,6 +3000,11 @@ def main():
             return f'chip never became {want_label} (it says {seen!r})'
 
         switch_rows = {}
+        # Snapshots of the wait line, taken while a turn is in flight. The stall SENTENCE is proven by
+        # src/components/LoadingGoose.test.tsx with fake timers (deterministic); what only the box can
+        # prove is that the SHIPPED bundle carries the instrument at all - a bundle built before the change
+        # has no data-stalled attribute, and an arm that reads prose would not notice.
+        ind_snaps = []
         for want in ('Deep', 'Flash', 'Fast'):
             marker = f'SWITCH-{want.upper()}-{int(time.time())}'
             picked = pick_profile(want)
@@ -2992,6 +3062,18 @@ def main():
                   return JSON.stringify({ hit, bad });
                 })()""".replace('%MARK%', json.dumps(marker)))
                 pr = json.loads(probe or '{}')
+                try:
+                    snap = cdp.eval(r"""(() => {
+                      const n = document.querySelector('[data-testid=loading-indicator]');
+                      if (!n) return null;
+                      return JSON.stringify({ stalled: n.getAttribute('data-stalled'),
+                                              elapsed: Number(n.getAttribute('data-elapsed-seconds')),
+                                              text: (n.innerText || '').slice(0, 140) });
+                    })()""")
+                    if snap:
+                        ind_snaps.append(json.loads(snap))
+                except Exception:
+                    pass
                 if pr.get('bad'):
                     errored = pr['bad']
                     break
@@ -3040,11 +3122,26 @@ def main():
         # forwarded to the FAST worker and goose answered 'The model qwen3.8-27b does not exist' at
         # http://10.58.1.2:8000 - the profile was kept PER USER and the socket URL was cached once per tab,
         # so the last click (or a service restart resetting the default) moved every chat in the account.
-        # These two arms say the opposite thing from the bug: one chat's switch must not move another chat,
-        # and a switch inside a chat must move THAT chat at the gateway.
+        # Three distinct values are used on purpose (Fast / Deep / then move chatA to Flash): with two
+        # profiles a router that still keys on the USER can pass by coincidence.
+        def active_profile_for(sid):
+            """The profile the BACKEND says this chat is on. The authority for the bar is the server, not
+            the DOM: a page that renders a stale label and a server that routes wrong are different bugs,
+            and this separates them. /api/profiles?session= is what the chip reads."""
+            try:
+                code, payload = api_json(a.url, '/api/profiles?session=' + urllib.parse.quote(sid),
+                                         user='staff01')
+            except Exception as e:
+                return f'profiles unreadable: {e!r}'[:120], []
+            rows = (payload or {}).get('profiles') or []
+            return (next((r.get('name') for r in rows if r.get('active')), None),
+                    [r.get('name') for r in rows])
+
         def profile_in_this_chat(name):
             """Click the chip WITHOUT leaving the chat and prove the bar moved. Deliberately does not go_hub:
-            a cold hub page re-reads the user's default, so the hub cannot show a per-chat defect."""
+            a cold hub page re-reads the user's default, so the hub cannot show a per-chat defect. The
+            composer is COLLAPSED while a turn runs (the switch arms' own lesson), so idle first."""
+            wait_idle('before clicking the model chip inside a chat')
             got = cdp_click(cdp, '[data-testid=web-model-chip]', f'open chip in the chat for {name}')
             if 'clicked' not in str(got):
                 return f'chip not clickable ({got})'
@@ -3061,7 +3158,9 @@ def main():
                     return f'chip={seen}'
             return f'chip never became {want_label} (it says {seen!r})'
 
-        def open_chat(sid, why):
+        def open_chat_page(sid, why):
+            """A DIFFERENT name from the module-level open_chat on purpose: a nested def below its first
+            caller turns that outer helper into an UnboundLocalError for the whole of main()."""
             if not sid:
                 return False
             try:
@@ -3072,6 +3171,24 @@ def main():
             except Exception as e:
                 print(f'  .. could not open {sid} ({why}): {e!r}', flush=True)
                 return False
+
+        def snap_the_wait():
+            """Record the wait line while a turn is IN FLIGHT. The stall SENTENCE is proven by
+            LoadingGoose.test.tsx with fake timers (deterministic); what only the box can prove is that the
+            shipped bundle carries the instrument at all - a bundle built before the change has no
+            data-stalled attribute, and an arm that reads prose would not notice."""
+            try:
+                snap = cdp.eval(r"""(() => {
+                  const n = document.querySelector('[data-testid=loading-indicator]');
+                  if (!n) return null;
+                  return JSON.stringify({ stalled: n.getAttribute('data-stalled'),
+                                          elapsed: Number(n.getAttribute('data-elapsed-seconds')),
+                                          text: (n.innerText || '').slice(0, 140) });
+                })()""")
+                if snap:
+                    ind_snaps.append(json.loads(snap))
+            except Exception:
+                pass
 
         def start_chat_on(name, marker):
             """Hub -> choose the profile -> send one turn. Returns (session_id, what_the_pick_said)."""
@@ -3089,6 +3206,10 @@ def main():
                     break
                 print(f'  .. mid-chat arm: send to {name} said {str(out)[:80]!r}', flush=True)
                 time.sleep(4)
+            # the wait is happening RIGHT NOW: sample the line while the model still owes us an answer
+            for _ in range(4):
+                snap_the_wait()
+                time.sleep(1.5)
             return sid, picked
 
         def served_profile(sid, want_profile=None, seconds=120):
@@ -3098,6 +3219,7 @@ def main():
             deadline = time.time() + seconds
             last = ('no rows', 0)
             while time.time() < deadline:
+                snap_the_wait()
                 try:
                     rpc5 = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
                 except Exception as e:
@@ -3111,41 +3233,50 @@ def main():
                 time.sleep(3)
             return last
 
-        if sid_send:
-            stamp = int(time.time())
-            sid_a, picked_a = start_chat_on('Fast', f'MIDCHAT-A-{stamp}')
-            sid_b, picked_b = start_chat_on('Flash', f'MIDCHAT-B-{stamp}')
-            # (1) chat A keeps the model it was BORN on after chat B was switched. This is exactly what the
-            # per-user cache broke: opening chat A showed (and used) whatever chat B last clicked.
-            opened_a = open_chat(sid_a, 'after chat B was switched to Flash')
-            label_a = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('model_chip') if opened_a else None
-            want_fast = PROFILE_LABEL.get('Fast') or 'sg.gs/Fast'
-            note('switch-mid-chat-does-not-move-another-chat',
-                 bool(sid_a) and bool(sid_b) and opened_a and str(label_a or '').strip() == want_fast,
-                 f'chatA={sid_a} born on={picked_a} chip says {label_a!r} want {want_fast!r}; '
-                 f'chatB={sid_b} switched to Flash via {picked_b}')
-            # (2) switching INSIDE chat A must move chat A at the gateway, not just the label.
-            moved = profile_in_this_chat('Flash') if opened_a else 'chat A never opened'
-            marker_a2 = f'MIDCHAT-A2-{stamp}'
-            for _try in range(3):
-                out = cdp.eval(r"""(async () => {
-                  if (typeof window.__gooseWebSend !== 'function') return 'no hook';
-                  try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
-                  catch (e) { return 'failed: ' + String(e).slice(0, 120); }
-                })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker_a2} and nothing else.')))
-                m_send = re.search(r'started=([A-Za-z0-9_:.-]+)', str(out or ''))
-                if m_send:
-                    break
-                time.sleep(4)
-            served_a, rows_a = served_profile(sid_a, want_profile='Flash')
-            note('switch-mid-chat-moves-THIS-chat',
-                 'chip=' in str(moved) and served_a == 'Flash',
-                 f'selected={moved} gateway forwarded profile={served_a} rows_for_chat={rows_a} '
-                 f'chat={sid_a} (asked {marker_a2})')
-        else:
-            note('switch-mid-chat-does-not-move-another-chat', False,
-                 'no session id came back from the earlier switch arms, so the per-chat case was not exercised')
-            note('switch-mid-chat-moves-THIS-chat', False, 'same: no session id to open')
+        stamp = int(time.time())
+        sid_a, picked_a = start_chat_on('Fast', f'MIDCHAT-A-{stamp}')
+        sid_b, picked_b = start_chat_on('Deep', f'MIDCHAT-B-{stamp}')
+        # (1) each chat is served the profile it was BORN on, at the server, even though chat B was chosen
+        # last - and the bar a person reads must say the same thing (measured: the socket routed correctly
+        # while the chip still showed the account's last pick).
+        act_a, names_a = active_profile_for(sid_a)
+        act_b, names_b = active_profile_for(sid_b)
+        opened_a = open_chat_page(sid_a, 'after chat B was chosen on Deep')
+        label_a = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('model_chip') if opened_a else None
+        want_fast_label = PROFILE_LABEL.get('Fast') or 'sg.gs/Fast'
+        note('switch-mid-chat-does-not-move-another-chat',
+             bool(sid_a) and bool(sid_b) and act_a == 'Fast' and act_b == 'Deep'
+             and str(label_a or '').strip() == want_fast_label,
+             f'chatA={sid_a} born Fast: backend says {act_a!r} chip says {label_a!r} (want {want_fast_label!r}); '
+             f'chatB={sid_b} born Deep: backend says {act_b!r}; rows={names_a} picks={picked_a} / {picked_b}')
+        # (2) switching INSIDE chat A moves chat A - at the server, in the bar, and in what the gateway
+        # forwards - and leaves chat B alone.
+        moved = profile_in_this_chat('Flash') if opened_a else 'chat A never opened'
+        act_a2, _ = active_profile_for(sid_a)
+        act_b2, _ = active_profile_for(sid_b)
+        marker_a2 = f'MIDCHAT-A2-{stamp}'
+        for _try in range(3):
+            out = cdp.eval(r"""(async () => {
+              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+              try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
+              catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+            })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker_a2} and nothing else.')))
+            if re.search(r'started=([A-Za-z0-9_:.-]+)', str(out or '')):
+                break
+            time.sleep(4)
+        served_a, rows_a = served_profile(sid_a, want_profile='Flash')
+        note('switch-mid-chat-moves-THIS-chat',
+             'chip=' in str(moved) and act_a2 == 'Flash' and served_a == 'Flash' and act_b2 == 'Deep',
+             f'selected={moved} backend says chatA={act_a2!r} chatB={act_b2!r} (chatB must stay Deep); '
+             f'gateway forwarded profile={served_a} rows_for_chat={rows_a} chat={sid_a} asked {marker_a2}')
+        note('loading-indicator-instruments-the-wait',
+             bool(ind_snaps) and all(s.get('stalled') in ('true', 'false') for s in ind_snaps)
+             and all(isinstance(s.get('elapsed'), int) for s in ind_snaps),
+             f'snaps={len(ind_snaps)} '
+             f'stalled_true_seen={sum(1 for s in ind_snaps if s.get("stalled") == "true")} '
+             f'max_elapsed={max([int(s.get("elapsed") or 0) for s in ind_snaps] or [0])}s '
+             f'last={ind_snaps[-1] if ind_snaps else None} '
+             f'(the sentence itself is asserted in src/components/LoadingGoose.test.tsx with fake timers)')
 
         shot = cdp.send('Page.captureScreenshot', {'format': 'png'})
         with open(a.out, 'wb') as fh:

@@ -389,13 +389,71 @@ describe('acpChatSessionController.updateMessage', () => {
     expect(acpPromptSession).not.toHaveBeenCalled();
   });
 
-  it('refuses edits before truncating while a prompt is active', async () => {
-    vi.mocked(acpChatSessionStore.getSnapshot).mockReturnValue(
-      snapshotWithActivePrompt('attempt-1')
+  it('STOPS the active prompt and runs the edit, instead of refusing it', async () => {
+    // The staff ask (20 Dec): 'edit in place, STOPS the current chat and runs, instead of erroring'.
+    // This arm used to assert the opposite (/still active/, nothing truncated) — that was the defect,
+    // not the contract: the person had to remember to press Stop first, and the obvious next click
+    // (Send) duplicates the message. Cancel is now ours to perform.
+    // the store is mocked here, so it has to behave like the real one: cancelling CLEARS the active
+    // attempt (that is what lets submitMessage go through), and submitMessage refuses if one is still set
+    let stored = snapshotWithActivePrompt('attempt-1');
+    vi.mocked(acpChatSessionStore.getSnapshot).mockImplementation(() => stored);
+    vi.mocked(acpChatSessionActions.startPromptCancellation).mockImplementation(
+      ((_sid: string, attemptId: string) => {
+        stored = { ...stored, activePromptAttemptId: null, pendingCancelPromptAttemptId: attemptId };
+        return stored;
+      }) as never
     );
+    vi.mocked(acpChatSessionActions.waitForPromptCancellation).mockImplementation(
+      (async () => {
+        // the real store clears the pending-cancel marker when the turn reports back; without this,
+        // submitMessage's own assertNoPendingPromptCancellation is right to refuse
+        stored = { ...stored, pendingCancelPromptAttemptId: null };
+      }) as never
+    );
+    vi.mocked(acpCancelPrompt).mockResolvedValue(undefined as never);
+    // the store is mocked here, so the submit path needs its own 'still my turn' answer or it bails
+    vi.mocked(acpChatSessionActions.isCurrentPromptAttempt).mockReturnValue(true);
+
     const existingMessage = userMessage();
     const currentSnapshot: AcpChatSessionSnapshot = {
       ...snapshotWithActivePrompt('attempt-1'),
+      messages: [existingMessage],
+    };
+
+    await acpChatSessionController.updateMessage(
+      SESSION_ID,
+      existingMessage.id,
+      'Updated',
+      'edit',
+      [],
+      {
+        getCurrentSnapshot: () => currentSnapshot,
+        onFinish: vi.fn(),
+      }
+    );
+
+    expect(acpChatSessionActions.startPromptCancellation).toHaveBeenCalledWith(
+      SESSION_ID,
+      'attempt-1'
+    );
+    expect(acpCancelPrompt).toHaveBeenCalledWith(SESSION_ID);
+    expect(acpChatSessionActions.restorePromptCancellation).not.toHaveBeenCalled();
+    expect(acpChatSessionActions.setChatState).toHaveBeenCalledWith(SESSION_ID, ChatState.Thinking);
+    expect(acpTruncateSessionConversation).toHaveBeenCalledWith(SESSION_ID, existingMessage.created);
+    expect(acpChatSessionActions.setMessages).toHaveBeenCalled();
+    expect(acpPromptSession).toHaveBeenCalled();
+  });
+
+  it('refuses when the chat is not idle and there is no prompt of ours to stop', async () => {
+    // Nothing to cancel (a load/replay in flight): the honest answer is to wait, and it must be said
+    // BEFORE anything is destroyed. This is the arm that keeps the stop-and-run change from becoming
+    // 'edit during a session load', which would truncate a conversation still being replayed.
+    const stuck = { ...snapshotWithActivePrompt(null), chatState: ChatState.LoadingConversation };
+    vi.mocked(acpChatSessionStore.getSnapshot).mockReturnValue(stuck);
+    const existingMessage = userMessage();
+    const currentSnapshot: AcpChatSessionSnapshot = {
+      ...stuck,
       messages: [existingMessage],
     };
 
@@ -411,8 +469,9 @@ describe('acpChatSessionController.updateMessage', () => {
           onFinish: vi.fn(),
         }
       )
-    ).rejects.toThrow(/still active/);
+    ).rejects.toThrow(/settling/i);
 
+    expect(acpCancelPrompt).not.toHaveBeenCalled();
     expect(acpChatSessionActions.setChatState).not.toHaveBeenCalledWith(
       SESSION_ID,
       ChatState.Thinking

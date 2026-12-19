@@ -284,18 +284,26 @@ async function updateMessage(
     : undefined;
   const canEditInPlace = isIdle || pendingToolPermissionPromptAttemptId != null;
 
-  if (!canEditInPlace) {
-    // Nothing has been touched yet, so say so: an edit dropped here without a word loses
-    // the text, because the editor has already closed by the time this runs.
+  // What has to be stopped before this edit can go through. The staff ask (20 Dec) is 'edit in place
+  // STOPS the current chat and runs, instead of erroring': an edit made while goose was still answering
+  // used to throw 'stop the reply and try again', which is a command the person has to remember to carry
+  // out - and the button most likely to be clicked next is Send, which duplicates the message. Idle never
+  // has an active attempt (the store derives Streaming from one), so this cannot cancel a finished turn.
+  const promptToCancel = pendingToolPermissionPromptAttemptId ?? activePromptAttemptId ?? undefined;
+
+  if (!canEditInPlace && promptToCancel == null) {
+    // Nothing of ours is running and the chat is not idle - a load or a replay is in flight. There is no
+    // prompt to cancel, so refusing is the honest answer. Nothing has been touched yet, and the editor
+    // stays open with what was typed (UserMessage keeps it when this rejects), so the text survives.
     throw new Error(
-      'Cannot edit the message while this chat is still active - stop the reply and try again.'
+      'This chat is still settling. Wait for it to come back, then save your edit again - your text is kept here.'
     );
   }
 
-  if (pendingToolPermissionPromptAttemptId != null) {
+  if (promptToCancel != null) {
     const cancellation = acpChatSessionActions.startPromptCancellation(
       sessionId,
-      pendingToolPermissionPromptAttemptId
+      promptToCancel
     );
     if (!cancellation) {
       throw new Error('Cannot update message while prompt is active');
@@ -303,17 +311,33 @@ async function updateMessage(
 
     const promptCancellationSettled = acpChatSessionActions.waitForPromptCancellation(
       sessionId,
-      pendingToolPermissionPromptAttemptId
+      promptToCancel
     );
 
-    try {
-      await acpCancelPrompt(sessionId);
-    } catch {
-      acpChatSessionActions.restorePromptCancellation(
-        sessionId,
-        pendingToolPermissionPromptAttemptId
+    // A cancel that fails once is usually the socket being mid-chunk, not a prompt that will not die, and
+    // session/cancel is idempotent - so retry with a short backoff before blaming the turn. Three tries is
+    // a bound, not a belief: past it we stop touching anything and hand the choice back.
+    let cancelled = false;
+    let cancelFailure: unknown = null;
+    for (let attempt = 0; attempt < 3 && !cancelled; attempt += 1) {
+      try {
+        await acpCancelPrompt(sessionId);
+        cancelled = true;
+      } catch (error) {
+        cancelFailure = error;
+        await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
+      }
+    }
+
+    if (!cancelled) {
+      // Put the prompt back exactly as it was: the running turn must keep streaming, and the person must
+      // not be left with a chat that is neither cancelled nor editable.
+      acpChatSessionActions.restorePromptCancellation(sessionId, promptToCancel);
+      throw new Error(
+        `Your edit is still here - the running turn would not stop (${formatAcpError(
+          cancelFailure
+        )}). Press Stop, then save the edit again.`
       );
-      throw new Error('Cannot update message because the active prompt could not be cancelled');
     }
 
     cancelAcpPermissionRequestsForSession(sessionId);
