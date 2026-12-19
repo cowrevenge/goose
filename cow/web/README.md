@@ -757,3 +757,60 @@ and read the refusal off the chip, because nine chats stay mounted in the pair v
 runs no React handler), `prove_admin.py` (13 arms), `test_admin.py` (27), `test_sso.py` (45),
 `prove_sso.py` (27), `test_files.py` (34), `test_chat_folders.py` (30), `prove_backend.py` (10).
 
+
+## Which model a chat is on belongs to the CHAT (20 Dec)
+
+Staff hit `The model qwen3.8-27b does not exist` in a chat they had never switched. The journal said why:
+
+```
+15:31:13  chat folder allocated user=cowrevenge profile=Deep    (session/new + session/prompt on Deep)
+15:56:27  rpc seen          user=cowrevenge profile=Fast        (the SAME chat, minutes later)
+```
+
+Nothing in the UI had changed the model. Two things made it possible, and they had to be fixed together:
+
+| defect | where it lived | the fix |
+| --- | --- | --- |
+| the person's model choice lived in a dict, so **a deploy moved everyone to the default** | `backend.USER_PREF` | persisted to `goose-web-user-prefs.json` beside the homes and restored at startup |
+| the choice was per **person**, so the last click decided every chat | `preloadShim` cached `/api/acp-info` once per tab; `/api/profiles` marked `active` per user | the socket URL and the profile list are both asked **per chat** (`?session=`), and the chat's profile is stored in its own marker (`gateway.chat_profile` / `chat_set_profile`) |
+
+A third defect was visible only after those two were right: the model chip still showed the account's last
+pick. The routing was correct and the page disagreed with it, which is exactly how a working backend gets
+reported as a broken switcher. So `WebModelChip` asks `/api/profiles?session=<chat>`, and
+`webChatScope.ts` turns a hash route change into one event that drops the cached profile context and tells
+the composer, the context counter and the thinking chip to re-read. The thinking chip had the same
+per-user defect: the gateway keeps the human's thinking level per (user, profile), so a chat on another
+profile stamped one level while the composer showed another (caught by `thinking-stamped`).
+
+Controls, all on the box:
+
+```
+python cow/web/tools/switcher_box.py        # VERDICT SWITCHER OK ON BOX
+python cow/web/test_profile_routing.py      # VERDICT PROFILE ROUTING OK
+python cow/web/run_ctl.py prove_desktop.py  # switch-mid-chat-* arms
+```
+
+`switcher_box.py` is the one that proves it without a browser: two chats on two profiles answer two
+different profiles, moving one leaves the other, moving the user **default** leaves both bound chats alone,
+and the journal lines are the attribution ('acp-info session=... served profile=X (user default is Y)',
+'chat profile moved', 'chat folder bound'). It deliberately failed before the chip fix
+(`['the-bars-source-answers-per-chat']`) so the arm is known to be able to say no.
+
+## Edit in place stops the run; the spinner counts (20 Dec)
+
+`ui/desktop/src/acp/chatSessionController.ts` refused an edit while a turn was running with 'stop the reply
+and try again' — a command the person has to remember, with Send sitting next to the mouse. Any live prompt
+is now cancelled (retried, because a socket mid-chunk is not a hung prompt) and the edit runs. Past the
+retry bound nothing is destroyed: the cancellation is rolled back, nothing is truncated, and the message
+says 'Your edit is still here'. When the chat is not idle and has no prompt of ours to stop (a load in
+flight), it still refuses, and says so.
+
+`ui/desktop/src/components/LoadingGoose.tsx` now admits when it has been waiting: after 45s in
+Thinking/Streaming with nothing to show, the same line reads 'no answer yet (2m 03s) - still waiting on the
+model. Press Stop to end this turn and send it again.' Deep answers with `reasoning_content` and no
+`content`, so staff were staring at an animation with no way to tell thinking from dead. It never speaks
+while a progress message exists, never blames the model for an approval prompt, and it is one line - the
+stall is asserted with `data-stalled` / `data-elapsed-seconds` rather than by scraping prose.
+
+Both are shared components, so Desktop (Windows/Linux) and the web bundle carry them.
+

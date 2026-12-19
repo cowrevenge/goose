@@ -2845,80 +2845,106 @@ def main():
         # AGENTS.md) plus MarkdownContent drawing the box and the button, in the browser, from a real model.
         # It can say NO in either direction: no block (the model ignored the rule) or a block without the
         # button (the UI is not drawing it), and the detail prints which.
-        go_hub('the fenced command blocks')
         fence_prompt = ('I have a kit at $HOME\\Downloads\\kit-999.zip and the script is '
                         '$HOME\\Downloads\\kit-999\\kit-999.ps1. Tell me exactly what to run: three '
                         'numbered steps, one command per step, each command in its own fenced code block '
                         'with a language tag.')
-        fence_sent = cdp.eval(r"""(async () => {
-          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
-          try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [])); }
-          catch (e) { return 'failed: ' + String(e).slice(0, 120); }
-        })()""".replace('%TXT%', json.dumps(fence_prompt)))
-        # OPEN the chat we just created. Without this the poll reads whatever chat was on screen (often the
-        # hub), never sees a <pre>, and reports a product failure for a page we were not even looking at -
-        # the same mistake the delete arm made with its btns[0] fallback.
-        m_fence = re.search(r'started=([A-Za-z0-9_:.-]+)', str(fence_sent or ''))
-        if m_fence:
-            try:
-                cdp.send('Page.navigate',
-                         {'url': f'{a.url.rstrip("/")}/#/pair?resumeSessionId={m_fence.group(1)}'})
+        # A fleet model is stochastic about a harness rule, and one missed sample is not a product failure
+        # - but neither is an unconditional retry that hides it. Two samples, and the arm prints BOTH with
+        # the profile that answered, so 'the model ignored the rule' stays a claim we can point at (his own
+        # note: if it has to be right every time, ask for the steps as JSON - that is the fallback once the
+        # evidence says a model keeps ignoring it).
+        fence_tries = []
+        # Grade a KNOWN profile. Leaving it to the ambient default meant this arm silently graded Deep (the
+        # thinking model the fold check loads first) and reported 'MODEL IGNORED THE RULE' twice - a true
+        # fact about Deep, but not the claim the arm makes about the default staff model. Set it through the
+        # API rather than pick_profile: that helper is defined further down main() and calling it from here
+        # would be the same UnboundLocalError the file already warns about.
+        try:
+            api_json(a.url, '/api/profile', user='staff01', method='POST', body={'profile': 'Fast'})
+        except Exception as e:
+            print(f'  .. could not pin the graded profile: {e!r}', flush=True)
+        # Reload so the tab re-dials: the socket URL is asked at page load, so a default we just moved on
+        # the server would not reach a page that is already open (measured: both attempts still graded on
+        # Deep until the page was asked to pick the change up).
+        try:
+            cdp.send('Page.navigate', {'url': a.base})
+            time.sleep(5)
+        except Exception as e:
+            print(f'  .. could not reload after pinning the profile: {e!r}', flush=True)
+        fence_picked = 'Fast'
+        for fence_try in range(2):
+            go_hub(f'the fenced command blocks (attempt {fence_try + 1})')
+            fence_sent = cdp.eval(r"""(async () => {
+              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+              try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [])); }
+              catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+            })()""".replace('%TXT%', json.dumps(fence_prompt)))
+            m_fence = re.search(r'started=([A-Za-z0-9_:.-]+)', str(fence_sent or ''))
+            if m_fence:
+                try:
+                    cdp.send('Page.navigate',
+                             {'url': f'{a.url.rstrip("/")}/#/pair?resumeSessionId={m_fence.group(1)}'})
+                    time.sleep(4)
+                except Exception:
+                    pass
+            blocks = {}
+            deadline_fence = time.time() + 200
+            while time.time() < deadline_fence:
                 time.sleep(4)
-            except Exception:
-                pass
-        fence_ok = False
-        fence_detail = f'no code block yet (send={str(fence_sent)[:60]})'
-        blocks = {}
-        deadline_fence = time.time() + 240
-        while time.time() < deadline_fence:
-            time.sleep(4)
-            raw_blocks = cdp.eval(r"""(() => {
-              const zone = document.querySelector('[data-drop-zone]') || document.body;
-              const pres = Array.from(zone.querySelectorAll('pre'));
-              const copy = zone.querySelectorAll('[data-testid=markdown-copy-code]');
-              const txt = (zone.innerText || '');
-              return JSON.stringify({ pres: pres.length,
-                                      copy: copy.length,
-                                      // the attribution fields: no fences at all is the MODEL ignoring the
-                                      // AGENTS.md rule; raw backticks with no <pre> is the UI not rendering
-                                      // markdown; a <pre> with no button is a UI regression.
-                                      backticks: (txt.match(/```/g) || []).length,
-                                      numbered: /[0-9]+\./.test(txt),
-                                      hash_shown: txt.includes('#'),
-                                      hash_line: (txt.split('\n').find((l) => l.trim().startsWith('#')) || '').slice(0, 80)
-                                    }); })()""")
-            if raw_blocks is None:
-                fence_detail = 'CDP connection died while polling'
-                break
-            blocks = json.loads(raw_blocks or '{}')
-            if int(blocks.get('pres') or 0) > 0:
-                fence_ok = int(blocks.get('copy') or 0) >= 1
-                fence_detail = str(blocks)
-                if fence_ok:
+                raw_blocks = cdp.eval(r"""(() => {
+                  const zone = document.querySelector('[data-drop-zone]') || document.body;
+                  const pres = Array.from(zone.querySelectorAll('pre'));
+                  const copy = zone.querySelectorAll('[data-testid=markdown-copy-code]');
+                  const txt = (zone.innerText || '');
+                  return JSON.stringify({ pres: pres.length,
+                                          copy: copy.length,
+                                          // the attribution fields: no fences at all is the MODEL ignoring the
+                                          // AGENTS.md rule; raw backticks with no <pre> is the UI not rendering
+                                          // markdown; a <pre> with no button is a UI regression.
+                                          backticks: (txt.match(/```/g) || []).length,
+                                          numbered: /[0-9]+\./.test(txt),
+                                          hash_shown: txt.includes('#'),
+                                          hash_line: (txt.split('\n').find((l) => l.trim().startsWith('#')) || '').slice(0, 80)
+                                        }); })()""")
+                if raw_blocks is None:
+                    blocks = {'why': 'CDP connection died while polling'}
                     break
-        if int((blocks or {}).get('pres') or 0) == 0:
-            # the loop ran out without a block: say WHO failed instead of leaving me to guess
-            b = blocks or {}
-            if int(b.get('backticks') or 0) > 0:
-                fence_detail = f'UI NOT RENDERING MARKDOWN (raw fences visible): {b}'
-            elif b.get('numbered'):
-                fence_detail = f'MODEL IGNORED THE RULE (numbered prose, no fences): {b}'
-            else:
-                fence_detail = f'NO ANSWER YET: {b}'
-        # Name the model that answered. The rule is in every home's config/AGENTS.md (agents_rules_box
-        # proves that on the box), so when a turn comes back as numbered prose it is the FLEET MODEL
-        # ignoring it - a different owner from 'the UI cannot render markdown', and the fix differs too
-        # (his own note: if it has to be right every time, ask for the steps as JSON).
-        if m_fence:
-            try:
-                rpc_f = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
-                mine_f = [r for r in rpc_f if r.get('user') == 'staff01'
-                          and str(r.get('method', '')).endswith('session/prompt')
-                          and r.get('session_id') == m_fence.group(1)]
-                fence_detail = f'{fence_detail} served_by_profile={mine_f[-1].get("profile") if mine_f else "?"}'
-            except Exception:
-                pass
-        note('commands-render-as-fenced-blocks-with-a-copy-button', fence_ok, fence_detail)
+                blocks = json.loads(raw_blocks or '{}')
+                if int(blocks.get('pres') or 0) > 0:
+                    break
+            profile_said = '?'
+            if m_fence:
+                try:
+                    rpc_f = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
+                    mine_f = [r for r in rpc_f if r.get('user') == 'staff01'
+                              and str(r.get('method', '')).endswith('session/prompt')
+                              and r.get('session_id') == m_fence.group(1)]
+                    profile_said = mine_f[-1].get('profile') if mine_f else '?'
+                except Exception:
+                    pass
+            got_block = int(blocks.get('pres') or 0) > 0 and int(blocks.get('copy') or 0) >= 1
+            fence_tries.append({'attempt': fence_try + 1, 'profile': profile_said,
+                                'ok': got_block, 'blocks': blocks})
+            print(f'  .. fenced-command attempt {fence_try + 1}: profile={profile_said} ok={got_block} '
+                  f'{str(blocks)[:160]}', flush=True)
+            if got_block:
+                break
+        fence_ok = any(t['ok'] for t in fence_tries)
+        if not fence_ok:
+            # say WHO failed, per attempt, instead of leaving me to guess
+            def _blame(t):
+                b = t.get('blocks') or {}
+                if int(b.get('backticks') or 0) > 0:
+                    return f"attempt {t['attempt']} (profile {t['profile']}): UI NOT RENDERING MARKDOWN (raw fences visible)"
+                if b.get('numbered'):
+                    return f"attempt {t['attempt']} (profile {t['profile']}): MODEL IGNORED THE RULE (numbered prose, no fences)"
+                return f"attempt {t['attempt']} (profile {t['profile']}): NO ANSWER YET {b}"
+            fence_detail = ' | '.join(_blame(t) for t in fence_tries)
+        else:
+            fence_detail = str(fence_tries)
+        note('commands-render-as-fenced-blocks-with-a-copy-button', fence_ok,
+             f'graded_on={fence_picked} ' + (fence_detail if not fence_ok else str(fence_tries)))
 
         cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
                               if (i) i.value = ''; return 'cleared'; })()""")
@@ -3137,16 +3163,49 @@ def main():
             return (next((r.get('name') for r in rows if r.get('active')), None),
                     [r.get('name') for r in rows])
 
+        def click_largest(sel, why):
+            """Click the LARGEST laid-out node matching a selector. The chat view mounts several composers
+            (measured: 'of 3 mounted composer(s)'), and the hidden duplicates report 0x0 - a click that
+            aims at one of those is the arm's failure, not the product's (this exact trap already bit the
+            delete arm and the Team-button measurement)."""
+            box = cdp.eval(r"""(() => {
+              const want = %S%;
+              const all = Array.from(document.querySelectorAll(want));
+              let best = null, bestArea = -1, seen = [];
+              for (const e of all) {
+                const b = e.getBoundingClientRect();
+                const style = getComputedStyle(e);
+                const laid = b.width > 4 && b.height > 4 && style.display !== 'none'
+                             && style.visibility !== 'hidden' && !e.disabled;
+                seen.push({w: Math.round(b.width), h: Math.round(b.height), laid});
+                if (!laid) continue;
+                const area = b.width * b.height;
+                if (area > bestArea) { bestArea = area; best = b; }
+              }
+              if (!best) return JSON.stringify({why: 'none laid out', total: all.length, seen});
+              return JSON.stringify({x: best.x + best.width / 2, y: best.y + best.height / 2,
+                                     total: all.length, seen});
+            })()""".replace('%S%', json.dumps(sel)))
+            p = json.loads(box or '{}')
+            if p.get('x') is None:
+                return f'no laid-out match for {sel} ({str(p)[:150]})'
+            for mtype in ('mousePressed', 'mouseReleased'):
+                cdp.send('Input.dispatchMouseEvent',
+                         {'type': mtype, 'x': p['x'], 'y': p['y'], 'button': 'left',
+                          'clickCount': 1})
+            return f'clicked at {int(p["x"])},{int(p["y"])} of {p.get("total")} match(es)'
+
         def profile_in_this_chat(name):
             """Click the chip WITHOUT leaving the chat and prove the bar moved. Deliberately does not go_hub:
             a cold hub page re-reads the user's default, so the hub cannot show a per-chat defect. The
-            composer is COLLAPSED while a turn runs (the switch arms' own lesson), so idle first."""
+            composer is COLLAPSED while a turn runs, so idle first, and the click goes through
+            click_largest because the duplicate hidden mounts report 0x0."""
             wait_idle('before clicking the model chip inside a chat')
-            got = cdp_click(cdp, '[data-testid=web-model-chip]', f'open chip in the chat for {name}')
+            got = click_largest('[data-testid=web-model-chip]', f'open chip in the chat for {name}')
             if 'clicked' not in str(got):
                 return f'chip not clickable ({got})'
             time.sleep(1.2)
-            got = cdp_click(cdp, f'[data-testid=web-model-{name}]', f'choose {name} inside the chat')
+            got = click_largest(f'[data-testid=web-model-{name}]', f'choose {name} inside the chat')
             if 'clicked' not in str(got):
                 return f'menu row not clickable ({got})'
             want_label = PROFILE_LABEL.get(name) or f'sg.gs/{name}'
@@ -3254,21 +3313,86 @@ def main():
         moved = profile_in_this_chat('Flash') if opened_a else 'chat A never opened'
         act_a2, _ = active_profile_for(sid_a)
         act_b2, _ = active_profile_for(sid_b)
+        # how many prompts this chat had BEFORE the move, so 'the gateway says Fast' can be told apart from
+        # 'our new prompt never got there' - one old row is not evidence about the new one
+        def prompt_rows(sid):
+            try:
+                rpc0 = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
+            except Exception:
+                return []
+            return [r for r in rpc0 if r.get('user') == 'staff01'
+                    and str(r.get('method', '')).endswith('session/prompt')
+                    and r.get('session_id') == sid]
+        rows_before = len(prompt_rows(sid_a))
         marker_a2 = f'MIDCHAT-A2-{stamp}'
+        # After a switch the socket re-dials and the composer is briefly disabled (the recovery state). A
+        # send fired into that window does not reach the gateway, and the arm then reads the chat's ONE old
+        # prompt row and calls it 'the gateway forwarded the wrong profile'. Wait for the composer to be
+        # usable, then send, then SAY what the seam reported.
+        usable = None
+        for _ in range(20):
+            usable = cdp.eval(r"""(() => {
+              const t = document.querySelector('[data-testid=chat-input]')
+                     || document.querySelector('textarea');
+              if (!t) return 'no textarea';
+              if (t.disabled) return 'disabled';
+              const form = t.closest('form');
+              const send = form ? form.querySelector('button[type=submit]') : null;
+              if (send && send.disabled) return 'send disabled';
+              return 'ready';
+            })()""")
+            if str(usable) == 'ready':
+                break
+            time.sleep(1.5)
+        send_a2 = 'no attempt'
         for _try in range(3):
-            out = cdp.eval(r"""(async () => {
+            send_a2 = cdp.eval(r"""(async () => {
               if (typeof window.__gooseWebSend !== 'function') return 'no hook';
               try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
               catch (e) { return 'failed: ' + String(e).slice(0, 120); }
             })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker_a2} and nothing else.')))
-            if re.search(r'started=([A-Za-z0-9_:.-]+)', str(out or '')):
+            if re.search(r'started=([A-Za-z0-9_:.-]+)', str(send_a2 or '')):
                 break
+            print(f'  .. mid-chat second send attempt: {str(send_a2)[:90]!r} (composer {usable!r})',
+                  flush=True)
             time.sleep(4)
         served_a, rows_a = served_profile(sid_a, want_profile='Flash')
+        # Which chat did our prompt actually land in? After a switch the socket re-dials, and if the view
+        # silently started a NEW chat, 'the gateway forwarded Fast' would be about the OLD prompt while our
+        # new message went somewhere else. Read the id the seam gave back and judge THAT chat too.
+        m_a2 = re.search(r'started=([A-Za-z0-9_:.-]+)', str(send_a2 or ''))
+        sid_a2 = m_a2.group(1) if m_a2 else ''
+        if sid_a2 and sid_a2 != sid_a:
+            served_a2, rows_a2 = served_profile(sid_a2, want_profile='Flash')
+        else:
+            served_a2, rows_a2 = served_a, rows_a
+        # the note helper truncates its detail, and this arm's whole job is to name what the gateway put on
+        # the wire - print the rows unsilenced so a FAIL can be read without another run
+        try:
+            rpc_all = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
+            for r in [x for x in rpc_all if x.get('user') == 'staff01'
+                      and str(x.get('method', '')).endswith('session/prompt')
+                      and x.get('session_id') == sid_a][-6:]:
+                print(f'  .. mid-chat rpc row: profile={r.get("profile")} method={r.get("method")} '
+                      f't={r.get("t")}', flush=True)
+        except Exception as e:
+            print(f'  .. mid-chat rpc rows unreadable: {e!r}', flush=True)
+        # note() truncates its detail at 130 chars, which is exactly where the answer to this arm lives, so
+        # dump the whole evidence line unsilenced.
+        print('  .. mid-chat evidence: ' + json.dumps({
+            'chatA': sid_a, 'chatB': sid_b, 'moved': str(moved),
+            'backend_chatA': act_a2, 'backend_chatB': act_b2,
+            'gateway_forwarded': served_a, 'rows_now': rows_a, 'rows_before': rows_before,
+            'prompt_landed_in': sid_a2 or '(same chat)', 'gateway_forwarded_there': served_a2,
+            'send': str(send_a2)[:120], 'composer': usable,
+        }), flush=True)
         note('switch-mid-chat-moves-THIS-chat',
-             'chip=' in str(moved) and act_a2 == 'Flash' and served_a == 'Flash' and act_b2 == 'Deep',
+             'chip=' in str(moved) and act_a2 == 'Flash' and act_b2 == 'Deep'
+             and served_a2 == 'Flash' and (not sid_a2 or sid_a2 == sid_a),
              f'selected={moved} backend says chatA={act_a2!r} chatB={act_b2!r} (chatB must stay Deep); '
-             f'gateway forwarded profile={served_a} rows_for_chat={rows_a} chat={sid_a} asked {marker_a2}')
+             f'gateway forwarded profile={served_a2!r} for the chat our prompt reached '
+             f'({sid_a2 or sid_a}); rows {rows_a2} (were {rows_before}); asked {marker_a2} '
+             f'send={str(send_a2)[:60]} composer={usable!r}')
         note('loading-indicator-instruments-the-wait',
              bool(ind_snaps) and all(s.get('stalled') in ('true', 'false') for s in ind_snaps)
              and all(isinstance(s.get('elapsed'), int) for s in ind_snaps),
