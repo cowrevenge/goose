@@ -815,26 +815,41 @@ stall is asserted with `data-stalled` / `data-elapsed-seconds` rather than by sc
 Both are shared components, so Desktop (Windows/Linux) and the web bundle carry them.
 
 
-### What the mid-chat arm still fails (20 Dec, measured)
+### A mid-chat model switch now keeps the chat (20 Dec)
 
-`switch-mid-chat-moves-THIS-chat` FAILS and the evidence line says exactly where:
+The arm that caught the last defect, `switch-mid-chat-moves-THIS-chat`, passes, and the evidence line is the
+thing we wanted staff to be able to rely on:
 
 ```
-chatA backend says 'Flash'    (the click moved this chat's binding - correct)
-chatB backend says 'Deep'     (the other chat did not move - correct)
-gateway served Flash          (no more 404 - correct)
-prompt_landed_in=20261219_38  (WRONG: the next message started a NEW chat)
+chatA backend says 'Flash'   (the click moved this chat's binding)
+chatB backend says 'Deep'    (the other chat did not move)
+rows 1 -> 2                  (our prompt reached the gateway; not a stale row)
+prompt_landed_in=20261219_33 (the SAME chat - the conversation was not abandoned)
+gateway forwarded Flash      (the model we chose served the next message)
 ```
 
-So the switch itself is right - the chat's profile moved, the other chat stayed, the gateway served the
-model we chose, and after a `systemctl restart goose-web` both chats were still on their own models
-(`a-restart-keeps-the-persons-choice`, `a-restart-keeps-each-chats-model`). What is still wrong is that the
-NEXT message after a mid-chat switch goes to a new chat instead of continuing the one you are reading.
+Two fixes were needed to get there, and the first one alone did not do it:
 
-Partial fix landed: `WebModelChip` now re-attaches the chat after re-dialling
-(`acpChatSessionController.restoreSession(sid)`, read from the route BEFORE the request, unit tested in
-`src/web/__tests__/WebModelChip.test.tsx`). Measured effect: none yet on this arm - the transcript is
-re-loaded, but the send path still opens a fresh session on the new worker. The missing piece is in the
-chat view's session binding (it must keep the chat's own id across a reconnect instead of letting the seam
-create one), and the arm already judges the chat our prompt actually reached, so it turns green without
-being touched when that lands.
+1. `WebModelChip` re-attaches the chat after re-dialling (`restoreSession(sid)`), because the goose session
+   id belongs to the worker we just left. Measured effect on its own: the transcript re-loaded, but the next
+   prompt still opened a fresh chat.
+2. The real blocker was my own instrument's only tool: `window.__gooseWebSend` always called
+   `createSession`, because it was built to be the hub's 'start a chat' step. So the control's next prompt
+   DID open a new chat, and the arm read that as the switch abandoning the conversation - a claim about the
+   seam, not the app. `webSendPrompt` now takes an optional session id and, with one, submits through the
+   same controller the composer uses (`acpChatSessionController.submitMessage`) with no new session and no
+   navigation; an id nobody has open in the tab RAISES instead of quietly starting a chat, because a control
+   that believes it continued a chat while it opened a new one is exactly the lie that produced this hunt.
+   The hub path (no id) is unchanged, asserted by its own arm.
+
+`thinking-stamped` also went green with the per-chat context (the chip and the gateway's stamp now agree),
+and the fenced-command arm passes with the profile named in the evidence (`graded_on=Fast`, pres=1 copy=1).
+Box totals for the record: prove_desktop 68 PASS / 0 FAIL (VERDICT DESKTOP OK), Desktop suite 147 files /
+1257 tests, `VERDICT SWITCHER OK ON BOX`, `VERDICT BUNDLE CONTENT OK`.
+
+### Still open, measured, on Deep only
+
+The fenced-commands requirement passes on Fast and fails on Deep: two attempts, both
+`MODEL IGNORED THE RULE (numbered prose, no fences)`. The rule is in every home's `config/AGENTS.md`
+(`agents_rules_box.py` proves that on the box), so this is the model, not the UI - and his own note is the
+fallback: if it has to be right every time, have the model return the steps as JSON (title, lang, command).
