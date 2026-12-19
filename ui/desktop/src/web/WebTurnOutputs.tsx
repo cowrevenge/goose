@@ -18,6 +18,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useIntl } from 'react-intl';
 import { FileText } from 'lucide-react';
 import { WEB } from './webFlags';
+import { producedOnly } from './webOutputFiles';
 
 type FileRow = { name: string; path?: string; size?: number; modified?: number };
 
@@ -57,7 +58,9 @@ export default function WebTurnOutputs({
       if (!res.ok) return;
       const data = await res.json();
       const all: FileRow[] = Array.isArray(data?.files) ? data.files : [];
-      setRows(all.filter((f) => Number(f.modified || 0) >= since));
+      // Attachments the human uploaded are not 'what this run produced' even though they sit in the same
+      // folder, and two uploads of the same filename must not show as the same output twice.
+      setRows(producedOnly(all).filter((f) => Number(f.modified || 0) >= since));
     } catch {
       /* a failed poll keeps the last summary; the rail and the overlay still show the truth */
     }

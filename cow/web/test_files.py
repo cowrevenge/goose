@@ -260,6 +260,59 @@ def main():
                                           for r in backend.list_user_files(user, session='chatB')),
          'deleting one chat must not clear the user')
 
+    # 9. uploads vs produced (Shane, 19 Dec: 'attachments are showing up in the list of files the chat
+    #    made.. which is wrong'). An upload is written into the chat's own folder - it is the session cwd,
+    #    which is what lets relative-path tools work - so a directory walk cannot tell the two apart unless
+    #    the backend says which is which. These arms are that claim, on the shipping code path.
+    mix = 'chatMix'
+    up1, e1 = backend.upload_attachment(user, 'clean3.txt', text='attached one', session=mix)
+    up2, e2 = backend.upload_attachment(user, 'clean3.txt', text='attached twice', session=mix)
+    note('upload-into-a-chat-succeeds', bool(up1) and bool(up2), f'{e1} {e2}')
+    mix_folder = os.path.dirname(up1['path']) if up1 else ''
+    # what an agent leaves behind: a file written straight into the folder, with no stamp and no manifest row
+    with open(os.path.join(mix_folder, 'ascii_chickens.txt'), 'w', encoding='utf-8') as fh:
+        fh.write('  \\_/  \n (o.o)\n')
+    # and the trap: a produced file NAMED like our upload stamp. With a manifest present the manifest is the
+    # authority, so this must still be output - otherwise we hide the agent's work because of its filename.
+    with open(os.path.join(mix_folder, '20261219-033400-produced.txt'), 'w', encoding='utf-8') as fh:
+        fh.write('agent wrote this name itself')
+    rows = {r['path']: r for r in backend.list_user_files(user, session=mix)}
+
+    def _row(suffix):
+        return next((r for r in rows.values() if r['path'].endswith(suffix)), None)
+
+    clean_rows = [r for r in rows.values() if r['name'].startswith('clean3')]
+    note('both-attachments-are-listed-and-labelled',
+         len(clean_rows) == 2 and all(bool(r['uploaded']) for r in clean_rows),
+         f'{[(r["name"], r.get("uploaded")) for r in clean_rows]} '
+         '(same-second uploads get a -2 suffix; uploads seconds apart share a display name, which is the '
+         'duplicate he saw, and producedOnly dedupes that on the display name)')
+    note('an-attachment-is-labelled-an-upload',
+         all(bool(r['uploaded']) for r in rows.values() if r['name'] == 'clean3.txt'),
+         str([(r['name'], r.get('uploaded')) for r in rows.values() if r['name'] == 'clean3.txt'])[:200])
+    note('the-agents-own-file-is-not-an-upload',
+         (_row('ascii_chickens.txt') is not None) and not _row('ascii_chickens.txt')['uploaded'],
+         str(_row('ascii_chickens.txt'))[:160])
+    note('a-produced-file-named-like-a-stamp-is-still-output',
+         (_row('20261219-033400-produced.txt') is not None)
+         and not _row('20261219-033400-produced.txt')['uploaded'],
+         'the manifest is the authority in a folder that has one')
+    # the fallback: a folder from before the manifest existed has only its filenames to go on
+    legacy = 'chatLegacy'
+    leg_folder = backend.chat_folder(user, legacy, create=True)
+    with open(os.path.join(leg_folder, '20261219-040000-old-attachment.txt'), 'w', encoding='utf-8') as fh:
+        fh.write('uploaded before manifests existed')
+    with open(os.path.join(leg_folder, 'agent-note.txt'), 'w', encoding='utf-8') as fh:
+        fh.write('produced')
+    leg = {r['name']: r for r in backend.list_user_files(user, session=legacy)}
+    note('a-stamped-file-with-no-manifest-falls-back-to-the-stamp',
+         bool(leg.get('old-attachment.txt', {}).get('uploaded'))
+         and not leg.get('agent-note.txt', {}).get('uploaded'),
+         str({k: v.get('uploaded') for k, v in leg.items()}))
+    note('the-manifest-itself-is-never-listed-as-a-file',
+         not any('goose-web-uploads' in r['name'] for r in rows.values()),
+         str([r['name'] for r in rows.values()]))
+
     print()
     print('VERDICT', 'FILES OK' if not FAILS else f'FILES BROKEN: {FAILS}')
     print(f'(homes tree was {homes})')

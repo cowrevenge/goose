@@ -39,6 +39,41 @@ FILE_NAME = 'testymctest.txt'
 PROMPT = (f'Use your shell to run exactly: seq 1 100 > {FILE_NAME} && wc -l {FILE_NAME}. '
           f'Then tell me what it printed.')
 
+# He, 19 Dec: 'attachments are showing up in the list of files the chat made.. which is wrong'. The composer
+# writes an attachment into the SAME folder the agent works in, so this posts one through the real upload
+# route after the turn and requires BOTH output surfaces to ignore it while still listing what the agent
+# wrote. Without this arm the probe would keep saying MATCHES THE REFERENCE with attachments leaking in.
+ATTACH_NAME = f'attached-{int(time.time())}.txt'
+ATTACH_BODY = 'a file the human attached, not something this run produced\n'
+
+
+def post_attachment(base, cookie, sid, name, text):
+    """POST /api/attachments the way webUpload.ts does, so the file lands in this chat's folder."""
+    import base64
+    body = json.dumps({'name': name,
+                       'b64': base64.b64encode(ATTACH_BODY.encode()).decode(),
+                       'session': sid}).encode()
+    rq = urllib.request.Request(base + '/api/attachments', data=body, method='POST',
+                                headers={'Content-Type': 'application/json',
+                                         'Cookie': f'cowweb_session={cookie}'})
+    try:
+        with urllib.request.urlopen(rq, timeout=25) as r:
+            return r.status, r.read().decode()[:200]
+    except Exception as e:
+        return None, repr(e)[:160]
+
+
+def files_for(base, cookie, sid):
+    """What the backend says this chat has, so 'the rail hid it' can be separated from 'it was never there'."""
+    rq = urllib.request.Request(BASE + '/api/files?session=' + urllib.parse.quote(sid),
+                               headers={'Cookie': f'cowweb_session={cookie}'})
+    try:
+        j = json.loads(urllib.request.urlopen(rq, timeout=25).read().decode() or '{}')
+    except Exception as e:
+        return {'error': repr(e)[:120], 'files': []}
+    return {'files': [{'name': f.get('name'), 'uploaded': f.get('uploaded')}
+                      for f in (j.get('files') or [])]}
+
 
 def geom(cdp):
     return json.loads(cdp.eval(r"""(() => {
@@ -204,7 +239,19 @@ def main():
             if time.time() - first > 40 and (after.get('rail_rows') or after.get('file_mentions')):
                 break
         after = geom(cdp)
-        return {'before': before, 'after': after, 'sid': sid}
+        # Attach a file the way the composer does, then look again. An attachment is an INPUT: it must not
+        # appear in the Outputs rail or in 'THIS RUN PRODUCED', even though it sits in the same folder.
+        attach = {}
+        if sid:
+            try:
+                cookie = PS.login_cookie(BASE, admin.get('user'), admin.get('password'))
+                attach['posted'] = post_attachment(BASE, cookie, sid, ATTACH_NAME, ATTACH_BODY)
+                attach['backend'] = files_for(BASE, cookie, sid)
+            except Exception as e:
+                attach['error'] = repr(e)[:160]
+            time.sleep(12)          # the rail and the strip poll every 8s
+            after = geom(cdp)
+        return {'before': before, 'after': after, 'sid': sid, 'attach': attach}
 
     d = PS.with_chrome(run)
     for phase in ('before', 'after'):
@@ -253,12 +300,24 @@ def main():
     admin_hit = bool(ht.get('admin', {}).get('present')) and ht.get('admin', {}).get('clickable')
     files_hit = bool(ht.get('files', {}).get('present')) and ht.get('files', {}).get('clickable')
     rail_shows_file = FILE_NAME.split('.')[0] in rows
+    # the attachment claim: the backend must label it an upload, and neither output surface may name it
+    attach = d.get('attach') or {}
+    back_rows = (attach.get('backend') or {}).get('files') or []
+    marked = [r for r in back_rows if r.get('name') == ATTACH_NAME]
+    attach_marked_upload = bool(marked) and all(bool(r.get('uploaded')) for r in marked)
+    rail_has_attach = ATTACH_NAME.lower() in rows
+    strip_has_attach = ATTACH_NAME.lower() in strip_rows
     ok = (admin_hit and files_hit and rail_shows_file and strip_lists_file
+          and attach_marked_upload and not rail_has_attach and not strip_has_attach
           and not ov.get('admin_over_files') and not ov.get('admin_over_rail'))
     print()
+    print(f'  attachment posted={str(attach.get("posted"))[:70]} '
+          f'backend_rows={back_rows}')
     print(f'  admin clickable={admin_hit} files clickable={files_hit} '
           f'rail_lists_the_file={rail_shows_file} bottom_strip_lists_it={strip_lists_file} '
           f'strip_above_composer={strip.get("above_composer")} overlaps={ov}')
+    print(f'  ATTACHMENT {ATTACH_NAME}: labelled_upload={attach_marked_upload} '
+          f'in_rail={rail_has_attach} in_bottom_strip={strip_has_attach}')
     print(f'  bottom strip: {strip.get("text")!r} at {strip.get("rect")}')
     print('VERDICT MATCHES THE REFERENCE' if ok else 'VERDICT NOT MATCHING THE REFERENCE')
     return 0 if ok else 1

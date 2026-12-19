@@ -1413,6 +1413,15 @@ def current_user(handler):
 
 UPLOAD_SUBDIR = 'uploads'                 # under homes/<user>
 CHAT_SUBDIR = 'chats'                     # under homes/<user>; one folder per chat (see chat_folder)
+# An upload and an agent-produced file live in the SAME chat folder (the folder is the session's cwd), so a
+# plain directory walk cannot tell 'what this chat made' from 'what the human attached' - and conflating
+# them is what put 'clean3.txt' twice in the Outputs rail. Two facts distinguish them, both about how the
+# file got there rather than what it is called: we stamp every upload 'YYYYMMDD-HHMMSS-' (upload_attachment)
+# and we record it in a manifest inside the folder. The manifest is the authority; the stamp is the fallback
+# for files uploaded before the manifest existed. A produced file that happens to be named like a stamp is
+# therefore still safe as long as the manifest is present.
+UPLOAD_STAMP_RE = re.compile(r'^\d{8}-\d{6}-')
+UPLOAD_MANIFEST = '.goose-web-uploads.json'   # inside a chat folder; dot-prefixed so the walk skips it
 CHAT_INDEX = '.goose-web-chats.json'      # session id -> folder, so the mapping survives a restart
 
 
@@ -1657,6 +1666,49 @@ def forget_chat_folder(user, sid):
     return removed
 
 
+def _remember_upload(folder, real):
+    """Record an upload we wrote into this chat's folder.
+
+    Best effort by design: a manifest failure must never fail an upload, and a missing entry only costs us
+    the fallback stamp match in list_user_files - it cannot invent a file or hide a produced one.
+    """
+    try:
+        path = os.path.join(folder, UPLOAD_MANIFEST)
+        have = []
+        if os.path.isfile(path):
+            with open(path, 'r', encoding='utf-8') as fh:
+                data = json.load(fh)
+            if isinstance(data, list):
+                have = [x for x in data if isinstance(x, str)]
+        if real not in have:
+            have.append(real)
+            with open(path, 'w', encoding='utf-8') as fh:
+                json.dump(have[-400:], fh)
+    except Exception as e:
+        log(f'upload manifest write failed in {folder}: {e!r}')
+
+
+def _uploaded_paths(folder):
+    """(manifest_present, paths) for this folder.
+
+    The distinction matters: a folder with NO manifest is a chat created before uploads were recorded, and
+    there the filename stamp is the only evidence available, so callers fall back to it. A folder WITH a
+    manifest is authoritative - every upload we wrote into it is in there, so a produced file that happens
+    to be NAMED like an upload stamp is not an upload, and must not be hidden from the Outputs list.
+    """
+    try:
+        path = os.path.join(folder, UPLOAD_MANIFEST)
+        if not os.path.isfile(path):
+            return False, set()
+        with open(path, 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+        if not isinstance(data, list):
+            return False, set()
+        return True, {os.path.realpath(x) for x in data if isinstance(x, str)}
+    except Exception:
+        return False, set()
+
+
 def upload_attachment(user, name, text=None, b64=None, session=None):
     """Write one attachment under homes/<user>/uploads and return the path the agent can open.
 
@@ -1704,6 +1756,7 @@ def upload_attachment(user, name, text=None, b64=None, session=None):
         return None, 'the upload escaped your folder'
     out = {'path': real, 'name': safe, 'size': len(raw), 'kind': _kind_of(safe),
            'dir': os.path.dirname(real)}
+    _remember_upload(dest_dir, real)
     _prune_uploads(dest_dir)
     if out['kind'] == 'text':
         # the head also goes back to the browser: inline text is still the cheapest way for a small
@@ -1739,6 +1792,7 @@ def list_user_files(user, session=None):
         root = os.path.realpath(root)
         if not os.path.isdir(root):
             continue
+        have_uploads, ups = _uploaded_paths(root)   # what WE wrote here as attachments
         for base, dirs, files in os.walk(root):
             dirs[:] = [d for d in dirs if d not in FILE_SKIP_DIRS and not d.startswith('.')]
             at_root = os.path.realpath(base) == root
@@ -1754,12 +1808,23 @@ def list_user_files(user, session=None):
                     continue
                 if not st.st_size or st.st_size > MAX_DOWNLOAD_BYTES:
                     continue
+                # An upload is an INPUT the human attached, not something this chat produced. Where a
+                # manifest exists it is the authority (every upload we wrote into this folder is in it), so
+                # a produced file merely NAMED like our stamp stays output. Only a folder from before the
+                # manifest falls back to the stamp, and then only at the folder root where uploads land.
+                if have_uploads:
+                    try:
+                        is_upload = os.path.realpath(fp) in ups
+                    except OSError:
+                        is_upload = False
+                else:
+                    is_upload = at_root and bool(UPLOAD_STAMP_RE.match(f))
                 # ABSOLUTE path, so a download cannot be ambiguous between the base home and a profile
                 # home (the same relative name can exist in both).
                 out.append({'path': fp, 'root': os.path.basename(root),
                             'name': _display_name(f), 'stored': f,
                             'size': st.st_size, 'modified': int(st.st_mtime),
-                            'kind': _kind_of(f),
+                            'kind': _kind_of(f), 'uploaded': is_upload,
                             'dir': os.path.relpath(base, root).replace('\\', '/')})
     out.sort(key=lambda r: -r['modified'])
     return out[:FILE_LIST_LIMIT]

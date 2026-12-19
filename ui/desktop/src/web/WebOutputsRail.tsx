@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useIntl } from 'react-intl';
 import { FileText, Download, PanelRightClose, PanelRightOpen, RefreshCw } from 'lucide-react';
 import { WEB } from './webFlags';
+import { producedOnly } from './webOutputFiles';
 
 type FileRow = {
   name: string;
@@ -86,7 +87,9 @@ export default function WebOutputsRail({ sessionId }: { sessionId?: string }) {
       setLastStatus(res.status);
       if (!res.ok) return;
       const data = await res.json();
-      setFiles(Array.isArray(data?.files) ? data.files : []);
+      // Outputs means what the AGENT made. Attachments the human uploaded live in this same folder (it is
+      // the session cwd), so the backend labels them and we drop them here - see webOutputFiles.ts.
+      setFiles(producedOnly(Array.isArray(data?.files) ? data.files : []));
     } catch (e) {
       setLastStatus(0);
       setLastError(String((e as Error)?.message || e).slice(0, 80));

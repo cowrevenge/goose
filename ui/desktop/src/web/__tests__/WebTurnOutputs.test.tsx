@@ -15,7 +15,7 @@ const { default: WebTurnOutputs } = await import('../WebTurnOutputs');
 
 const NOW = 1_700_000_000;
 
-const stub = (files: Array<{ name: string; path?: string; modified: number }>) =>
+const stub = (files: Array<{ name: string; path?: string; modified: number; uploaded?: boolean }>) =>
   vi.fn(async (url: string) => {
     (globalThis as Record<string, unknown>).__lastUrl = url;
     return { ok: true, json: async () => ({ files }) };
@@ -62,5 +62,20 @@ describe('WebTurnOutputs', () => {
     renderIt('c1', undefined);
     await new Promise((r) => setTimeout(r, 30));
     expect(f).not.toHaveBeenCalled();
+  });
+
+  it('does not call an attachment something the run produced', async () => {
+    // An uploaded file is written into the chat folder (the session cwd) with an mtime inside this turn, so
+    // the turn-boundary test alone would happily present it as output. The backend's `uploaded` label is
+    // what separates an input from a result, and the strip has to honour it.
+    vi.stubGlobal('fetch', stub([
+      { name: 'clean3.txt', path: '/c/20261219-033401-clean3.txt', modified: NOW + 3, uploaded: true },
+      { name: 'clean3.txt', path: '/c/20261219-033405-clean3.txt', modified: NOW + 4, uploaded: true },
+      { name: 'ascii_chickens.txt', path: '/c/ascii_chickens.txt', modified: NOW + 6 },
+    ]));
+    const { container } = renderIt('c1', NOW);
+    await waitFor(() => expect(screen.getByText('ascii_chickens.txt')).toBeInTheDocument());
+    expect(screen.queryByText('clean3.txt')).not.toBeInTheDocument();
+    expect(container.querySelectorAll('[data-testid^="web-turn-output-"]').length).toBe(1);
   });
 });

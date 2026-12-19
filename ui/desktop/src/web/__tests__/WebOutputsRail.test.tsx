@@ -100,4 +100,24 @@ describe('WebOutputsRail', () => {
     renderRail('c1');
     await waitFor(() => expect(screen.getByText(/No files yet in this chat/i)).toBeInTheDocument());
   });
+
+  it('does not list attachments the human uploaded, nor the same name twice', async () => {
+    // His screenshot: an 'Outputs' rail of clean3.txt, clean3.txt, ascii_chickens.txt, testymctest.txt after
+    // he ATTACHED clean3.txt. The uploads live in this same folder because it is the session cwd, so the
+    // backend labels them and the rail must drop them - an Outputs list naming inputs is not an Outputs list.
+    vi.stubGlobal(
+      'fetch',
+      fetchFiles([
+        { name: 'clean3.txt', path: '/srv/homes/u/chats/c1/20261219-033401-clean3.txt', size: 700, uploaded: true },
+        { name: 'clean3.txt', path: '/srv/homes/u/chats/c1/20261219-033405-clean3.txt', size: 700, uploaded: true },
+        { name: 'ascii_chickens.txt', path: '/srv/homes/u/chats/c1/ascii_chickens.txt', size: 900 },
+        { name: 'testymctest.txt', path: '/srv/homes/u/chats/c1/testymctest.txt', size: 590 },
+      ]),
+    );
+    renderRail('c1');
+    await waitFor(() => expect(screen.getByText('ascii_chickens.txt')).toBeInTheDocument());
+    expect(screen.queryByText('clean3.txt')).not.toBeInTheDocument();
+    expect(screen.getByText(/2 files/)).toBeInTheDocument();
+    expect(screen.getByTestId('web-outputs-rail').getAttribute('data-file-count')).toBe('2');
+  });
 });
