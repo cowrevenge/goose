@@ -26,6 +26,12 @@ CHECKS = [
     ('web-admin-transcript-banner', 'the Team drawer is in the bundle'),
     ('web-files-panel', 'the per-chat Chat-files drawer'),
     ('__gooseWebSend', 'the documented web submit seam'),
+    # this chat's work, verified by CONTENT of the served JS (not by 'the ship script said OK')
+    ('web-outputs-rail', 'the docked Outputs rail with its Produced/Attached halves'),
+    ('web-turn-outputs', 'the per-run file card that lives in the transcript'),
+    ('markdown-copy-code', 'the copy button on a fenced command block'),
+    ('build-version-info', 'the build stamp line: version + commit + build time'),
+    ('did not answer', 'the sentence that replaced [object Event] on a failed request'),
 ]
 
 
