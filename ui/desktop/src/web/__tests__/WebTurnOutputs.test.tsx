@@ -27,10 +27,10 @@ afterEach(() => {
   delete (globalThis as Record<string, unknown>).__lastUrl;
 });
 
-const renderIt = (sessionId?: string, since?: number) =>
+const renderIt = (sessionId?: string, since?: number, until?: number) =>
   render(
     <IntlProvider locale='en' messages={{}}>
-      <WebTurnOutputs sessionId={sessionId} since={since} />
+      <WebTurnOutputs sessionId={sessionId} since={since} until={until} />
     </IntlProvider>,
   );
 
@@ -62,6 +62,19 @@ describe('WebTurnOutputs', () => {
     renderIt('c1', undefined);
     await new Promise((r) => setTimeout(r, 30));
     expect(f).not.toHaveBeenCalled();
+  });
+
+  it('does not claim a file that a LATER turn wrote (the upper bound is the next prompt)', async () => {
+    // In the transcript every turn carries its own card, so attribution has to be exact: a file written
+    // after the next user message belongs to that later turn, not to this one. Without the upper bound,
+    // scrolling up would show the same file under every answer.
+    vi.stubGlobal('fetch', stub([
+      { name: 'mine.txt', path: '/c/mine.txt', modified: NOW + 5 },
+      { name: 'theirs.txt', path: '/c/theirs.txt', modified: NOW + 400 },
+    ]));
+    renderIt('c1', NOW, NOW + 200);
+    await waitFor(() => expect(screen.getByText('mine.txt')).toBeInTheDocument());
+    expect(screen.queryByText('theirs.txt')).not.toBeInTheDocument();
   });
 
   it('does not call an attachment something the run produced', async () => {

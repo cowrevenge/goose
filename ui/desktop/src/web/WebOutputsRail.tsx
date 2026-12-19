@@ -18,9 +18,9 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useIntl } from 'react-intl';
-import { FileText, Download, PanelRightClose, PanelRightOpen, RefreshCw } from 'lucide-react';
+import { FileText, Download, PanelRightClose, PanelRightOpen, RefreshCw, X } from 'lucide-react';
 import { WEB } from './webFlags';
-import { producedOnly } from './webOutputFiles';
+import { attachedOnly, producedOnly } from './webOutputFiles';
 
 type FileRow = {
   name: string;
@@ -28,10 +28,13 @@ type FileRow = {
   size?: number;
   modified?: number;
   kind?: string;
+  uploaded?: boolean;
 };
 
 const i18n = {
   outputs: { id: 'web.outputs.title', defaultMessage: 'Outputs' },
+  produced: { id: 'web.outputs.produced', defaultMessage: 'Produced' },
+  attached: { id: 'web.outputs.attached', defaultMessage: 'Attached' },
   empty: { id: 'web.outputs.empty', defaultMessage: 'No files yet in this chat' },
   emptyHint: {
     id: 'web.outputs.emptyHint',
@@ -40,6 +43,12 @@ const i18n = {
   collapse: { id: 'web.outputs.collapse', defaultMessage: 'Collapse outputs' },
   expand: { id: 'web.outputs.expand', defaultMessage: 'Show outputs' },
   refresh: { id: 'web.outputs.refresh', defaultMessage: 'Refresh outputs' },
+  remove: { id: 'web.outputs.remove', defaultMessage: 'Delete file' },
+  removeConfirm: {
+    id: 'web.outputs.removeConfirm',
+    defaultMessage: 'Delete this file from the chat? This cannot be undone.',
+  },
+  removeFailed: { id: 'web.outputs.removeFailed', defaultMessage: 'could not delete' },
 };
 
 function fmtBytes(n: number): string {  const units = ['B', 'KB', 'MB', 'GB'];
@@ -74,6 +83,41 @@ export default function WebOutputsRail({ sessionId }: { sessionId?: string }) {
   // alone. I spent a cycle guessing; these attributes end that.
   const [lastStatus, setLastStatus] = useState<number>(0);
   const [lastError, setLastError] = useState<string>('');
+  // Delete is destructive, so it is confirmed IN the row rather than by a native dialog: the first click
+  // asks, the second removes. A native window.confirm is invisible to jsdom (and to a control), which is
+  // how a 'has a confirm' claim can be true in a screenshot and false in code.
+  const [confirmPath, setConfirmPath] = useState<string | null>(null);
+  const [deletingPath, setDeletingPath] = useState<string | null>(null);
+  const [failedPath, setFailedPath] = useState<string | null>(null);
+
+  const removeFile = useCallback(async (f: FileRow) => {
+    const ref = f.path || f.name;
+    if (!ref) return;
+    setDeletingPath(ref);
+    setFailedPath(null);
+    try {
+      const q = new URLSearchParams();
+      if (sessionId) q.set('session', sessionId);
+      q.set('path', ref);
+      const res = await fetch(`/api/files?${q.toString()}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      if (!res.ok) {
+        setFailedPath(ref);
+        return;
+      }
+      // Drop it locally AND announce it, so the transcript's per-turn cards and the overlay refresh rather
+      // than showing a file that is gone.
+      setFiles((prev) => prev.filter((x) => (x.path || x.name) !== ref));
+      window.dispatchEvent(new CustomEvent('cow:files-changed'));
+    } catch {
+      setFailedPath(ref);
+    } finally {
+      setDeletingPath(null);
+      setConfirmPath(null);
+    }
+  }, [sessionId]);
 
   // Remember the operator's choice per chat window (not per chat): collapsing is a layout preference, and
   // a staff member who put it away should not have it spring back on every new message.
@@ -87,9 +131,11 @@ export default function WebOutputsRail({ sessionId }: { sessionId?: string }) {
       setLastStatus(res.status);
       if (!res.ok) return;
       const data = await res.json();
-      // Outputs means what the AGENT made. Attachments the human uploaded live in this same folder (it is
-      // the session cwd), so the backend labels them and we drop them here - see webOutputFiles.ts.
-      setFiles(producedOnly(Array.isArray(data?.files) ? data.files : []));
+      // Keep the raw rows: the rail now shows BOTH kinds, split into Produced and Attached, because he asked
+      // for that split ('you can split the right side panel Procuded. half way down Attached'). What the
+      // backend labels `uploaded` decides the half a row lands in - the rail is a folder view, so an
+      // attachment belongs here even though it must never appear in the transcript's 'this run produced'.
+      setFiles(Array.isArray(data?.files) ? data.files : []);
     } catch (e) {
       setLastStatus(0);
       setLastError(String((e as Error)?.message || e).slice(0, 80));
@@ -118,7 +164,8 @@ export default function WebOutputsRail({ sessionId }: { sessionId?: string }) {
 
   // A new turn's files should appear without a reload: the composer announces uploads, and a finished turn
   // is not announced anywhere today, so poll while the chat is visible (cheap: one scoped list).
-  const rows = useMemo(() => files.slice(0, 50), [files]);
+  const produced = useMemo(() => producedOnly(files).slice(0, 50), [files]);
+  const attached = useMemo(() => attachedOnly(files).slice(0, 50), [files]);
 
   // Publish the rail's width once, so the buttons that must sit LEFT of it (Chat files, Team) can share a
   // single source of truth instead of hardcoding a pixel offset each. Without this the two systems drift
@@ -132,6 +179,91 @@ export default function WebOutputsRail({ sessionId }: { sessionId?: string }) {
       root.style.removeProperty('--web-outputs-w');
     };
   }, [open]);
+
+  // One half of the rail. 'Produced' is what the agent wrote; 'Attached' is what the human uploaded. They
+  // live in the same folder on the box (the folder is the session cwd), so the split is the backend's
+  // `uploaded` label, not a guess from the filename.
+  const renderSection = (testId: string, label: string, list: FileRow[]) => {
+    if (list.length === 0) return null;
+    return (
+      <section data-testid={`web-outputs-section-${testId}`} className='mb-2'>
+        <h3 className='px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground'>
+          {label} <span className='opacity-70'>{list.length}</span>
+        </h3>
+        <ul className='flex flex-col gap-1'>
+          {list.map((f) => {
+            const ref = f.path || f.name;
+            const asking = confirmPath === ref;
+            const rowBusy = deletingPath === ref;
+            return (
+              <li key={`${ref}:${f.name}`} data-testid={`web-outputs-row-${f.name}`}>
+                <div className='group flex items-center gap-2 rounded-md border border-transparent px-2 py-1.5 hover:border-border/60 hover:bg-muted/50'>
+                  <FileText className='h-4 w-4 flex-shrink-0 text-muted-foreground' />
+                  <a
+                    href={downloadHref(sessionId, f)}
+                    download={f.name}
+                    title={f.path || f.name}
+                    className='min-w-0 flex-1 truncate text-xs hover:underline'
+                  >
+                    {f.name}
+                  </a>
+                  <span className='flex-shrink-0 text-[10px] uppercase text-muted-foreground'>
+                    {extOf(f.name)}
+                  </span>
+                  <Download className='h-3.5 w-3.5 flex-shrink-0 opacity-0 transition-opacity group-hover:opacity-100' />
+                  <button
+                    type='button'
+                    data-testid={`web-outputs-delete-${f.name}`}
+                    title={asking ? intl.formatMessage(i18n.removeConfirm) : intl.formatMessage(i18n.remove)}
+                    aria-label={asking ? intl.formatMessage(i18n.removeConfirm) : intl.formatMessage(i18n.remove)}
+                    disabled={rowBusy}
+                    onClick={() => {
+                      if (!asking) {
+                        setConfirmPath(ref);
+                        setFailedPath(null);
+                        return;
+                      }
+                      void removeFile(f);
+                    }}
+                    className={
+                      'flex flex-shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10px] transition-colors hover:bg-destructive/15 hover:text-destructive ' +
+                      (asking ? 'bg-destructive/15 text-destructive' : 'text-muted-foreground')
+                    }
+                  >
+                    {rowBusy ? (
+                      <span className='opacity-70'>…</span>
+                    ) : asking ? (
+                      <span>{intl.formatMessage(i18n.remove)}?</span>
+                    ) : (
+                      <X className='h-3.5 w-3.5' />
+                    )}
+                  </button>
+                </div>
+                {asking ? (
+                  <div className='mx-2 mt-1 flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px]'>
+                    <span className='min-w-0 flex-1 truncate' title={f.path || f.name}>
+                      {intl.formatMessage(i18n.removeConfirm)}
+                    </span>
+                    <button
+                      type='button'
+                      data-testid={`web-outputs-cancel-${f.name}`}
+                      onClick={() => setConfirmPath(null)}
+                      className='rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-muted/60'
+                    >
+                      {intl.formatMessage({ id: 'web.outputs.cancel', defaultMessage: 'Cancel' })}
+                    </button>
+                  </div>
+                ) : null}
+                {failedPath === ref ? (
+                  <p className='mx-2 mt-1 text-[11px] text-destructive'>{intl.formatMessage(i18n.removeFailed)}</p>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    );
+  };
 
   if (!WEB.filePanel) return null;
 
@@ -189,37 +321,24 @@ export default function WebOutputsRail({ sessionId }: { sessionId?: string }) {
       </header>
 
       <div className='flex-1 overflow-y-auto px-2 py-2'>
-        {rows.length === 0 ? (
+        {files.length === 0 ? (
           <div className='px-2 py-6 text-center text-xs text-muted-foreground'>
             <p>{intl.formatMessage(i18n.empty)}</p>
             <p className='mt-1 opacity-70'>{intl.formatMessage(i18n.emptyHint)}</p>
           </div>
         ) : (
-          <ul className='flex flex-col gap-1'>
-            {rows.map((f) => (
-              <li key={`${f.path || ''}:${f.name}`} data-testid={`web-outputs-row-${f.name}`}>
-                <a
-                  href={downloadHref(sessionId, f)}
-                  download={f.name}
-                  className='group flex items-center gap-2 rounded-md border border-transparent px-2 py-1.5 hover:border-border/60 hover:bg-muted/50'
-                >
-                  <FileText className='h-4 w-4 flex-shrink-0 text-muted-foreground' />
-                  <span className='min-w-0 flex-1 truncate text-xs'>{f.name}</span>
-                  <span className='flex-shrink-0 text-[10px] uppercase text-muted-foreground'>
-                    {extOf(f.name)}
-                  </span>
-                  <Download className='h-3.5 w-3.5 flex-shrink-0 opacity-0 transition-opacity group-hover:opacity-100' />
-                </a>
-              </li>
-            ))}
-          </ul>
+          <>
+            {renderSection('produced', intl.formatMessage(i18n.produced), produced)}
+            {renderSection('attached', intl.formatMessage(i18n.attached), attached)}
+          </>
         )}
       </div>
 
       {files.length > 0 ? (
         <footer className='border-t border-border/60 px-3 py-1.5 text-[11px] text-muted-foreground'>
           {files.length} file{files.length === 1 ? '' : 's'} ·{' '}
-          {fmtBytes(files.reduce((n, f) => n + (Number(f.size) || 0), 0))} in this chat
+          {fmtBytes(files.reduce((n, f) => n + (Number(f.size) || 0), 0))} in this chat ·{' '}
+          {produced.length} produced, {attached.length} attached
         </footer>
       ) : null}
     </aside>

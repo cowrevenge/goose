@@ -27,14 +27,52 @@ export type OutputFileRow = {
 
 /** Rows that are the agent's own output: not uploads, and one entry per visible name (newest first). */
 export function producedOnly<T extends OutputFileRow>(rows: T[]): T[] {
+  return dedupeByName((rows || []).filter((f) => f && !f.uploaded));
+}
+
+/** Rows the human attached, newest first, one per visible name - the rail's 'Attached' half. */
+export function attachedOnly<T extends OutputFileRow>(rows: T[]): T[] {
+  return dedupeByName((rows || []).filter((f) => f && f.uploaded));
+}
+
+function dedupeByName<T extends OutputFileRow>(rows: T[]): T[] {
   const seen = new Set<string>();
   const out: T[] = [];
-  for (const f of rows || []) {
-    if (!f || f.uploaded) continue;
+  for (const f of rows) {
     const key = f.name || f.path || '';
     if (!key || seen.has(key)) continue;
     seen.add(key);
     out.push(f);
   }
   return out;
+}
+
+/**
+ * The files ONE turn produced, for showing in the transcript under the answer that made them.
+ *
+ * He, 19 Dec: ''This run produced' <- this should be in the TEXT and not in the window. so that you can
+ * scroll up and find out which text produced a file. AND click downloadable'. Attribution is the hard part:
+ * a file belongs to the turn that was running when it was written, so the window is bounded at BOTH ends -
+ * from the prompt that started this turn, up to the prompt that started the next one. Without the upper
+ * bound every later file would be claimed by every earlier turn, and scrolling up would lie.
+ *
+ * `since`/`until` are seconds since the epoch (message.created and st_mtime are both seconds). A small
+ * slack on `until` keeps a file the agent wrote in the same second as the next prompt attached to the turn
+ * that made it. `until` undefined means this is the newest turn, so anything from `since` onwards is ours.
+ */
+export function producedBetween<T extends OutputFileRow>(
+  rows: T[],
+  since?: number,
+  until?: number,
+): T[] {
+  if (!since) return [];
+  const UPPER_SLACK = 2;
+  const keep = (rows || []).filter((f) => {
+    if (!f || f.uploaded) return false;
+    const m = Number(f.modified || 0);
+    if (!m || m < since) return false;
+    if (until !== undefined && m > until + UPPER_SLACK) return false;
+    return true;
+  });
+  return dedupeByName(keep);
 }

@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isEqual } from 'lodash';
 import { defineMessages, useIntl } from '../i18n';
 import GooseMessage from './GooseMessage';
@@ -196,6 +196,17 @@ interface MessageListProps {
     elicitationId: string,
     userData: Record<string, unknown>
   ) => Promise<boolean>;
+  /**
+   * Web only: the files ONE turn produced, rendered in the transcript under that turn's answer.
+   *
+   * He asked for the per-run summary to live in the TEXT, not in a fixed window, so a person scrolling up
+   * can see which answer produced which file (''This run produced' <- this should be in the TEXT and not in
+   * the window'). It is a render prop rather than an import because this component is shared with Desktop,
+   * which has no chat folder to list: Desktop renders nothing and nothing about its output changes.
+   * The bounds are the turn's own window in seconds - from the prompt that started it, to the prompt that
+   * started the next one - so a later file cannot be claimed by an earlier turn.
+   */
+  renderTurnOutputs?: (bounds: { since?: number; until?: number }) => ReactNode;
 }
 
 export default function MessageList({
@@ -209,6 +220,7 @@ export default function MessageList({
   onMessageUpdate,
   onRenderingComplete,
   submitElicitationResponse,
+  renderTurnOutputs,
 }: MessageListProps) {
   const intl = useIntl();
   const [showAllMessages, setShowAllMessages] = useState(false);
@@ -474,6 +486,36 @@ export default function MessageList({
     );
     if (group.final && !showingErrors) {
       messageRows.push(renderRow(group.final, { afterWork: true }));
+    }
+    if (renderTurnOutputs) {
+      // The turn's own file window: opened by the prompt that started it, closed by the prompt that started
+      // the NEXT turn. Both bounds come from message.created (seconds), the same clock the backend reports
+      // file mtimes in, so the comparison is honest and a later file cannot be credited to an earlier answer.
+      //
+      // The boundary is a HUMAN PROMPT, deliberately not the `isUserMessage` prop: a tool result also
+      // arrives with role 'user', and closing the window at the first tool result would drop every file the
+      // agent wrote after it - the files would then belong to no card at all.
+      const isHumanPrompt = (m: Message): boolean =>
+        m.role === 'user' && !(m.content || []).some((c) => c.type === 'toolResponse');
+      let since: number | undefined;
+      for (let i = firstIndex - 1; i >= 0; i--) {
+        if (isHumanPrompt(messages[i])) {
+          since = messages[i].created;
+          break;
+        }
+      }
+      let until: number | undefined;
+      const tail = Math.max(group.lastIndex ?? firstIndex, firstIndex);
+      for (let i = tail + 1; i < messages.length; i++) {
+        if (isHumanPrompt(messages[i])) {
+          until = messages[i].created;
+          break;
+        }
+      }
+      const card = renderTurnOutputs({ since, until });
+      if (card) {
+        messageRows.push(<Fragment key={`${group.key}-outputs`}>{card}</Fragment>);
+      }
     }
   }
 

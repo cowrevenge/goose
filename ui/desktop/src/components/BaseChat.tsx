@@ -323,14 +323,6 @@ export default function BaseChat({
 
   const sessionModel = session?.model_config?.model_name ?? null;
   const sessionProvider = session?.provider_name ?? null;
-  // The turn boundary for the bottom 'this run produced' summary: when the last USER message was created.
-  // Files at/after that moment are this run's; older ones belong to earlier turns and stay in the rail.
-  const turnStartedAt = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'user') return messages[i].created || undefined;
-    }
-    return undefined;
-  }, [messages]);
 
   const latestInference = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -609,6 +601,13 @@ export default function BaseChat({
                       onRenderingComplete={handleRenderingComplete}
                       onMessageUpdate={isSubagentSession ? undefined : onMessageUpdate}
                       submitElicitationResponse={submitElicitationResponse}
+                      renderTurnOutputs={
+                        WEB.filePanel
+                          ? ({ since, until }) => (
+                              <WebTurnOutputs sessionId={sessionId} since={since} until={until} />
+                            )
+                          : undefined
+                      }
                     />
                   </div>
                 </SearchView>
@@ -656,12 +655,6 @@ export default function BaseChat({
             onRefresh={() => void refreshSession()}
           />
         ) : null}
-
-        {/* 'we want the bottom summary of produced files in that run' (Shane, 19 Dec). Sits above the
-            composer and shows only files whose mtime is at/after the LAST user message - the turn's own
-            boundary, taken from message.created rather than guessed from 'files that exist'. Nothing to
-            report means nothing rendered, so there is no empty box to learn to ignore. */}
-        {WEB.filePanel ? <WebTurnOutputs sessionId={sessionId} since={turnStartedAt} /> : null}
 
         {isSubagentSession ? null : (
           <ChatInputCard

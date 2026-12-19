@@ -1830,6 +1830,58 @@ def list_user_files(user, session=None):
     return out[:FILE_LIST_LIMIT]
 
 
+def delete_user_file(user, ref, session=None):
+    """Remove ONE file this user owns, from the chat's Outputs rail.
+
+    Returns a dict, or None when it is not ours to delete (which the route answers 403, so the rail can say
+    'not your file' rather than pretend it worked).
+
+    Three guards, all of them about the same failure: a rail row is a string the browser sends back to us.
+      * resolve_user_file is the existing realpath guard - it refuses '../' and symlink jumps out of this
+        user's homes;
+      * with a session, the file must also live inside THAT chat's folder, so a row from one chat cannot
+        delete another chat's work;
+      * goose's own state directories are refused by name, because a file that was listed is not the same
+        thing as a file that is safe to remove.
+    Deleting an upload also drops it from the folder's upload manifest, so the manifest cannot keep naming a
+    file that no longer exists.
+    """
+    real = resolve_user_file(user, ref)
+    if not real:
+        return None
+    if os.path.basename(real).startswith('.goose-web'):
+        return None                                    # our own bookkeeping, not the user's file
+    for part in ('config', 'data', 'state', 'logs'):
+        if part in os.path.relpath(real, os.path.realpath(os.path.join(CONFIG['homes'], user))).split(os.sep):
+            return None
+    if session:
+        folder = chat_folder(user, session)
+        if folder:
+            folder = os.path.realpath(folder)
+            if not (real == folder or real.startswith(folder + os.sep)):
+                return None                            # belongs to a different chat
+    try:
+        size = os.path.getsize(real)
+        os.remove(real)
+    except OSError as e:
+        log(f'delete file {user} {ref}: {e!r}')
+        return None
+    # keep the upload manifest truthful
+    parent = os.path.dirname(real)
+    manifest = os.path.join(parent, UPLOAD_MANIFEST)
+    if os.path.isfile(manifest):
+        try:
+            with open(manifest, 'r', encoding='utf-8') as fh:
+                data = json.load(fh)
+            if isinstance(data, list) and real in data:
+                with open(manifest, 'w', encoding='utf-8') as fh:
+                    json.dump([x for x in data if x != real], fh)
+        except Exception as e:
+            log(f'upload manifest cleanup after delete failed in {parent}: {e!r}')
+    log(f'{user} deleted file {os.path.basename(real)} ({size} bytes)')
+    return {'deleted': os.path.basename(real), 'freed': size}
+
+
 def resolve_user_file(user, rel):
     """An absolute-or-relative path from the UI -> a real file inside one of this user's homes, or
     None. realpath is the guard: '../' tricks and symlink jumps both land outside the allowed roots."""
@@ -1902,6 +1954,23 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         q = urllib.parse.parse_qs(parsed.query)
         user = current_user(self)
+        if path == '/api/files':
+            # The Outputs rail's X. Same ownership rules as the list: ?session= scopes it to that chat's
+            # folder, and the path must resolve inside this user's homes.
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            ref = (q.get('path') or [''])[0]
+            sid = (q.get('session') or [''])[0]
+            if not ref:
+                return self._send(400, '{"error":"no path"}')
+            try:
+                out = delete_user_file(user, ref, session=sid or None)
+            except Exception as e:
+                log(f'delete file raised {e!r}')
+                return self._send(500, json.dumps({'error': str(e)[:200]}))
+            if out is None:
+                return self._send(403, '{"error":"not your file"}')
+            return self._send(200, json.dumps(out, separators=(',', ':')))
         m = re.fullmatch(r'/api/sessions/([A-Za-z0-9_.:-]+)', path)
         if m:
             # 'the delete chat button clears the user chat.. but the chats stay on server/history' - so one

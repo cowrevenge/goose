@@ -313,6 +313,49 @@ def main():
          not any('goose-web-uploads' in r['name'] for r in rows.values()),
          str([r['name'] for r in rows.values()]))
 
+    # 10. deleting a file from the rail (Shane, 19 Dec: 'files in the right side should have X .. you can
+    #     clikc to delete with confirm'). The confirm is the page's job; the ownership rules are ours, and
+    #     they are what these arms test - a rail row is a string the browser sends back to us.
+    note('delete-removes-an-agents-file',
+         bool(backend.delete_user_file(user, os.path.join(mix_folder, 'ascii_chickens.txt'))),
+         'returns what it freed')
+    note('deleted-file-is-gone-from-the-list',
+         not any(r['name'] == 'ascii_chickens.txt'
+                 for r in backend.list_user_files(user, session=mix)),
+         str([r['name'] for r in backend.list_user_files(user, session=mix)]))
+    note('deleting-the-same-file-twice-answers-nothing',
+         backend.delete_user_file(user, os.path.join(mix_folder, 'ascii_chickens.txt')) is None,
+         'a second X must not report success for a file that is gone')
+    # deleting an upload must also clear it from the manifest, or the rail would keep claiming a file
+    # that no longer exists
+    up_row = next((r for r in backend.list_user_files(user, session=mix) if r.get('uploaded')), None)
+    out_up = backend.delete_user_file(user, up_row['path'], session=mix) if up_row else None
+    note('delete-of-an-upload-works', bool(out_up), str(out_up)[:120])
+    note('the-manifest-stops-naming-a-deleted-upload',
+         (not os.path.isfile(os.path.join(mix_folder, backend.UPLOAD_MANIFEST))) or
+         (up_row['path'] not in open(os.path.join(mix_folder, backend.UPLOAD_MANIFEST),
+                                    encoding='utf-8').read()),
+         'no ghost rows in the Attached half')
+    note('delete-with-the-wrong-session-is-refused',
+         backend.delete_user_file(user, os.path.join(mix_folder, '20261219-033400-produced.txt'),
+                                  session='chatLegacy') is None,
+         'a row from one chat cannot delete another chat file')
+    note('the-file-the-wrong-session-refused-is-still-there',
+         os.path.isfile(os.path.join(mix_folder, '20261219-033400-produced.txt')),
+         'a refusal must not destroy anything')
+    note('delete-of-another-users-file-is-refused',
+         backend.delete_user_file('someoneelse', os.path.join(mix_folder, 'produced.txt')) is None,
+         'not their file')
+    note('delete-cannot-escape-the-users-homes',
+         backend.delete_user_file(user, '/etc/passwd') is None, 'outside every root we own')
+    note('delete-refuses-our-own-bookkeeping',
+         backend.delete_user_file(user, os.path.join(mix_folder, backend.UPLOAD_MANIFEST)) is None
+         if os.path.isfile(os.path.join(mix_folder, backend.UPLOAD_MANIFEST)) else True,
+         'the manifest is not the user s file to lose')
+    note('delete-of-a-goose-state-file-is-refused',
+         backend.delete_user_file(user, os.path.join(homes, user, 'data', 'sessions', 'sessions.db')) is None,
+         'a file that was listed is not the same thing as a file that is safe to remove')
+
     print()
     print('VERDICT', 'FILES OK' if not FAILS else f'FILES BROKEN: {FAILS}')
     print(f'(homes tree was {homes})')

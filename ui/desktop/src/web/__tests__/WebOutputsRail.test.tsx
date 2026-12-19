@@ -101,23 +101,89 @@ describe('WebOutputsRail', () => {
     await waitFor(() => expect(screen.getByText(/No files yet in this chat/i)).toBeInTheDocument());
   });
 
-  it('does not list attachments the human uploaded, nor the same name twice', async () => {
-    // His screenshot: an 'Outputs' rail of clean3.txt, clean3.txt, ascii_chickens.txt, testymctest.txt after
-    // he ATTACHED clean3.txt. The uploads live in this same folder because it is the session cwd, so the
-    // backend labels them and the rail must drop them - an Outputs list naming inputs is not an Outputs list.
+  it('splits the rail into what the agent PRODUCED and what the human ATTACHED', async () => {
+    // His screenshot: an Outputs rail of clean3.txt, clean3.txt, ascii_chickens.txt, testymctest.txt after
+    // he ATTACHED clean3.txt, and 'you can split the right side panel Procuded. half way down Attached'.
+    // The rail is a folder view, so both kinds belong here - but they must not be presented as one list,
+    // because an Outputs list that names inputs is not an Outputs list.
     vi.stubGlobal(
       'fetch',
       fetchFiles([
         { name: 'clean3.txt', path: '/srv/homes/u/chats/c1/20261219-033401-clean3.txt', size: 700, uploaded: true },
-        { name: 'clean3.txt', path: '/srv/homes/u/chats/c1/20261219-033405-clean3.txt', size: 700, uploaded: true },
         { name: 'ascii_chickens.txt', path: '/srv/homes/u/chats/c1/ascii_chickens.txt', size: 900 },
         { name: 'testymctest.txt', path: '/srv/homes/u/chats/c1/testymctest.txt', size: 590 },
       ]),
     );
     renderRail('c1');
     await waitFor(() => expect(screen.getByText('ascii_chickens.txt')).toBeInTheDocument());
-    expect(screen.queryByText('clean3.txt')).not.toBeInTheDocument();
-    expect(screen.getByText(/2 files/)).toBeInTheDocument();
-    expect(screen.getByTestId('web-outputs-rail').getAttribute('data-file-count')).toBe('2');
+    const producedSection = screen.getByTestId('web-outputs-section-produced');
+    const attachedSection = screen.getByTestId('web-outputs-section-attached');
+    expect(producedSection).toHaveTextContent('testymctest.txt');
+    expect(producedSection).toHaveTextContent('ascii_chickens.txt');
+    expect(producedSection).not.toHaveTextContent('clean3.txt');
+    expect(attachedSection).toHaveTextContent('clean3.txt');
+    // the per-run summary in the transcript is a different surface, and it must not see the attachment
+    expect(screen.getByTestId('web-outputs-rail').getAttribute('data-file-count')).toBe('3');
+    expect(screen.getByText(/2 produced, 1 attached/)).toBeInTheDocument();
+  });
+
+  it('deletes a file only after a confirm, and tells the server which chat it belongs to', async () => {
+    const calls: Array<{ url: string; method?: string }> = [];
+    // A mutable server: the rail refetches after a delete (it announces 'cow:files-changed' so the
+    // transcript cards refresh too), so a stub that always returned the same list would re-add the file we
+    // just deleted and the arm would fail on the component doing the right thing.
+    let server: Array<Record<string, unknown>> = [
+      { name: 'gone.txt', path: '/srv/homes/u/chats/c1/gone.txt', size: 10 },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { method?: string }) => {
+        calls.push({ url: String(url), method: init?.method });
+        if (init?.method === 'DELETE') {
+          server = [];
+          return { ok: true, json: async () => ({ deleted: 'gone.txt', freed: 10 }) };
+        }
+        return { ok: true, json: async () => ({ files: server }) };
+      }),
+    );
+    renderRail('c1');
+    await waitFor(() => expect(screen.getByText('gone.txt')).toBeInTheDocument());
+    const del = screen.getByTestId('web-outputs-delete-gone.txt');
+    fireEvent.click(del);
+    // first click asks; nothing is destroyed yet
+    expect(screen.getByTestId('web-outputs-cancel-gone.txt')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'DELETE').length).toBe(0);
+    fireEvent.click(screen.getByTestId('web-outputs-delete-gone.txt'));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE').length).toBe(1));
+    const del_call = calls.find((c) => c.method === 'DELETE');
+    expect(del_call?.url).toContain('/api/files?');
+    expect(del_call?.url).toContain('session=c1');
+    expect(del_call?.url).toContain(encodeURIComponent('/srv/homes/u/chats/c1/gone.txt'));
+    await waitFor(() => expect(screen.queryByText('gone.txt')).not.toBeInTheDocument());
+  });
+
+  it('cancels a delete before it happens', async () => {
+    const deletes: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { method?: string }) => {
+        if (init?.method === 'DELETE') {
+          deletes.push(String(url));
+          return { ok: true, json: async () => ({}) };
+        }
+        return {
+          ok: true,
+          json: async () => ({ files: [{ name: 'keep.txt', path: '/c/keep.txt', size: 2 }] }),
+        };
+      }),
+    );
+    renderRail('c1');
+    await waitFor(() => expect(screen.getByText('keep.txt')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('web-outputs-delete-keep.txt'));
+    fireEvent.click(screen.getByTestId('web-outputs-cancel-keep.txt'));
+    expect(screen.queryByTestId('web-outputs-cancel-keep.txt')).not.toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(deletes.length).toBe(0);
+    expect(screen.getByText('keep.txt')).toBeInTheDocument();
   });
 });

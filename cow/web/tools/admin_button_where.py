@@ -182,6 +182,31 @@ def geom(cdp):
         })(),
         rail_session: (() => { const r = document.querySelector('[data-testid=web-outputs-rail]');
                                return r ? (r.getAttribute('data-session') || '') : null; })(),
+        // The per-turn cards. The claim is WHERE they live: inside the scrollable conversation, so a person
+        // scrolling up sees the files under the answer that made them - not in a fixed window above the
+        // composer. The ScrollArea carries data-drop-zone, and the old strip sat OUTSIDE it, so that
+        // attribute is the difference between 'in the text' and 'in the window'.
+        turn_cards: (() => {
+          const out = [];
+          for (const t of document.querySelectorAll('[data-testid=web-turn-outputs]')) {
+            const b = t.getBoundingClientRect();
+            out.push({ text: (t.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+                       in_conversation: !!t.closest('[data-drop-zone]'),
+                       y: Math.round(b.top), h: Math.round(b.height),
+                       links: Array.from(t.querySelectorAll('a')).map(
+                         (a) => ({ name: (a.innerText || '').trim(),
+                                   href: a.getAttribute('href') || '' })) });
+          }
+          return out;
+        })(),
+        // The rail's two halves, so 'Produced' and 'Attached' can be told apart by measurement.
+        rail_sections: (() => {
+          const g = (which) => {
+            const s = document.querySelector(`[data-testid=web-outputs-section-${which}]`);
+            return s ? (s.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200) : null;
+          };
+          return { produced: g('produced'), attached: g('attached') };
+        })(),
         rail_telemetry: (() => { const r = document.querySelector('[data-testid=web-outputs-rail]');
                                  return r ? { count: r.getAttribute('data-file-count'),
                                               status: r.getAttribute('data-last-status'),
@@ -251,7 +276,32 @@ def main():
                 attach['error'] = repr(e)[:160]
             time.sleep(12)          # the rail and the strip poll every 8s
             after = geom(cdp)
-        return {'before': before, 'after': after, 'sid': sid, 'attach': attach}
+        # The X on a rail row. It is a two-step confirm (ask, then delete), so the arm clicks once, requires
+        # the confirm to be visible AND that nothing was deleted yet, then clicks again and requires the box
+        # to stop listing the file. A native dialog would be invisible to this control, which is why the
+        # confirm lives in the row.
+        post = {}
+        if sid:
+            try:
+                del_btn = json.dumps(f'[data-testid="web-outputs-delete-{FILE_NAME}"]')
+                cancel_btn = json.dumps(f'[data-testid="web-outputs-cancel-{FILE_NAME}"]')
+                post['first_click'] = cdp.eval(
+                    f'(() => {{ const b = document.querySelector({del_btn}); '
+                    f'if (!b) return "no-button"; b.click(); return "asked"; }})()')
+                time.sleep(0.8)
+                post['confirm_shown'] = cdp.eval(
+                    f'(() => {{ const c = document.querySelector({cancel_btn}); '
+                    f'return c ? "yes" : "no"; }})()')
+                post['second_click'] = cdp.eval(
+                    f'(() => {{ const b = document.querySelector({del_btn}); '
+                    f'if (!b) return "no-button"; b.click(); return "confirmed"; }})()')
+                time.sleep(4)
+                cookie2 = PS.login_cookie(BASE, admin.get('user'), admin.get('password'))
+                post['backend'] = files_for(BASE, cookie2, sid)
+                post['rail_rows'] = (geom(cdp).get('rail_rows') or [])
+            except Exception as e:
+                post['error'] = repr(e)[:160]
+        return {'before': before, 'after': after, 'sid': sid, 'attach': attach, 'post': post}
 
     d = PS.with_chrome(run)
     for phase in ('before', 'after'):
@@ -295,11 +345,33 @@ def main():
     ht = a.get('hit_test') or {}
     rows = ' '.join(a.get('rail_rows') or []).lower()
     strip = a.get('turn_strip') or {}
-    strip_rows = str(strip.get('text') or '').lower()
+    # With one card per turn there are several [data-testid=web-turn-outputs] nodes, and querySelector would
+    # hand us the FIRST (an older turn), so the evidence is the union of every card's text.
+    strip_rows = ' '.join([str(strip.get('text') or '')] +
+                          [str(c.get('text') or '') for c in (a.get('turn_cards') or [])]).lower()
     strip_lists_file = FILE_NAME.split('.')[0] in strip_rows
     admin_hit = bool(ht.get('admin', {}).get('present')) and ht.get('admin', {}).get('clickable')
     files_hit = bool(ht.get('files', {}).get('present')) and ht.get('files', {}).get('clickable')
     rail_shows_file = FILE_NAME.split('.')[0] in rows
+    # the per-turn card must be IN the conversation (scrollable, under the answer) and downloadable
+    cards = a.get('turn_cards') or []
+    card_in_text = any(c.get('in_conversation')
+                       and FILE_NAME.split('.')[0] in str(c.get('text') or '').lower() for c in cards)
+    card_download = any(FILE_NAME.split('.')[0] in str(l.get('href') or '')
+                        for c in cards for l in (c.get('links') or []))
+    # the rail split: the attachment belongs to the Attached half, the agent file to Produced
+    secs = a.get('rail_sections') or {}
+    produced_sec = str(secs.get('produced') or '').lower()
+    attached_sec = str(secs.get('attached') or '').lower()
+    split_ok = (FILE_NAME.split('.')[0] in produced_sec
+                and ATTACH_NAME.split('.')[0] in attached_sec
+                and ATTACH_NAME.split('.')[0] not in produced_sec)
+    # the X: confirm appeared, and afterwards the box no longer lists the file
+    post = d.get('post') or {}
+    post_rows = (post.get('backend') or {}).get('files') or []
+    confirm_ok = str(post.get('confirm_shown')) == 'yes'
+    deleted_gone = (all(FILE_NAME not in str(r.get('name')) for r in post_rows)
+                    and not any(FILE_NAME.split('.')[0] in str(x).lower() for x in (post.get('rail_rows') or [])))
     # the attachment claim: the backend must label it an upload, and neither output surface may name it
     attach = d.get('attach') or {}
     back_rows = (attach.get('backend') or {}).get('files') or []
@@ -308,16 +380,23 @@ def main():
     rail_has_attach = ATTACH_NAME.lower() in rows
     strip_has_attach = ATTACH_NAME.lower() in strip_rows
     ok = (admin_hit and files_hit and rail_shows_file and strip_lists_file
-          and attach_marked_upload and not rail_has_attach and not strip_has_attach
+          and attach_marked_upload and not rail_has_attach
+          and card_in_text and card_download and split_ok and confirm_ok and deleted_gone
           and not ov.get('admin_over_files') and not ov.get('admin_over_rail'))
     print()
     print(f'  attachment posted={str(attach.get("posted"))[:70]} '
           f'backend_rows={back_rows}')
+    print(f'  per-turn cards={json.dumps(cards)[:400]}')
+    print(f'  rail_sections produced={str(secs.get("produced"))[:90]!r} attached={str(secs.get("attached"))[:90]!r}')
+    print(f'  delete first={post.get("first_click")} confirm={post.get("confirm_shown")} '
+          f'second={post.get("second_click")} backend_after={post_rows} rail_after={post.get("rail_rows")}')
     print(f'  admin clickable={admin_hit} files clickable={files_hit} '
-          f'rail_lists_the_file={rail_shows_file} bottom_strip_lists_it={strip_lists_file} '
-          f'strip_above_composer={strip.get("above_composer")} overlaps={ov}')
+          f'rail_lists_the_file={rail_shows_file} card_lists_it={strip_lists_file} '
+          f'card_in_conversation={card_in_text} card_downloadable={card_download} '
+          f'rail_split_ok={split_ok} delete_confirmed={confirm_ok} deleted_gone={deleted_gone} '
+          f'overlaps={ov}')
     print(f'  ATTACHMENT {ATTACH_NAME}: labelled_upload={attach_marked_upload} '
-          f'in_rail={rail_has_attach} in_bottom_strip={strip_has_attach}')
+          f'in_rail={rail_has_attach} in_the_produced_card={strip_has_attach}')
     print(f'  bottom strip: {strip.get("text")!r} at {strip.get("rect")}')
     print('VERDICT MATCHES THE REFERENCE' if ok else 'VERDICT NOT MATCHING THE REFERENCE')
     return 0 if ok else 1
