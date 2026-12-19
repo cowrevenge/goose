@@ -1,5 +1,9 @@
 import { defineConfig } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
+import { readFileSync } from 'node:fs';
+import { buildStampDefine } from './scripts/viteBuildStamp.mjs';
+
+const APP_VERSION = JSON.parse(readFileSync('./package.json', 'utf-8')).version;
 
 /**
  * Browser build of Goose Desktop for the team GUI.
@@ -14,6 +18,9 @@ export default defineConfig({
 
   define: {
     'process.env.GOOSE_TUNNEL': JSON.stringify(false),
+    // which build is this? the renderer shows the commit + built time (Shane, 20 Dec: 'I have no idea what
+    // desktop version we are running now' - because 1.63.0 is the same string for every build we make)
+    'import.meta.env.VITE_GOOSE_BUILD_INFO': buildStampDefine(APP_VERSION),
   },
 
   base: './',

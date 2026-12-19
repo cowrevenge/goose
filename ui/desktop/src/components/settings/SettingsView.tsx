@@ -7,6 +7,7 @@ import AgentLoopSettings from './AgentLoopSettings';
 import AppSettingsSection from './app/AppSettingsSection';
 import ConfigSettings from './config/ConfigSettings';
 import PromptsSettingsSection from './PromptsSettingsSection';
+import BuildInfoLine from './BuildInfoLine';
 import type { ExtensionConfig } from '../../types/extensions';
 import {
   Bot,
@@ -350,6 +351,7 @@ export default function SettingsView({
               </TabsContent>
             </div>
           </ScrollArea>
+          <BuildInfoLine />
         </main>
       </Tabs>
     </div>
