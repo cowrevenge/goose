@@ -48,11 +48,13 @@ def exe_state():
 
 
 def swap_command():
-    target = os.environ.get('GOOSE_EXE', r'C:\Goose\Goose-win32-x64\Goose.exe')
+    """The commands he runs. No /MIR (it deleted his backend on 20 Dec) and no cmd-only `start ""` on a
+    PowerShell box. The swap tool takes the backup, refuses to touch a running app, and never deletes -
+    and it puts the backend IN the build before copying, which is the check my robocopy line lacked."""
     return [
-        'REM close Goose first (system tray icon -> Quit), then:',
-        f'copy /Y "{EXE}" "{target}"',
-        f'start "" "{target}"',
+        'python C:\\goose-src\\cow\\web\\tools\\swap_desktop.py            # backup, copy (never delete), launch',
+        'python C:\\goose-src\\cow\\web\\tools\\swap_desktop.py --revert    # back to the goose you had',
+        'python C:\\goose-src\\cow\\web\\tools\\swap_desktop.py --check     # look at both sides, change nothing',
     ]
 
 
