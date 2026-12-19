@@ -31,6 +31,12 @@ CHECKS = [
     ('web-turn-outputs', 'the per-run file card that lives in the transcript'),
     ('markdown-copy-code', 'the copy button on a fenced command block'),
     ('build-version-info', 'the build stamp line: version + commit + build time'),
+    ('cowweb:chat-changed', 'the chat-change signal that re-reads per-chat surfaces (model chip, '
+                            'context counter, thinking chip)'),
+    # the per-chat asks are template literals in the source, so the literal '/api/profiles?session=' never
+    # appears in the bundle; what must appear is the ask shape (measured after building: rolldown keeps
+    # `/api/profiles${e?`?session=${encodeURIComponent(e)}`:``}`)
+    ('?session=${encodeURIComponent', 'acp-info and /api/profiles are both asked PER CHAT'),
     ('did not answer', 'the sentence that replaced [object Event] on a failed request'),
 ]
 
