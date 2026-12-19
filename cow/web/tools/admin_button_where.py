@@ -129,6 +129,22 @@ def geom(cdp):
         file_mentions: cards, rail_headers: headers,
         rail_rows: Array.from(document.querySelectorAll('[data-testid^="web-outputs-row-"]'))
                         .map((e) => (e.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60)),
+        // The bottom 'this run produced' strip, and where it sits relative to the composer. It renders
+        // NOTHING when the turn produced no files, so 'absent' is a legitimate answer - what would be a bug
+        // is a file existing in the chat folder after this turn and the strip not naming it.
+        turn_strip: (() => {
+          const t = document.querySelector('[data-testid=web-turn-outputs]');
+          if (!t) return null;
+          const b = t.getBoundingClientRect();
+          return { text: (t.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+                   rect: { x: Math.round(b.left), y: Math.round(b.top),
+                           w: Math.round(b.width), h: Math.round(b.height) },
+                   above_composer: (() => {
+                     const c = document.querySelector('textarea,[contenteditable=true]');
+                     if (!c) return null;
+                     return Math.round(c.getBoundingClientRect().top) >= Math.round(b.bottom);
+                   })() };
+        })(),
         rail_session: (() => { const r = document.querySelector('[data-testid=web-outputs-rail]');
                                return r ? (r.getAttribute('data-session') || '') : null; })(),
         rail_telemetry: (() => { const r = document.querySelector('[data-testid=web-outputs-rail]');
@@ -203,6 +219,7 @@ def main():
         print(f'  says_created={g.get("says_created")} rail={g.get("rail")} '
               f'rail_rows={g.get("rail_rows")} rail_session={g.get("rail_session")!r} '
               f'telemetry={g.get("rail_telemetry")}')
+        print(f'  bottom strip={g.get("turn_strip")}')
         print(f'  overlap={g.get("overlap")} hit_test={json.dumps(g.get("hit_test"))[:260]}')
         for c in (g.get('file_mentions') or [])[:4]:
             print(f'  file card: {c["tag"]} {c["text"]!r} at {c["rect"]}')
@@ -218,18 +235,31 @@ def main():
                   f'{[f.get("name") for f in (j.get("files") or [])]}')
         except Exception as e:
             print(f'\nbackend files query failed: {e!r}')
+    # Controls delete what they create (his rule, after my runs littered staff01 with 479 chats). This probe
+    # starts a real chat under the admin identity, so it removes it here - before the verdict prints, so the
+    # verdict still describes the page we measured, not the page after deletion.
+    try:
+        from prove_desktop import cleanup_control_chats
+        cleanup_control_chats(BASE, GATEWAY, admin.get('user'))
+    except Exception as e:
+        print(f'  cleanup of the control chat failed: {e!r}')
     a = d.get('after') or {}
     ov = a.get('overlap') or {}
     ht = a.get('hit_test') or {}
     rows = ' '.join(a.get('rail_rows') or []).lower()
+    strip = a.get('turn_strip') or {}
+    strip_rows = str(strip.get('text') or '').lower()
+    strip_lists_file = FILE_NAME.split('.')[0] in strip_rows
     admin_hit = bool(ht.get('admin', {}).get('present')) and ht.get('admin', {}).get('clickable')
     files_hit = bool(ht.get('files', {}).get('present')) and ht.get('files', {}).get('clickable')
     rail_shows_file = FILE_NAME.split('.')[0] in rows
-    ok = (admin_hit and files_hit and rail_shows_file
+    ok = (admin_hit and files_hit and rail_shows_file and strip_lists_file
           and not ov.get('admin_over_files') and not ov.get('admin_over_rail'))
     print()
     print(f'  admin clickable={admin_hit} files clickable={files_hit} '
-          f'rail_lists_the_file={rail_shows_file} overlaps={ov}')
+          f'rail_lists_the_file={rail_shows_file} bottom_strip_lists_it={strip_lists_file} '
+          f'strip_above_composer={strip.get("above_composer")} overlaps={ov}')
+    print(f'  bottom strip: {strip.get("text")!r} at {strip.get("rect")}')
     print('VERDICT MATCHES THE REFERENCE' if ok else 'VERDICT NOT MATCHING THE REFERENCE')
     return 0 if ok else 1
 
