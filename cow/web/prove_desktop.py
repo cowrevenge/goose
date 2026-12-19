@@ -3348,9 +3348,10 @@ def main():
         for _try in range(3):
             send_a2 = cdp.eval(r"""(async () => {
               if (typeof window.__gooseWebSend !== 'function') return 'no hook';
-              try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
+              try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [], %SID%)); }
               catch (e) { return 'failed: ' + String(e).slice(0, 120); }
-            })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker_a2} and nothing else.')))
+            })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker_a2} and nothing else.'))
+                    .replace('%SID%', json.dumps(sid_a)))
             if re.search(r'started=([A-Za-z0-9_:.-]+)', str(send_a2 or '')):
                 break
             print(f'  .. mid-chat second send attempt: {str(send_a2)[:90]!r} (composer {usable!r})',

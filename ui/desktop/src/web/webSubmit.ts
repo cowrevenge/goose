@@ -13,15 +13,27 @@
  * and no second implementation of session start exists.
  */
 import { createSession } from '../sessions';
+import { acpChatSessionController } from '../acp/chatSessionController';
+import { acpChatSessionStore } from '../acp/chatSessionStore';
 import { AppEvents } from '../constants/events';
 import { getInitialWorkingDir } from '../utils/workingDir';
+import { createUserMessage, type ImageData } from '../types/message';
 import { serializeForModel, type ComposerAttachment } from '../components/composer/attachments';
 
 export async function webSendPrompt(
   msg: string,
   images: unknown[] = [],
   workingDir?: string,
-  attachments?: ComposerAttachment[]
+  attachments?: ComposerAttachment[],
+  /**
+   * Continue THIS chat instead of starting a new one. Without it the seam always creates a session, which
+   * is what the hub does - and it made a control claim it could not support: after a mid-chat model switch
+   * the next prompt went to a NEW chat and looked like the switch had abandoned the conversation, when in
+   * fact the seam had opened a fresh chat (the composer never does that). Passing a session id submits
+   * through the same controller the composer uses, so 'this chat kept going' is a thing we can actually
+   * drive and assert.
+   */
+  sessionId?: string
 ): Promise<string> {
   const typed = (msg || '').trim();
   if (!typed && !(attachments || []).length) throw new Error('nothing to send');
@@ -40,6 +52,23 @@ export async function webSendPrompt(
     (globalThis as unknown as { __GOOSE_WEB_CONFIG__?: { workingDir?: string } })
       .__GOOSE_WEB_CONFIG__ || {};
   const cwd = workingDir || cfg.workingDir || getInitialWorkingDir() || '/tmp';
+  const target = (sessionId || '').trim();
+  if (target) {
+    // Continue an EXISTING chat: same controller call the composer makes, same store, no new session and
+    // no navigation. If nobody has that chat open in this tab, say so rather than quietly starting one -
+    // a control that thinks it continued a chat while it opened a new one is how this whole mix-up began.
+    const snapshot = acpChatSessionStore.getSnapshot(target);
+    if (!snapshot) throw new Error(`chat ${target} is not open in this tab`);
+    await acpChatSessionController.submitMessage(
+      target,
+      createUserMessage(text, images as ImageData[]),
+      {
+        getCurrentSnapshot: () => acpChatSessionStore.getSnapshot(target),
+        onFinish: () => undefined,
+      }
+    );
+    return target;
+  }
   const session = await createSession(cwd, {});
   const initialMessage = { msg: text, images } as { msg: string; images: never[] };
 
@@ -68,6 +97,7 @@ export function installWebSubmit() {
   (globalThis as Record<string, unknown>).__gooseWebSend = (
     msg: string,
     images?: unknown[],
-    attachments?: ComposerAttachment[]
-  ) => webSendPrompt(msg, images || [], undefined, attachments);
+    attachments?: ComposerAttachment[],
+    sessionId?: string
+  ) => webSendPrompt(msg, images || [], undefined, attachments, sessionId);
 }
