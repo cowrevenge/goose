@@ -22,7 +22,9 @@ def main():
         print(f'VERDICT NO DESKTOP TREE at {DESKTOP}')
         return 2
     # 'npx.cmd' because this runs under Popen without a shell; bare 'npx' is a .cmd and dies WinError 2.
-    cmd = ['npx.cmd', 'vitest', 'run', '--reporter=basic']
+    # No --reporter: vitest 5 dropped 'basic', and asking for a reporter that does not resolve fails the
+    # whole run before a single test file loads (measured: 'Failed to load custom Reporter from basic').
+    cmd = ['npx.cmd', 'vitest', 'run']
     if FILTER:
         cmd += FILTER
     print(' '.join(cmd), '(cwd)', DESKTOP, flush=True)
