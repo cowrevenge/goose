@@ -2798,13 +2798,25 @@ def main():
                         '$HOME\\Downloads\\kit-999\\kit-999.ps1. Tell me exactly what to run: three '
                         'numbered steps, one command per step, each command in its own fenced code block '
                         'with a language tag.')
-        cdp.eval(r"""(async () => {
+        fence_sent = cdp.eval(r"""(async () => {
           if (typeof window.__gooseWebSend !== 'function') return 'no hook';
           try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [])); }
           catch (e) { return 'failed: ' + String(e).slice(0, 120); }
         })()""".replace('%TXT%', json.dumps(fence_prompt)))
+        # OPEN the chat we just created. Without this the poll reads whatever chat was on screen (often the
+        # hub), never sees a <pre>, and reports a product failure for a page we were not even looking at -
+        # the same mistake the delete arm made with its btns[0] fallback.
+        m_fence = re.search(r'started=([A-Za-z0-9_:.-]+)', str(fence_sent or ''))
+        if m_fence:
+            try:
+                cdp.send('Page.navigate',
+                         {'url': f'{a.url.rstrip("/")}/#/pair?resumeSessionId={m_fence.group(1)}'})
+                time.sleep(4)
+            except Exception:
+                pass
         fence_ok = False
-        fence_detail = 'no code block in the conversation yet'
+        fence_detail = f'no code block yet (send={str(fence_sent)[:60]})'
+        blocks = {}
         deadline_fence = time.time() + 240
         while time.time() < deadline_fence:
             time.sleep(4)
@@ -2812,10 +2824,17 @@ def main():
               const zone = document.querySelector('[data-drop-zone]') || document.body;
               const pres = Array.from(zone.querySelectorAll('pre'));
               const copy = zone.querySelectorAll('[data-testid=markdown-copy-code]');
+              const txt = (zone.innerText || '');
               return JSON.stringify({ pres: pres.length,
                                       copy: copy.length,
-                                      sample: pres.length ? (pres[0].innerText || '').replace(/\s+/g, ' ').trim().slice(0, 90) : '' });
-            })()""")
+                                      // the attribution fields: no fences at all is the MODEL ignoring the
+                                      // AGENTS.md rule; raw backticks with no <pre> is the UI not rendering
+                                      // markdown; a <pre> with no button is a UI regression.
+                                      backticks: (txt.match(/```/g) || []).length,
+                                      numbered: /[0-9]+\./.test(txt),
+                                      hash_shown: txt.includes('#'),
+                                      hash_line: (txt.split('\n').find((l) => l.trim().startsWith('#')) || '').slice(0, 80)
+                                    }); })()""")
             if raw_blocks is None:
                 fence_detail = 'CDP connection died while polling'
                 break
@@ -2825,6 +2844,15 @@ def main():
                 fence_detail = str(blocks)
                 if fence_ok:
                     break
+        if int((blocks or {}).get('pres') or 0) == 0:
+            # the loop ran out without a block: say WHO failed instead of leaving me to guess
+            b = blocks or {}
+            if int(b.get('backticks') or 0) > 0:
+                fence_detail = f'UI NOT RENDERING MARKDOWN (raw fences visible): {b}'
+            elif b.get('numbered'):
+                fence_detail = f'MODEL IGNORED THE RULE (numbered prose, no fences): {b}'
+            else:
+                fence_detail = f'NO ANSWER YET: {b}'
         note('commands-render-as-fenced-blocks-with-a-copy-button', fence_ok, fence_detail)
 
         cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
