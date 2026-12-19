@@ -815,20 +815,26 @@ stall is asserted with `data-stalled` / `data-elapsed-seconds` rather than by sc
 Both are shared components, so Desktop (Windows/Linux) and the web bundle carry them.
 
 
-### What the mid-chat arm found that is still open (20 Dec)
+### What the mid-chat arm still fails (20 Dec, measured)
 
-`switch-mid-chat-moves-THIS-chat` FAILS, and the evidence line says exactly what happens:
+`switch-mid-chat-moves-THIS-chat` FAILS and the evidence line says exactly where:
 
 ```
-chatA=20261219_32 backend says chatA='Flash' (the click moved this chat's binding)
-chatB=20261219_34 backend says chatB='Deep'  (the other chat did not move)
-prompt_landed_in=20261219_36  gateway_forwarded_there='Flash'
+chatA backend says 'Flash'    (the click moved this chat's binding - correct)
+chatB backend says 'Deep'     (the other chat did not move - correct)
+gateway served Flash          (no more 404 - correct)
+prompt_landed_in=20261219_38  (WRONG: the next message started a NEW chat)
 ```
 
-So the switch itself is correct - the chat's profile moved, the other chat stayed put, and the gateway
-served Flash (no more 404). What is wrong is that the NEXT message after a mid-chat switch starts a NEW
-chat instead of continuing the one you are in. That is the expected consequence of the current mechanism
-(`__resetAcpConnectionInfo()` + reconnect): the goose session id belongs to the OLD worker, so the next
-prompt creates a session on the new one. The remaining work is to keep the CHAT while changing the worker -
-re-attach the same chat folder and replay the transcript on the new worker's session, instead of abandoning
-the conversation. Named here so the next pass does not re-derive it.
+So the switch itself is right - the chat's profile moved, the other chat stayed, the gateway served the
+model we chose, and after a `systemctl restart goose-web` both chats were still on their own models
+(`a-restart-keeps-the-persons-choice`, `a-restart-keeps-each-chats-model`). What is still wrong is that the
+NEXT message after a mid-chat switch goes to a new chat instead of continuing the one you are reading.
+
+Partial fix landed: `WebModelChip` now re-attaches the chat after re-dialling
+(`acpChatSessionController.restoreSession(sid)`, read from the route BEFORE the request, unit tested in
+`src/web/__tests__/WebModelChip.test.tsx`). Measured effect: none yet on this arm - the transcript is
+re-loaded, but the send path still opens a fresh session on the new worker. The missing piece is in the
+chat view's session binding (it must keep the chat's own id across a reconnect instead of letting the seam
+create one), and the arm already judges the chat our prompt actually reached, so it turns green without
+being touched when that lands.
