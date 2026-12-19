@@ -2228,6 +2228,16 @@ class Handler(BaseHTTPRequestHandler):
                 # business enumerating what we run; the app only asks for this after the login anyway.
                 return self._send(401, '{"error":"sign in"}')
             reload_profiles()             # cheap by mtime; the panel may have changed the list
+            # ?session=<id> makes 'active' the answer for the CHAT you are looking at, not for the person.
+            # Without it the chip shows whatever the account clicked LAST in another tab, so a chat born on
+            # Fast is displayed as Deep and the person reasonably assumes the switcher is broken (measured:
+            # the mid-chat arm caught the socket routing correctly while the BAR still lied). The routing was
+            # already per chat; this makes the page tell the truth about it.
+            want_sid = (q.get('session') or [''])[0]
+            active_name = None
+            if user:
+                active_name = (profile_for_chat(user, want_sid) if want_sid else None) \
+                    or USER_PREF.get(user)
             out = []
             for p in CONFIG['profiles']:
                 ok, detail = probe_health(p)
@@ -2251,7 +2261,7 @@ class Handler(BaseHTTPRequestHandler):
                             # staff see 'sg.gs/qwen4-35b-a3b' and NOT a box or a port; the key is 'label'
                             # on purpose - the leak arm forbids 'host'/'model' reaching the browser.
                             'label': f"sg.gs/{p.get('model', p['name'])}",
-                            'active': p['name'] == (USER_PREF.get(user) if user else None)})
+                            'active': p['name'] == active_name})
             # compact on purpose: prove_backend.py's leak/label tests compare the parsed-and-compacted
             # text, and a spaced dump would hide a '"host"' it should have caught
             return self._send(200, json.dumps({'profiles': out, 'default': CONFIG['default']},

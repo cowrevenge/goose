@@ -125,6 +125,29 @@ def main():
              backend.profile_for_chat(user, 'never-bound') is None, '')
         note('no-session-no-answer', backend.profile_for_chat(user, '') is None, '')
 
+        # ---- the two handlers that must USE it. Asserted on the source because these are HTTP handler
+        # bodies that need a request cycle to execute; the live behaviour is cow/web/tools/switcher_box.py
+        # on the box. Without these arms a refactor can drop the per-chat answer and the offline test above
+        # still passes, which is exactly how the switcher regressed the second time.
+        here = os.path.dirname(os.path.abspath(backend.__file__))
+        src = open(os.path.join(here, 'backend.py'), encoding='utf-8').read() \
+            if os.path.isfile(os.path.join(here, 'backend.py')) else \
+            open(backend.__file__, encoding='utf-8').read()
+        note('acp-info-answers-per-chat',
+             "profile_for_chat(user, want)" in src and "acp-info session=" in src,
+             'the socket URL is keyed to the chat and the answer is logged')
+        note('profiles-marks-active-per-chat',
+             "active_name = (profile_for_chat(user, want_sid)" in src
+             and "'active': p['name'] == active_name" in src,
+             'the model chip reads /api/profiles, so its active flag has to follow the chat too')
+        here = os.path.dirname(backend.__file__)
+        scope_path = os.path.normpath(os.path.join(here, '..', '..', 'ui', 'desktop', 'src',
+                                                   'web', 'webChatScope.ts'))
+        gate = open(scope_path, encoding='utf-8') if os.path.isfile(scope_path) else None
+        note('a-chat-change-tells-the-per-chat-surfaces', gate is not None
+             and 'cowweb:chat-changed' in gate.read(),
+             f'{scope_path} must exist and announce the change')
+
         print()
         print('VERDICT', 'PROFILE ROUTING OK' if not FAILS else f'PROFILE ROUTING BROKEN: {FAILS}')
         return 0 if not FAILS else 1

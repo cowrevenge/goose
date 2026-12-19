@@ -10,7 +10,9 @@
  * /api/profiles is the staff endpoint: names, hints and a server-composed label, no hosts
  * (prove_backend.py has an arm on that). 'context' is a token count, not an endpoint.
  */
-let info: { at: number; profile: ActiveProfile | null } | null = null;
+import { currentChatSessionId, webProfilesUrl } from './preloadShim';
+
+let info: { at: number; forSession: string; profile: ActiveProfile | null } | null = null;
 const TTL_MS = 30_000;
 
 export interface ActiveProfile {
@@ -22,14 +24,16 @@ export interface ActiveProfile {
   label: string;
 }
 
-/** The profile the backend says THIS user is on, with the numbers that belong to it. One fetch, cached
- *  30s; the profile chip invalidates it when it switches. */
+/** The profile the backend says THIS CHAT is on, with the numbers that belong to it. One fetch per chat,
+ *  cached 30s and keyed by the chat (a cache that ignored the key is how one tab's model became every
+ *  chat's); the profile chip invalidates it when it switches. */
 export async function webActiveProfile(): Promise<ActiveProfile | null> {
   const now = Date.now();
-  if (info && now - info.at < TTL_MS) return info.profile;
+  const sid = currentChatSessionId();
+  if (info && info.forSession === sid && now - info.at < TTL_MS) return info.profile;
   try {
-    const res = await fetch('/api/profiles', { credentials: 'same-origin' });
-    if (!res.ok) return info?.profile ?? null;
+    const res = await fetch(webProfilesUrl(), { credentials: 'same-origin' });
+    if (!res.ok) return info && info.forSession === sid ? info.profile : null;
     const data = (await res.json()) as {
       profiles?: { name: string; active?: boolean; context?: number | string;
                    thinking_default?: string; effort?: string; label?: string }[];
@@ -52,10 +56,12 @@ export async function webActiveProfile(): Promise<ActiveProfile | null> {
         ? eff : (thinkingDefault === 'off' ? 'off' : 'high')) as ActiveProfile['effortDefault'],
       label: chosen.label || `sg.gs/${chosen.name.toLowerCase()}`,
     };
-    info = { at: now, profile };
+    info = { at: now, forSession: sid, profile };
     return profile;
   } catch {
-    return info?.profile ?? null;
+    // on a network error we may still show a cached answer, but only the one that belongs to THIS chat -
+    // handing chat B chat A's context window is the same class of bug as the chip lying about the model
+    return info && info.forSession === sid ? info.profile : null;
   }
 }
 

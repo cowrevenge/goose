@@ -23,7 +23,8 @@ import {
 import { reconnectAcpAfterSystemResume } from '../acp/acpConnection';
 import { cn } from '../utils';
 import { invalidateWebProfileContext } from './webContextLimit';
-import { currentChatSessionId } from './preloadShim';
+import { currentChatSessionId, webProfilesUrl } from './preloadShim';
+import { WEB_CHAT_CHANGED_EVENT } from './webChatScope';
 
 interface ProfileEntry {
   name: string;
@@ -45,7 +46,7 @@ export function WebModelChip({ disabled }: { disabled?: boolean }) {
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch('/api/profiles', { credentials: 'same-origin' });
+      const res = await fetch(webProfilesUrl(), { credentials: 'same-origin' });
       if (!res.ok) {
         setError(`profiles unavailable (${res.status})`);
         return;
@@ -63,6 +64,19 @@ export function WebModelChip({ disabled }: { disabled?: boolean }) {
 
   useEffect(() => {
     void load();
+    const again = () => {
+      void load();
+    };
+    // The bar describes the CHAT, so opening another chat must re-read it. webChatScope turns a hash
+    // change into this event (and drops the cached profile context with it); a switch made elsewhere
+    // announces itself with the profile event. Without these the label survives a chat change and the
+    // page lies about the model it is talking to (measured 20 Dec).
+    window.addEventListener(WEB_CHAT_CHANGED_EVENT, again);
+    window.addEventListener('cowweb:profile-changed', again);
+    return () => {
+      window.removeEventListener(WEB_CHAT_CHANGED_EVENT, again);
+      window.removeEventListener('cowweb:profile-changed', again);
+    };
   }, [load]);
 
   const pick = async (name: string) => {

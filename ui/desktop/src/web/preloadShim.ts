@@ -77,6 +77,18 @@ export function currentChatSessionId(): string {
   return currentSessionId();
 }
 
+/**
+ * Where the staff model list comes from. With a chat open it is asked PER CHAT, because which model is
+ * 'active' is a property of the CHAT (see backend's /api/profiles): one account holds a Fast chat and a
+ * Deep chat, and the bar and the context counter must describe the one you are looking at - not whatever
+ * the person last clicked in another tab. Measured 20 Dec: the routing was already per chat while the
+ * chip still showed the account's last pick, which is what made the switcher look broken again.
+ */
+export function webProfilesUrl(): string {
+  const sid = currentSessionId();
+  return `/api/profiles${sid ? `?session=${encodeURIComponent(sid)}` : ''}`;
+}
+
 function currentSessionId(): string {
   // The chat the tab is looking at. The profile belongs to the CHAT (a chat created on Deep must stay on
   // the Deep worker), so the socket URL has to be asked per chat - one account can hold two chats on two
