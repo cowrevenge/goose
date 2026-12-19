@@ -68,6 +68,11 @@ export default function WebOutputsRail({ sessionId }: { sessionId?: string }) {
   const [files, setFiles] = useState<FileRow[]>([]);
   const [open, setOpen] = useState(true);
   const [busy, setBusy] = useState(false);
+  // Telemetry for the control. 'The rail is empty' has three different causes - the fetch 401ed, it threw,
+  // or the backend really has nothing for this chat - and a control cannot tell them apart from the DOM
+  // alone. I spent a cycle guessing; these attributes end that.
+  const [lastStatus, setLastStatus] = useState<number>(0);
+  const [lastError, setLastError] = useState<string>('');
 
   // Remember the operator's choice per chat window (not per chat): collapsing is a layout preference, and
   // a staff member who put it away should not have it spring back on every new message.
@@ -78,10 +83,13 @@ export default function WebOutputsRail({ sessionId }: { sessionId?: string }) {
       const res = await fetch(`/api/files?session=${encodeURIComponent(sessionId)}`, {
         credentials: 'same-origin',
       });
+      setLastStatus(res.status);
       if (!res.ok) return;
       const data = await res.json();
       setFiles(Array.isArray(data?.files) ? data.files : []);
-    } catch {
+    } catch (e) {
+      setLastStatus(0);
+      setLastError(String((e as Error)?.message || e).slice(0, 80));
       /* keep the last list; a refresh failure must not empty the rail */
     } finally {
       setBusy(false);
@@ -91,7 +99,10 @@ export default function WebOutputsRail({ sessionId }: { sessionId?: string }) {
   useEffect(() => {
     void load();
     if (!open || !sessionId) return;
-    const timer = window.setInterval(() => void load(), 15000);
+    // 8s, not 15s: 'what did this run produce' is asked immediately after the run, and a half-minute lag
+    // reads as 'it never shows the file'. The list is one scoped GET, so the cost is a stat walk of a
+    // single chat folder.
+    const timer = window.setInterval(() => void load(), 8000);
     const onChanged = () => void load();
     window.addEventListener('cow:files-changed', onChanged);
     document.addEventListener('visibilitychange', onChanged);
@@ -144,6 +155,9 @@ export default function WebOutputsRail({ sessionId }: { sessionId?: string }) {
       // control that sees an empty rail has to be able to tell 'the rail is asking about another chat'
       // from 'the backend has nothing'. Without it I spent a cycle guessing exactly that.
       data-session={sessionId ?? ''}
+      data-file-count={files.length}
+      data-last-status={lastStatus}
+      data-last-error={lastError}
       className='flex h-full w-[260px] max-w-[45vw] flex-shrink-0 flex-col border-l border-border/60 bg-background/60'
     >
       <header className='flex items-center gap-2 border-b border-border/60 px-3 py-2'>

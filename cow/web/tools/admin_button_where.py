@@ -131,6 +131,10 @@ def geom(cdp):
                         .map((e) => (e.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60)),
         rail_session: (() => { const r = document.querySelector('[data-testid=web-outputs-rail]');
                                return r ? (r.getAttribute('data-session') || '') : null; })(),
+        rail_telemetry: (() => { const r = document.querySelector('[data-testid=web-outputs-rail]');
+                                 return r ? { count: r.getAttribute('data-file-count'),
+                                              status: r.getAttribute('data-last-status'),
+                                              error: r.getAttribute('data-last-error') } : null; })(),
         says_created: /created a file|shared a file/i.test(body),
       }); })()""".replace('%N%', json.dumps(FILE_NAME))) or '{}')
 
@@ -170,11 +174,20 @@ def main():
                 print(f'  .. could not open {sid}: {e!r}', flush=True)
         after = before
         end = time.time() + 240
+        first = time.time()
         while time.time() < end:
             time.sleep(6)
             after = geom(cdp)
-            if after.get('file_mentions') or after.get('says_created'):
+            rows = ' '.join(after.get('rail_rows') or []).lower()
+            # Wait for the RAIL to list the file, not just for the tool row to mention it. The rail mounts
+            # before the turn writes anything and refreshes on an interval, so breaking on 'the answer text
+            # mentions the file' ended this loop seconds too early and I read the empty rail as a product
+            # bug. Give it at least 40s of polling before believing an empty rail.
+            if FILE_NAME.split('.')[0] in rows:
                 break
+            if time.time() - first > 40 and (after.get('rail_rows') or after.get('file_mentions')):
+                break
+        after = geom(cdp)
         return {'before': before, 'after': after, 'sid': sid}
 
     d = PS.with_chrome(run)
@@ -188,7 +201,8 @@ def main():
             if not (g.get(k) or []):
                 print(f'  {k}: NOT MOUNTED')
         print(f'  says_created={g.get("says_created")} rail={g.get("rail")} '
-              f'rail_rows={g.get("rail_rows")} rail_session={g.get("rail_session")!r}')
+              f'rail_rows={g.get("rail_rows")} rail_session={g.get("rail_session")!r} '
+              f'telemetry={g.get("rail_telemetry")}')
         print(f'  overlap={g.get("overlap")} hit_test={json.dumps(g.get("hit_test"))[:260]}')
         for c in (g.get('file_mentions') or [])[:4]:
             print(f'  file card: {c["tag"]} {c["text"]!r} at {c["rect"]}')
