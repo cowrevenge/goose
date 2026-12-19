@@ -814,3 +814,21 @@ stall is asserted with `data-stalled` / `data-elapsed-seconds` rather than by sc
 
 Both are shared components, so Desktop (Windows/Linux) and the web bundle carry them.
 
+
+### What the mid-chat arm found that is still open (20 Dec)
+
+`switch-mid-chat-moves-THIS-chat` FAILS, and the evidence line says exactly what happens:
+
+```
+chatA=20261219_32 backend says chatA='Flash' (the click moved this chat's binding)
+chatB=20261219_34 backend says chatB='Deep'  (the other chat did not move)
+prompt_landed_in=20261219_36  gateway_forwarded_there='Flash'
+```
+
+So the switch itself is correct - the chat's profile moved, the other chat stayed put, and the gateway
+served Flash (no more 404). What is wrong is that the NEXT message after a mid-chat switch starts a NEW
+chat instead of continuing the one you are in. That is the expected consequence of the current mechanism
+(`__resetAcpConnectionInfo()` + reconnect): the goose session id belongs to the OLD worker, so the next
+prompt creates a session on the new one. The remaining work is to keep the CHAT while changing the worker -
+re-attach the same chat folder and replay the transcript on the new worker's session, instead of abandoning
+the conversation. Named here so the next pass does not re-derive it.
