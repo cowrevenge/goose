@@ -379,9 +379,13 @@ def main():
     attach_marked_upload = bool(marked) and all(bool(r.get('uploaded')) for r in marked)
     rail_has_attach = ATTACH_NAME.lower() in rows
     strip_has_attach = ATTACH_NAME.lower() in strip_rows
+    # NOTE the contract changed with his 'split the right side panel Produced / Attached': the rail is a
+    # folder view, so the attachment IS in the rail - in the Attached half. What must stay false is the
+    # attachment appearing as something the run PRODUCED, which split_ok and in_the_produced_card assert.
     ok = (admin_hit and files_hit and rail_shows_file and strip_lists_file
-          and attach_marked_upload and not rail_has_attach
+          and attach_marked_upload
           and card_in_text and card_download and split_ok and confirm_ok and deleted_gone
+          and not strip_has_attach
           and not ov.get('admin_over_files') and not ov.get('admin_over_rail'))
     print()
     print(f'  attachment posted={str(attach.get("posted"))[:70]} '
