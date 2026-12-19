@@ -10,6 +10,8 @@ import ChatInput from './ChatInput';
 import { ChatInputCard } from './ChatInputCard';
 import { WEB } from '../web/webFlags';
 import WebFilesPanel from '../web/WebFilesPanel';
+import WebOutputsRail from '../web/WebOutputsRail';
+import WebTurnOutputs from '../web/WebTurnOutputs';
 import { FolderOpen } from 'lucide-react';
 import { SubagentSessionNotice } from './SubagentSessionNotice';
 import { Button } from './ui/button';
@@ -321,6 +323,15 @@ export default function BaseChat({
 
   const sessionModel = session?.model_config?.model_name ?? null;
   const sessionProvider = session?.provider_name ?? null;
+  // The turn boundary for the bottom 'this run produced' summary: when the last USER message was created.
+  // Files at/after that moment are this run's; older ones belong to earlier turns and stay in the rail.
+  const turnStartedAt = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') return messages[i].created || undefined;
+    }
+    return undefined;
+  }, [messages]);
+
   const latestInference = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i];
@@ -497,7 +508,12 @@ export default function BaseChat({
   }
 
   return (
-    <div className="h-full flex flex-col min-h-0">
+    // The docked Outputs rail lives OUTSIDE the scrolling chat column and takes real layout width, which is
+    // what makes it a rail rather than another overlay: it never covers the answer or the composer, so no
+    // button has to win a stacking fight against it. WebOutputsRail renders nothing when WEB.filePanel is
+    // off, so Desktop (and any non-web surface) sees exactly the tree it saw before.
+    <div className="h-full flex flex-row min-h-0">
+      <div className="h-full flex flex-col min-h-0 flex-1 min-w-0">
       <MainPanelLayout backgroundColor={'bg-background-primary'} removeTopPadding={true}>
         {/* Chat container with sticky recipe header */}
         <div className="flex flex-col flex-1 min-h-0 relative">
@@ -531,6 +547,10 @@ export default function BaseChat({
               folder this chat's cwd points at. See web/WebFilesPanel.tsx. */}
         {WEB.filePanel ? (
           <>
+            {/* The Chat-files OVERLAY toggle stays at right-4: it is positioned inside the chat COLUMN,
+                which now ends at the docked Outputs rail, so 'right-4' already means 'just left of the
+                rail'. The Team button sits left of this one (WebAdminLauncher mounts it at right-[48px]).
+                From the right edge: Outputs rail | Chat files | Team. */}
             <button
               type="button"
               data-testid="web-files-toggle"
@@ -637,6 +657,12 @@ export default function BaseChat({
           />
         ) : null}
 
+        {/* 'we want the bottom summary of produced files in that run' (Shane, 19 Dec). Sits above the
+            composer and shows only files whose mtime is at/after the LAST user message - the turn's own
+            boundary, taken from message.created rather than guessed from 'files that exist'. Nothing to
+            report means nothing rendered, so there is no empty box to learn to ignore. */}
+        {WEB.filePanel ? <WebTurnOutputs sessionId={sessionId} since={turnStartedAt} /> : null}
+
         {isSubagentSession ? null : (
           <ChatInputCard
             className={cn(
@@ -699,6 +725,8 @@ export default function BaseChat({
           </ChatInputCard>
         )}
       </MainPanelLayout>
+      </div>
+      {WEB.filePanel ? <WebOutputsRail sessionId={sessionId} /> : null}
     </div>
   );
 }

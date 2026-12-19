@@ -1,0 +1,187 @@
+"""Match the Claude reference: after a turn that CREATES a file, what does the page show?
+
+He sent a screenshot of the target (Claude): an 'Outputs' rail docked on the right listing the file the
+run produced ('Testymctest / TXT'), plus an inline 'Created a file' card under the answer. His two asks in
+one line: the bottom summary of files produced in that run, and a right-side collapse of all files in the
+chat - and 'do not cover the admin button... so put admin left of it slightly'.
+
+Before changing anything I need the state of OUR page in the same situation, because my last probe was
+measured on a chat that had not loaded (it reported `files: 0 mounted`, which is why I nearly 'fixed' a
+button that is actually at x=1288 and hit-testable). So this drives a real turn that writes a file into the
+chat's folder - the same prompt he used - and then reports, with rects:
+
+  - the Team button (web-admin-toggle) and the Chat-files toggle (web-files-toggle): where each is, whether
+    each is the topmost element at its own centre (the swallowing-band failure mode we have been bitten by),
+  - any per-turn file card in the answer ('Created a file' / an Outputs rail / a row naming the file),
+  - and what the chat-files endpoint says for that session, so 'the summary is missing' can be separated
+    from 'the backend has no files to show'.
+
+Run: python admin_button_where.py            # against http://10.0.0.93/
+"""
+import json
+import os
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, r'C:\goose-src\cow\web')
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+import prove_sso as PS  # noqa: E402
+
+BASE = os.environ.get('BASE', 'http://10.0.0.93')
+GATEWAY = os.environ.get('GW', 'http://10.0.0.93:3281')
+FILE_NAME = 'testymctest.txt'
+PROMPT = (f'Use your shell to run exactly: seq 1 100 > {FILE_NAME} && wc -l {FILE_NAME}. '
+          f'Then tell me what it printed.')
+
+
+def geom(cdp):
+    return json.loads(cdp.eval(r"""(() => {
+      const info = (sel) => Array.from(document.querySelectorAll(sel)).map((e) => {
+        const b = e.getBoundingClientRect();
+        const cs = getComputedStyle(e);
+        const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+        const top = (b.width > 0 && b.height > 0) ? document.elementFromPoint(cx, cy) : null;
+        return { rect: { x: Math.round(b.left), y: Math.round(b.top),
+                         w: Math.round(b.width), h: Math.round(b.height) },
+                 display: cs.display, visibility: cs.visibility, opacity: cs.opacity,
+                 z: cs.zIndex, position: cs.position,
+                 topmost_at_own_centre: top ? (top.tagName + '.' + String(top.className || '').slice(0, 46)) : null,
+                 is_self_or_child: !!(top && (top === e || e.contains(top))) };
+      });
+      const body = document.body.innerText || '';
+      // What a per-turn file summary would look like. Named patterns, so an absence means something.
+      const cards = Array.from(document.querySelectorAll('div,button,a'))
+        .filter((e) => !e.children.length && new RegExp(%N%, 'i').test(e.innerText || ''))
+        .slice(0, 6)
+        .map((e) => ({ tag: e.tagName, text: (e.innerText || '').replace(/\s+/g, ' ').slice(0, 70),
+                       rect: (() => { const b = e.getBoundingClientRect();
+                                      return { x: Math.round(b.left), y: Math.round(b.top),
+                                               w: Math.round(b.width), h: Math.round(b.height) }; })() }));
+      const headers = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span'))
+        .filter((e) => !e.children.length && /^(outputs|files|artifacts|produced)/i.test((e.innerText || '').trim()))
+        .slice(0, 6)
+        .map((e) => ({ tag: e.tagName, text: (e.innerText || '').trim().slice(0, 30),
+                       x: Math.round(e.getBoundingClientRect().left),
+                       y: Math.round(e.getBoundingClientRect().top) }));
+      const rectOf = (sel) => { const e = document.querySelector(sel);
+                                if (!e) return null; const b = e.getBoundingClientRect();
+                                return { x: Math.round(b.left), y: Math.round(b.top),
+                                         w: Math.round(b.width), h: Math.round(b.height) }; };
+      const hit = (sel) => { const e = document.querySelector(sel);
+                             if (!e) return { present: false };
+                             const b = e.getBoundingClientRect();
+                             if (!(b.width > 2 && b.height > 2)) return { present: true, laid_out: false };
+                             const top = document.elementFromPoint(b.left + b.width / 2,
+                                                                    b.top + b.height / 2);
+                             return { present: true, laid_out: true,
+                                      clickable: !!(top && (top === e || e.contains(top))),
+                                      topmost: top ? (top.tagName + '.' + String(top.className || '').slice(0, 40)) : null }; };
+      // Non-overlap is the claim he made ('do not cover the admin button'), so compute it rather than
+      // eyeball a screenshot. Two rects count as colliding only if they share real area.
+      const R = { rail: rectOf('[data-testid=web-outputs-rail]'),
+                  admin: rectOf('[data-testid=web-admin-toggle]'),
+                  files: rectOf('[data-testid=web-files-toggle]') };
+      const hits = (a, b) => (!a || !b) ? false :
+        !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+      return JSON.stringify({
+        viewport: { w: innerWidth, h: innerHeight }, hash: (location.hash || '').slice(0, 70),
+        admin: info('[data-testid=web-admin-toggle]'),
+        files: info('[data-testid=web-files-toggle]'),
+        panel: info('[data-testid=web-files-panel]'),
+        rail: R.rail, rects: R,
+        overlap: { admin_over_files: hits(R.admin, R.files),
+                   admin_over_rail: hits(R.admin, R.rail),
+                   files_over_rail: hits(R.files, R.rail) },
+        hit_test: { admin: hit('[data-testid=web-admin-toggle]'),
+                    files: hit('[data-testid=web-files-toggle]'),
+                    rail: hit('[data-testid=web-outputs-rail]') },
+        file_mentions: cards, rail_headers: headers,
+        rail_rows: Array.from(document.querySelectorAll('[data-testid^="web-outputs-row-"]'))
+                        .map((e) => (e.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60)),
+        says_created: /created a file|shared a file/i.test(body),
+      }); })()""".replace('%N%', json.dumps(FILE_NAME))) or '{}')
+
+
+def main():
+    admin = PS.load(PS.ADMIN_CRED)
+
+    def run(cdp):
+        PS.sso_login(cdp, BASE, admin.get('user'), admin.get('password'), do_logout=False)
+        time.sleep(3)
+        cdp.eval(r"""(() => { const b = Array.from(document.querySelectorAll('button,[role=button]'))
+            .find((x) => /new chat/i.test((x.innerText||'') + (x.getAttribute('aria-label')||'')));
+            if (b) { b.click(); return true; } return false; })()""")
+        time.sleep(4)
+        before = geom(cdp)
+        made = cdp.eval(r"""(async () => {
+          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+          try { return 'started=' + String(await window.__gooseWebSend(%T%, [], [])); }
+          catch (e) { return 'failed: ' + String(e).slice(0, 120); } })()""".replace('%T%', json.dumps(PROMPT)))
+        sid = ''
+        try:
+            import re
+            m = re.search(r'started=([A-Za-z0-9_:.-]+)', str(made or ''))
+            sid = m.group(1) if m else ''
+        except Exception:
+            sid = ''
+        print(f'  .. turn started: {str(made)[:80]} session={sid}', flush=True)
+        after = before
+        end = time.time() + 240
+        while time.time() < end:
+            time.sleep(6)
+            after = geom(cdp)
+            if after.get('file_mentions') or after.get('says_created'):
+                break
+        return {'before': before, 'after': after, 'sid': sid}
+
+    d = PS.with_chrome(run)
+    for phase in ('before', 'after'):
+        g = d.get(phase) or {}
+        print(f'=== {phase}: viewport={g.get("viewport")} hash={g.get("hash")}')
+        for k in ('admin', 'files', 'panel'):
+            for i, e in enumerate(g.get(k) or []):
+                print(f'  {k}[{i}] rect={e["rect"]} display={e["display"]} z={e.get("z")} '
+                      f'topmost={e["topmost_at_own_centre"]} clickable={e["is_self_or_child"]}')
+            if not (g.get(k) or []):
+                print(f'  {k}: NOT MOUNTED')
+        print(f'  says_created={g.get("says_created")} rail={g.get("rail")} '
+              f'rail_rows={g.get("rail_rows")}')
+        print(f'  overlap={g.get("overlap")} hit_test={json.dumps(g.get("hit_test"))[:260]}')
+        for c in (g.get('file_mentions') or [])[:4]:
+            print(f'  file card: {c["tag"]} {c["text"]!r} at {c["rect"]}')
+    # what the BACKEND says for that chat, so a missing summary can be separated from a missing file list
+    sid = d.get('sid') or ''
+    if sid:
+        try:
+            ck = PS.login_cookie(BASE, admin.get('user'), admin.get('password'))
+            rq = urllib.request.Request(BASE + '/api/files?session=' + urllib.parse.quote(sid),
+                                        headers={'Cookie': f'cowweb_session={ck}'})
+            j = json.loads(urllib.request.urlopen(rq, timeout=25).read().decode() or '{}')
+            print(f'\nbackend /api/files?session={sid} -> '
+                  f'{[f.get("name") for f in (j.get("files") or [])]}')
+        except Exception as e:
+            print(f'\nbackend files query failed: {e!r}')
+    a = d.get('after') or {}
+    ov = a.get('overlap') or {}
+    ht = a.get('hit_test') or {}
+    rows = ' '.join(a.get('rail_rows') or []).lower()
+    admin_hit = bool(ht.get('admin', {}).get('present')) and ht.get('admin', {}).get('clickable')
+    files_hit = bool(ht.get('files', {}).get('present')) and ht.get('files', {}).get('clickable')
+    rail_shows_file = FILE_NAME.split('.')[0] in rows
+    ok = (admin_hit and files_hit and rail_shows_file
+          and not ov.get('admin_over_files') and not ov.get('admin_over_rail'))
+    print()
+    print(f'  admin clickable={admin_hit} files clickable={files_hit} '
+          f'rail_lists_the_file={rail_shows_file} overlaps={ov}')
+    print('VERDICT MATCHES THE REFERENCE' if ok else 'VERDICT NOT MATCHING THE REFERENCE')
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

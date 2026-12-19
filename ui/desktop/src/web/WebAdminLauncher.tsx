@@ -33,11 +33,12 @@ export default function WebAdminLauncher() {
   if (!admin) return null;
   return (
     <>
-      {/* The Team button lives on the RIGHT of the chat bar, next to Chat files - not in the top-left
-          corner. It used to sit at `left-3 top-3`, which is exactly where Desktop paints its own
-          navigation-collapse button (`zIndex: Z_INDEX.HEADER`), so the two icons overlapped and the drawer
-          looked buried (Shane, 18 Dec, screenshot of the sidebar header). The chat bar's right edge is
-          free, it is where the other panel toggle already lives, and it does not fight Desktop's chrome. */}
+      {/* The Team button lives in the chat header's button row, LEFT of Chat files - which is itself left of
+          the docked Outputs rail. History of this one line: it began at `left-3 top-3`, exactly where
+          Desktop paints its own navigation-collapse button (`zIndex: Z_INDEX.HEADER`), so the two icons
+          overlapped; moving it to `right-16` then put it ON TOP of Chat files (measured: Team x=1288, Chat
+          files x=1336, both 30px wide). From the right edge the order is now Outputs rail | Chat files |
+          Team, and nothing needs a stacking argument to be reachable. */}
       <button
         type="button"
         title="Team"
@@ -47,7 +48,7 @@ export default function WebAdminLauncher() {
           setOpen((v) => !v);
           window.dispatchEvent(new CustomEvent('cow:files-panel-close'));
         }}
-        className="absolute right-16 top-3 z-30 rounded-md border border-border/60 bg-background/70 p-1.5 text-muted-foreground backdrop-blur transition-colors hover:bg-muted/70 hover:text-foreground"
+        className="absolute top-3 z-30 rounded-md border border-border/60 bg-background/70 p-1.5 text-muted-foreground backdrop-blur transition-colors hover:bg-muted/70 hover:text-foreground [right:calc(var(--web-outputs-w,0px)+42px)]"
       >
         <Users className="h-4 w-4" />
       </button>
