@@ -23,6 +23,7 @@ import {
 import { reconnectAcpAfterSystemResume } from '../acp/acpConnection';
 import { cn } from '../utils';
 import { invalidateWebProfileContext } from './webContextLimit';
+import { currentChatSessionId } from './preloadShim';
 
 interface ProfileEntry {
   name: string;
@@ -73,7 +74,9 @@ export function WebModelChip({ disabled }: { disabled?: boolean }) {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ profile: name }),
+        // the CHAT is what carries a model. Sending the session lets the backend move this chat's record,
+        // so the click is not silently undone by the binding the server keeps for the chat.
+        body: JSON.stringify({ profile: name, session: currentChatSessionId() }),
       });
       if (!res.ok) {
         const t = await res.text();

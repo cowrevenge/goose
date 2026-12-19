@@ -338,11 +338,15 @@ def apply_profiles_edit(payload, user):
             log(f'WARNING: could not drop workers for edited profile {n} ({e!r})')
         ask_gateway_drop(n)                        # the browser's, over in the gateway service
     # a user who had picked a model that no longer exists falls back to the default on their next turn
+    reset = []
     for u, pref in list(USER_PREF.items()):
         if pref not in after:
             USER_PREF[u] = doc['default']
+            reset.append(u)
+    if reset or not USER_PREF:
+        save_user_prefs()          # the file must not keep resurrecting a profile we just deleted
     log(f'{user} saved {len(rows)} model profiles; default={doc["default"]}; '
-        f'changed={changed or "none"}')
+        f'changed={changed or "none"}; prefs_reset_for={reset or "none"}')
     return 200, {'saved': len(rows), 'default': doc['default'], 'changed': changed}
 
 
@@ -509,6 +513,73 @@ class Acp:
 
 SESSIONS_DB = {}     # session_id -> {'user','profile','title','acp','cwd','updated'}
 USER_PREF = {}       # user   -> profile name, the model chip's choice, applied to the NEXT message
+
+# USER_PREF used to live only in memory, and that is how the switcher 'broke again': a service restart (my
+# ship at 15:47 on 20 Dec) dropped every staff member back to the DEFAULT profile mid-day, so a chat created
+# on Deep had its next prompt served by the Fast worker and goose 404'd asking Deep's model of Fast's host.
+# The choice is a fact about the person's session, so it is written to disk beside the homes and reloaded at
+# boot. Never fatal: an unreadable file means 'no stored choice', not a dead app.
+def _user_pref_path():
+    try:
+        homes = (CONFIG.get('homes') or '').rstrip('/\\') or '.'
+        return os.path.join(os.path.dirname(homes) or homes, 'goose-web-user-prefs.json')
+    except Exception:
+        return 'goose-web-user-prefs.json'
+
+
+def load_user_prefs():
+    try:
+        path = _user_pref_path()
+        if not os.path.isfile(path):
+            return 0
+        with open(path, 'r', encoding='utf-8') as fh:
+            doc = json.load(fh)
+        if isinstance(doc, dict):
+            for user, prof in doc.items():
+                if isinstance(user, str) and isinstance(prof, str) and prof:
+                    USER_PREF[user] = prof
+            return len(USER_PREF)
+    except Exception as e:
+        log(f'user prefs load skipped: {e!r}')
+    return 0
+
+
+def save_user_prefs():
+    try:
+        path = _user_pref_path()
+        tmp = path + '.tmp'
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump(USER_PREF, fh)
+        os.replace(tmp, path)
+        return True
+    except Exception as e:
+        log(f'user prefs save skipped: {e!r}')
+        return False
+
+
+def profile_for_chat(user, sid):
+    """Which model THIS chat was born on. The chat owns it, not the person: two chats in two tabs of one
+    account can be on different models, and a restart must not move either one.
+
+    Order: our own session record, then the gateway's chat marker on disk (a chat the browser created over
+    ACP never touches SESSIONS_DB), then None so the caller falls back to the user's stored choice.
+    """
+    if not sid:
+        return None
+    try:
+        s = SESSIONS_DB.get(sid)
+        if s and s.get('user') == user and s.get('profile'):
+            return s['profile']
+    except Exception:
+        pass
+    try:
+        p = gateway.chat_profile(user, sid)
+        if p:
+            return p
+    except Exception:
+        pass
+    return None
 
 
 def reap_finished_jobs():
@@ -2128,12 +2199,23 @@ class Handler(BaseHTTPRequestHandler):
             # Desktop's renderer calls window.electron.getAcpConnectionInfo() and dials this URL
             # (acp/acpConnection.ts:142). It is our gateway's socket, keyed to THIS user and their
             # chosen profile, so the browser never addresses a worker or a model server itself.
+            #
+            # ?session=<id> makes the answer belong to the CHAT, not the person. That is the fix for the
+            # switcher regressing: a chat created on Deep must keep being served by the Deep worker even if
+            # the tab's last click, or a service restart, moved the user's default. Asking per chat is what
+            # lets one account hold two chats on two models in two tabs.
             user = current_user(self)
             if not user:
                 return self._send(401, '{"error":"sign in"}')
             if not CONFIG.get('acp_url'):
                 return self._send(503, json.dumps({'error': 'no --acp-url configured'}))
-            prof = USER_PREF.get(user) or CONFIG.get('default') or ''
+            want = (q.get('session') or [''])[0]
+            prof = profile_for_chat(user, want) or USER_PREF.get(user) or CONFIG.get('default') or ''
+            if want:
+                own = USER_PREF.get(user)
+                if own and prof and own != prof:
+                    # the audit line that makes 'the switcher moved my chat' answerable from the journal
+                    log(f'acp-info session={want[:40]} served profile={prof} (user default is {own})')
             sep = '&' if '?' in CONFIG['acp_url'] else '?'
             url = f'{CONFIG["acp_url"]}{sep}as={urllib.parse.quote(user)}&profile={urllib.parse.quote(prof)}'
             return self._send(200, json.dumps({'acpUrl': url, 'profile': prof}))
@@ -2401,7 +2483,18 @@ class Handler(BaseHTTPRequestHandler):
             if not ok:
                 return self._send(503, json.dumps({'error': f'{name} is not reachable: {why}'}))
             USER_PREF[user] = name
-            log(f'{user} switched model to {name} (applies from the next message)')
+            save_user_prefs()
+            # The profile is a property of the CHAT you are looking at, so the click has to move that chat's
+            # record too - not just the person's default. Without this the per-chat routing I just added
+            # would keep serving the model the chat was created on and the chip would look dead.
+            moved = None
+            try:
+                sid = (b.get('session') or '').strip()
+                if sid:
+                    moved = gateway.chat_set_profile(user, sid, name)
+            except Exception as e:
+                log(f'chat profile move skipped for {user}: {e!r}')
+            log(f'{user} switched model to {name} (applies from the next message; chat={moved})')
             return self._send(200, json.dumps({'profile': name, 'applies': 'next message'}))
         if path == '/api/admin/profiles':
             if not user:
@@ -2681,6 +2774,11 @@ def main():
                    'cookie_secure': env_default('GOOSE_WEB_COOKIE_SECURE', '').lower()
                    in ('1', 'true', 'yes', 'on')})
     CONFIG['public_hosts'] = {h.strip() for h in (a.public_host or '').split(',') if h.strip()}
+    # staff model choices survive a restart (they used to live in memory only, so my ship at 15:47 on
+    # 20 Dec silently moved everyone to the default profile mid-day)
+    n = load_user_prefs()
+    if n:
+        log(f'restored {n} stored model choice(s) from {_user_pref_path()}')
     TRUSTED.clear()
     TRUSTED.update({'127.0.0.1', '::1'})            # nginx and our own box-side controls
     for h in (a.trusted_lb or '').split(','):

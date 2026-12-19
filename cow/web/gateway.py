@@ -705,9 +705,16 @@ def new_chat_folder(user):
         return None
 
 
-def chat_remember(user, sid, folder, source):
+def chat_remember(user, sid, folder, source, profile=None):
     """Record sid -> folder, twice. The index is what list/delete read today; the marker beside the files
-    survives an index write lost to the other process (backend.py also writes this file)."""
+    survives an index write lost to the other process (backend.py also writes this file).
+
+    It also records WHICH PROFILE (model) the chat was created on. That is the whole point of the marker for
+    routing: the profile used to be a property of the PERSON, held in memory, so a service restart silently
+    moved staff onto the default model mid-chat (measured 20 Dec: a chat created on Deep at 15:31 had its
+    next prompt served by the Fast worker at 15:56 after my restart, and goose 404'd asking Deep's model of
+    Fast's host). The chat, not the person, owns the model.
+    """
     sid = _safe_sid(sid)
     if not sid or not folder or not os.path.isdir(folder):
         return False
@@ -720,21 +727,100 @@ def chat_remember(user, sid, folder, source):
     try:
         with open(os.path.join(folder, '.goose-web-chat.json'), 'w', encoding='utf-8') as fh:
             json.dump({'session': sid, 'folder': folder, 'bound_by': source,
-                       't': time.time()}, fh)
+                       'profile': profile, 't': time.time()}, fh)
     except OSError as e:
         log(f'chat marker write {folder}: {e}')
     with LOCK:
         CHAT_LOG.append({'t': time.time(), 'user': user, 'session': sid,
-                         'folder': folder, 'via': source})
+                         'folder': folder, 'via': source, 'profile': profile})
         del CHAT_LOG[:-60]
-    log(f'chat folder bound user={user} session={sid} via={source} folder={folder}')
+    log(f'chat folder bound user={user} session={sid} via={source} profile={profile} folder={folder}')
     return True
 
 
-def _pending_put(user, rid, folder):
+def _chat_marker_folder(user, sid):
+    """Where this chat's marker lives. chat_own_folder already reads the index AND scans the markers, so
+    there is exactly one resolver; the only reason this wrapper exists is that a broad except here once
+    turned a NameError into a legitimate-looking 'no binding'. Log, do not swallow."""
+    try:
+        return chat_own_folder(user, sid)
+    except Exception as e:
+        log(f'chat marker lookup failed user={user} sid={sid}: {e!r}')
+        return None
+
+
+def chat_profile(user, sid):
+    """The profile this chat is on, or None. Read from disk, so a service restart cannot lose it.
+
+    A chat's profile belongs to the CHAT, but it is not immutable: when staff move this chat to another
+    model with the chip, the record moves with it (chat_set_profile) - otherwise the server keeps honouring
+    the old binding and silently undoes the click they just made.
+    """
+    try:
+        folder = _chat_marker_folder(user, sid)
+        if not folder:
+            return None
+        path = os.path.join(folder, '.goose-web-chat.json')
+        if not os.path.isfile(path):
+            return None
+        with open(path, 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+        p = data.get('profile')
+        return str(p) if isinstance(p, str) and p else None
+    except Exception as e:
+        # log it: an exception here looks exactly like 'this chat has no binding', which is how a broken
+        # name would hide forever and quietly send every chat to the user default
+        log(f'chat_profile failed user={user} sid={sid}: {e!r}')
+        return None
+
+
+def chat_set_profile(user, sid, profile):
+    """Move a chat to another model, durably. Returns True when the record changed.
+
+    Without this, my per-chat fix would have become a new bug: the server would keep serving the profile the
+    chat was created on and the chip's click would appear to do nothing.
+    """
+    if not profile:
+        return False
+    try:
+        folder = _chat_marker_folder(user, sid)
+        if not folder:
+            # a chat the browser created that we never bound (lost reply): make the predictable folder and
+            # bind it, so the choice has somewhere to live instead of being dropped on the floor
+            folder = os.path.join(_chat_root(user), _safe_sid(sid))
+            os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, '.goose-web-chat.json')
+        if not os.path.isfile(path):
+            return bool(chat_remember(user, sid, folder, 'profile-switch', profile))
+        with open(path, 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+        if data.get('profile') == profile:
+            return False
+        data['profile'] = profile
+        data['profile_changed_at'] = time.time()
+        tmp = path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump(data, fh)
+        os.replace(tmp, path)
+        log(f'chat profile moved user={user} session={_safe_sid(sid)} profile={profile}')
+        return True
+    except Exception as e:
+        log(f'chat profile move failed user={user} sid={sid}: {e!r}')
+        return False
+
+
+def _pending_parts(value):
+    """(folder, t, profile) from a pending entry, tolerating the older 2-tuple shape."""
+    folder = value[0]
+    t = value[1] if len(value) > 1 else time.time()
+    profile = value[2] if len(value) > 2 else None
+    return folder, t, profile
+
+
+def _pending_put(user, rid, folder, profile=None):
     with LOCK:
         mine = PENDING_CHATS.setdefault(user, {})
-        mine[rid] = (folder, time.time())
+        mine[rid] = (folder, time.time(), profile)
         while len(mine) > CHAT_PENDING_MAX:
             mine.pop(next(iter(mine)))
 
@@ -746,17 +832,20 @@ def _pending_take(user, rid):
 
 def _pending_oldest(user):
     """Adopt the OLDEST folder this user is still owed - the browser creates a chat and then prompts it,
-    so the oldest unbound allocation is the one that session was born with."""
+    so the oldest unbound allocation is the one that session was born with. Returns (folder, profile)."""
     with LOCK:
         mine = PENDING_CHATS.get(user) or {}
-        ready = [(t, f) for (f, t) in mine.values() if time.time() - t <= CHAT_BIND_AFTER_SECS]
+        ready = []
+        for rid, value in mine.items():
+            f, t, p = _pending_parts(value)
+            if time.time() - t <= CHAT_BIND_AFTER_SECS:
+                ready.append((t, f, p, rid))
         if not ready:
             return None
         ready.sort()
-        rid = next((k for k, (f, _t) in mine.items() if f == ready[0][1]), None)
-        if rid is None:
-            return None
-        return mine.pop(rid)[0]
+        _t, folder, profile, rid = ready[0]
+        mine.pop(rid, None)
+        return folder, profile
 
 
 def chat_own_folder(user, sid):
@@ -814,7 +903,7 @@ def chat_new_session(user, profile, msg, params):
     params['cwd'] = folder
     rid = msg.get('id')
     if rid is not None:
-        _pending_put(user, rid, folder)
+        _pending_put(user, rid, folder, profile)
     with LOCK:
         CHAT_LOG.append({'t': time.time(), 'user': user, 'profile': profile,
                          'id': rid, 'folder': folder, 'via': 'session/new'})
@@ -833,7 +922,8 @@ def chat_bind_reply(user, obj):
     held = _pending_take(user, obj.get('id'))
     if not held:
         return False
-    return chat_remember(user, result.get('sessionId'), held[0], 'reply')
+    return chat_remember(user, result.get('sessionId'), held[0], 'reply',
+                         held[2] if len(held) > 2 else None)
 
 
 def chat_note_prompt(user, params):
@@ -851,7 +941,11 @@ def chat_note_prompt(user, params):
     folder = _pending_oldest(user)
     if not folder:
         return False
-    return chat_remember(user, sid, folder, 'prompt')
+    if isinstance(folder, tuple):
+        folder, profile = folder[0], (folder[1] if len(folder) > 1 else None)
+    else:
+        profile = None
+    return chat_remember(user, sid, folder, 'prompt', profile)
 
 
 def chat_stamp_http(user, method, path, body):

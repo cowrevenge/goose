@@ -3034,6 +3034,119 @@ def main():
                  v and v.endswith(f'__{k}') for k, v in homes_all.items()),
              f'homes={homes_all}')
 
+        # ---- switching MID-CHAT: the case that regressed (Shane's 404 screenshot, 20 Dec) --------------
+        # Every arm above picks a profile and then starts a NEW chat from the hub, so none of them ever
+        # tested a chat that was already open. Measured failure: a chat created on Deep had its next prompt
+        # forwarded to the FAST worker and goose answered 'The model qwen3.8-27b does not exist' at
+        # http://10.58.1.2:8000 - the profile was kept PER USER and the socket URL was cached once per tab,
+        # so the last click (or a service restart resetting the default) moved every chat in the account.
+        # These two arms say the opposite thing from the bug: one chat's switch must not move another chat,
+        # and a switch inside a chat must move THAT chat at the gateway.
+        def profile_in_this_chat(name):
+            """Click the chip WITHOUT leaving the chat and prove the bar moved. Deliberately does not go_hub:
+            a cold hub page re-reads the user's default, so the hub cannot show a per-chat defect."""
+            got = cdp_click(cdp, '[data-testid=web-model-chip]', f'open chip in the chat for {name}')
+            if 'clicked' not in str(got):
+                return f'chip not clickable ({got})'
+            time.sleep(1.2)
+            got = cdp_click(cdp, f'[data-testid=web-model-{name}]', f'choose {name} inside the chat')
+            if 'clicked' not in str(got):
+                return f'menu row not clickable ({got})'
+            want_label = PROFILE_LABEL.get(name) or f'sg.gs/{name}'
+            seen = None
+            for _ in range(8):
+                time.sleep(1.0)
+                seen = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('model_chip')
+                if str(seen or '').strip() == want_label:
+                    return f'chip={seen}'
+            return f'chip never became {want_label} (it says {seen!r})'
+
+        def open_chat(sid, why):
+            if not sid:
+                return False
+            try:
+                cdp.send('Page.navigate',
+                         {'url': f'{a.base}/#/pair?resumeSessionId={urllib.parse.quote(sid)}'})
+                time.sleep(4)
+                return True
+            except Exception as e:
+                print(f'  .. could not open {sid} ({why}): {e!r}', flush=True)
+                return False
+
+        def start_chat_on(name, marker):
+            """Hub -> choose the profile -> send one turn. Returns (session_id, what_the_pick_said)."""
+            picked = pick_profile(name)
+            sid = ''
+            for _try in range(3):
+                out = cdp.eval(r"""(async () => {
+                  if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+                  try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
+                  catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+                })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker} and nothing else.')))
+                m_send = re.search(r'started=([A-Za-z0-9_:.-]+)', str(out or ''))
+                if m_send:
+                    sid = m_send.group(1)
+                    break
+                print(f'  .. mid-chat arm: send to {name} said {str(out)[:80]!r}', flush=True)
+                time.sleep(4)
+            return sid, picked
+
+        def served_profile(sid, want_profile=None, seconds=120):
+            """What the GATEWAY forwarded for THIS chat. The authority is the box, not the label on the
+            page: a chip that lies and a router that obeys are the two failures we cannot tell apart from
+            the DOM. Polls because the stamp lands when the prompt is forwarded."""
+            deadline = time.time() + seconds
+            last = ('no rows', 0)
+            while time.time() < deadline:
+                try:
+                    rpc5 = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
+                except Exception as e:
+                    return f'rpc unreadable: {e!r}'[:120], 0
+                mine = [r for r in rpc5 if r.get('user') == 'staff01'
+                        and str(r.get('method', '')).endswith('session/prompt')
+                        and r.get('session_id') == sid]
+                last = ((mine[-1].get('profile') if mine else 'no rows for this chat'), len(mine))
+                if want_profile is None or last[0] == want_profile:
+                    return last
+                time.sleep(3)
+            return last
+
+        if sid_send:
+            stamp = int(time.time())
+            sid_a, picked_a = start_chat_on('Fast', f'MIDCHAT-A-{stamp}')
+            sid_b, picked_b = start_chat_on('Flash', f'MIDCHAT-B-{stamp}')
+            # (1) chat A keeps the model it was BORN on after chat B was switched. This is exactly what the
+            # per-user cache broke: opening chat A showed (and used) whatever chat B last clicked.
+            opened_a = open_chat(sid_a, 'after chat B was switched to Flash')
+            label_a = (json.loads(cdp.eval(js_page_facts()) or '{}')).get('model_chip') if opened_a else None
+            want_fast = PROFILE_LABEL.get('Fast') or 'sg.gs/Fast'
+            note('switch-mid-chat-does-not-move-another-chat',
+                 bool(sid_a) and bool(sid_b) and opened_a and str(label_a or '').strip() == want_fast,
+                 f'chatA={sid_a} born on={picked_a} chip says {label_a!r} want {want_fast!r}; '
+                 f'chatB={sid_b} switched to Flash via {picked_b}')
+            # (2) switching INSIDE chat A must move chat A at the gateway, not just the label.
+            moved = profile_in_this_chat('Flash') if opened_a else 'chat A never opened'
+            marker_a2 = f'MIDCHAT-A2-{stamp}'
+            for _try in range(3):
+                out = cdp.eval(r"""(async () => {
+                  if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+                  try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
+                  catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+                })()""".replace('%TXT%', json.dumps(f'Reply with only the word {marker_a2} and nothing else.')))
+                m_send = re.search(r'started=([A-Za-z0-9_:.-]+)', str(out or ''))
+                if m_send:
+                    break
+                time.sleep(4)
+            served_a, rows_a = served_profile(sid_a, want_profile='Flash')
+            note('switch-mid-chat-moves-THIS-chat',
+                 'chip=' in str(moved) and served_a == 'Flash',
+                 f'selected={moved} gateway forwarded profile={served_a} rows_for_chat={rows_a} '
+                 f'chat={sid_a} (asked {marker_a2})')
+        else:
+            note('switch-mid-chat-does-not-move-another-chat', False,
+                 'no session id came back from the earlier switch arms, so the per-chat case was not exercised')
+            note('switch-mid-chat-moves-THIS-chat', False, 'same: no session id to open')
+
         shot = cdp.send('Page.captureScreenshot', {'format': 'png'})
         with open(a.out, 'wb') as fh:
             fh.write(base64.b64decode(shot['data']))

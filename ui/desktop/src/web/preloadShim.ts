@@ -73,11 +73,34 @@ function webConfig(): WebConfig {
   return { apiBase: c?.apiBase || '', user: c?.user || 'staff' };
 }
 
-async function acpConnectionInfo() {
+export function currentChatSessionId(): string {
+  return currentSessionId();
+}
+
+function currentSessionId(): string {
+  // The chat the tab is looking at. The profile belongs to the CHAT (a chat created on Deep must stay on
+  // the Deep worker), so the socket URL has to be asked per chat - one account can hold two chats on two
+  // models in two tabs, and a restart must not move either.
+  try {
+    const hash = (typeof window !== 'undefined' && window.location?.hash) || '';
+    const qi = hash.indexOf('?');
+    if (qi >= 0) {
+      const p = new URLSearchParams(hash.slice(qi + 1));
+      return p.get('resumeSessionId') || p.get('sessionId') || '';
+    }
+  } catch {
+    /* no hash, no session: the caller gets the user-level answer */
+  }
+  return '';
+}
+
+async function acpConnectionInfo(sessionId?: string) {
   // Our backend decides the socket URL (and therefore which worker, per user + profile). The browser
   // never learns a host, a port of a model server, or a goose secret.
   const { apiBase } = webConfig();
-  const res = await fetch(`${apiBase}/api/acp-info`, { credentials: 'same-origin' });
+  const sid = sessionId || currentSessionId();
+  const url = `${apiBase}/api/acp-info${sid ? `?session=${encodeURIComponent(sid)}` : ''}`;
+  const res = await fetch(url, { credentials: 'same-origin' });
   if (!res.ok) throw new Error(`acp-info ${res.status}`);
   const info = (await res.json()) as { acpUrl?: string; profile?: string };
   if (!info.acpUrl) throw new Error('acp-info returned no acpUrl');
@@ -85,6 +108,7 @@ async function acpConnectionInfo() {
 }
 
 let cachedInfo: Awaited<ReturnType<typeof acpConnectionInfo>> | null = null;
+let cachedFor: string | null = null;
 
 /** The preload object. Every method here exists because the chat path calls it - see
  *  webapp/preload_contract.txt for who calls what. */
@@ -92,12 +116,18 @@ export function buildElectronShim(): Record<string, unknown> {
   const api: Record<string, unknown> = {
     // --- transport seam ---------------------------------------------------------------
     getAcpConnectionInfo: async () => {
-      if (!cachedInfo) cachedInfo = await acpConnectionInfo();
+      const sid = currentSessionId();
+      // per-chat cache: a second tab on another model must not inherit the first tab's socket URL
+      if (!cachedInfo || cachedFor !== sid) {
+        cachedInfo = await acpConnectionInfo(sid);
+        cachedFor = sid;
+      }
       return cachedInfo;
     },
     /** the web build asks for this after a profile switch so the socket re-dials */
     __resetAcpConnectionInfo: () => {
       cachedInfo = null;
+      cachedFor = null;
     },
 
     // --- settings (Desktop reads these through the preload) ----------------------------
