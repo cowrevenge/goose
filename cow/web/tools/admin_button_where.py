@@ -69,19 +69,44 @@ def geom(cdp):
         .map((e) => ({ tag: e.tagName, text: (e.innerText || '').trim().slice(0, 30),
                        x: Math.round(e.getBoundingClientRect().left),
                        y: Math.round(e.getBoundingClientRect().top) }));
-      const rectOf = (sel) => { const e = document.querySelector(sel);
-                                if (!e) return null; const b = e.getBoundingClientRect();
-                                return { x: Math.round(b.left), y: Math.round(b.top),
-                                         w: Math.round(b.width), h: Math.round(b.height) }; };
-      const hit = (sel) => { const e = document.querySelector(sel);
-                             if (!e) return { present: false };
-                             const b = e.getBoundingClientRect();
-                             if (!(b.width > 2 && b.height > 2)) return { present: true, laid_out: false };
-                             const top = document.elementFromPoint(b.left + b.width / 2,
-                                                                    b.top + b.height / 2);
-                             return { present: true, laid_out: true,
-                                      clickable: !!(top && (top === e || e.contains(top))),
-                                      topmost: top ? (top.tagName + '.' + String(top.className || '').slice(0, 40)) : null }; };
+      // The LARGEST laid-out match, not the first. Hidden duplicate mounts (the 'absolute inset-0 hidden'
+      // tab-strip copies) report 0x0, and comparing those made the overlap test unable to fire - the
+      // instrument said 'no overlap' about rectangles that were not the buttons at all.
+      const rectOf = (sel) => {
+        let best = null;
+        for (const e of document.querySelectorAll(sel)) {
+          const b = e.getBoundingClientRect();
+          if (!(b.width > 2 && b.height > 2)) continue;
+          if (!best || b.width * b.height > best.w * best.h) {
+            best = { x: Math.round(b.left), y: Math.round(b.top),
+                     w: Math.round(b.width), h: Math.round(b.height) };
+          }
+        }
+        return best;
+      };
+      const hit = (sel) => {
+        // same rule as rectOf: the largest laid-out match. There is one BaseChat mounted PER open chat, so
+        // every one of these selectors has several hits and only one is on screen.
+        let best = null;
+        for (const e of document.querySelectorAll(sel)) {
+          const b = e.getBoundingClientRect();
+          if (!(b.width > 2 && b.height > 2)) continue;
+          if (!best || b.width * b.height > best.el.getBoundingClientRect().width
+                                       * best.el.getBoundingClientRect().height) best = { el: e };
+        }
+        if (!best) {
+          return { present: document.querySelectorAll(sel).length > 0, laid_out: false,
+                   clickable: false, note: 'mounted but 0x0 (a hidden duplicate)' };
+        }
+        const e = best.el;
+        const b = e.getBoundingClientRect();
+        const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+        return { present: true, laid_out: true,
+                 rect: { x: Math.round(b.left), y: Math.round(b.top),
+                         w: Math.round(b.width), h: Math.round(b.height) },
+                 clickable: !!(top && (top === e || e.contains(top))),
+                 topmost: top ? (top.tagName + '.' + String(top.className || '').slice(0, 40)) : null };
+      };
       // Non-overlap is the claim he made ('do not cover the admin button'), so compute it rather than
       // eyeball a screenshot. Two rects count as colliding only if they share real area.
       const R = { rail: rectOf('[data-testid=web-outputs-rail]'),
@@ -104,6 +129,8 @@ def geom(cdp):
         file_mentions: cards, rail_headers: headers,
         rail_rows: Array.from(document.querySelectorAll('[data-testid^="web-outputs-row-"]'))
                         .map((e) => (e.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60)),
+        rail_session: (() => { const r = document.querySelector('[data-testid=web-outputs-rail]');
+                               return r ? (r.getAttribute('data-session') || '') : null; })(),
         says_created: /created a file|shared a file/i.test(body),
       }); })()""".replace('%N%', json.dumps(FILE_NAME))) or '{}')
 
@@ -131,6 +158,16 @@ def main():
         except Exception:
             sid = ''
         print(f'  .. turn started: {str(made)[:80]} session={sid}', flush=True)
+        # OPEN the chat we just created. Measuring the wrong chat is how this probe once reported
+        # 'files: NOT MOUNTED' and 'rail_rows=[]' for a chat whose file the backend happily listed: the
+        # page was showing a different session than the one the turn ran in.
+        if sid:
+            try:
+                cdp.send('Page.navigate',
+                         {'url': f'{BASE}/#/pair?resumeSessionId={urllib.parse.quote(sid)}'})
+                time.sleep(5)
+            except Exception as e:
+                print(f'  .. could not open {sid}: {e!r}', flush=True)
         after = before
         end = time.time() + 240
         while time.time() < end:
@@ -151,7 +188,7 @@ def main():
             if not (g.get(k) or []):
                 print(f'  {k}: NOT MOUNTED')
         print(f'  says_created={g.get("says_created")} rail={g.get("rail")} '
-              f'rail_rows={g.get("rail_rows")}')
+              f'rail_rows={g.get("rail_rows")} rail_session={g.get("rail_session")!r}')
         print(f'  overlap={g.get("overlap")} hit_test={json.dumps(g.get("hit_test"))[:260]}')
         for c in (g.get('file_mentions') or [])[:4]:
             print(f'  file card: {c["tag"]} {c["text"]!r} at {c["rect"]}')

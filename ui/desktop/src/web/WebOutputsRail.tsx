@@ -140,6 +140,10 @@ export default function WebOutputsRail({ sessionId }: { sessionId?: string }) {
   return (
     <aside
       data-testid='web-outputs-rail'
+      // Which chat this rail is answering. The tab strip keeps several BaseChat surfaces mounted, so a
+      // control that sees an empty rail has to be able to tell 'the rail is asking about another chat'
+      // from 'the backend has nothing'. Without it I spent a cycle guessing exactly that.
+      data-session={sessionId ?? ''}
       className='flex h-full w-[260px] max-w-[45vw] flex-shrink-0 flex-col border-l border-border/60 bg-background/60'
     >
       <header className='flex items-center gap-2 border-b border-border/60 px-3 py-2'>

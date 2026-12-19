@@ -48,7 +48,7 @@ export default function WebAdminLauncher() {
           setOpen((v) => !v);
           window.dispatchEvent(new CustomEvent('cow:files-panel-close'));
         }}
-        className="absolute top-3 z-30 rounded-md border border-border/60 bg-background/70 p-1.5 text-muted-foreground backdrop-blur transition-colors hover:bg-muted/70 hover:text-foreground [right:calc(var(--web-outputs-w,0px)+42px)]"
+        className="absolute top-3 z-30 rounded-md border border-border/60 bg-background/70 p-1.5 text-muted-foreground backdrop-blur transition-colors hover:bg-muted/70 hover:text-foreground [right:calc(var(--web-outputs-w,0px)+96px)]"
       >
         <Users className="h-4 w-4" />
       </button>
