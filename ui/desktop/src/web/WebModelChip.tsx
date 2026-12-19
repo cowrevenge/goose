@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from '../components/ui/dropdown-menu';
 import { reconnectAcpAfterSystemResume } from '../acp/acpConnection';
+import { acpChatSessionController } from '../acp/chatSessionController';
 import { cn } from '../utils';
 import { invalidateWebProfileContext } from './webContextLimit';
 import { currentChatSessionId, webProfilesUrl } from './preloadShim';
@@ -83,14 +84,21 @@ export function WebModelChip({ disabled }: { disabled?: boolean }) {
     if (busy || name === active) return;
     setBusy(true);
     setError(null);
+    // Read the chat BEFORE the request: the person can navigate while it is in flight, and the switch
+    // belongs to the chat they were looking at when they clicked, not to whatever is on screen later.
+    const sidForSwitch = currentChatSessionId();
     try {
       const res = await fetch('/api/profile', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         // the CHAT is what carries a model. Sending the session lets the backend move this chat's record,
-        // so the click is not silently undone by the binding the server keeps for the chat.
-        body: JSON.stringify({ profile: name, session: currentChatSessionId() }),
+        // so the click is not silently undone by the binding the server keeps for the chat. On the hub there
+        // is no chat, so the key is left OUT (an empty session would be a claim about a chat that does not
+        // exist, and the click is then only a preference - the test below asserts that difference).
+        body: JSON.stringify(sidForSwitch
+          ? { profile: name, session: sidForSwitch }
+          : { profile: name }),
       });
       if (!res.ok) {
         const t = await res.text();
@@ -107,6 +115,18 @@ export function WebModelChip({ disabled }: { disabled?: boolean }) {
       }).electron;
       shim?.__resetAcpConnectionInfo?.();
       reconnectAcpAfterSystemResume();
+      // ...and bring THIS chat with us. Measured 20 Dec: without this the next message after a mid-chat
+      // switch starts a NEW chat, because the goose session id belongs to the worker we just left, so the
+      // app opens a fresh session instead of continuing the one you are reading. Staff read that as the app
+      // eating their conversation. Sessions live in the base home (every profile home symlinks
+      // data/sessions), so the same id can be re-attached on the new worker - re-load it there.
+      if (sidForSwitch) {
+        void acpChatSessionController.restoreSession(sidForSwitch).catch(() => {
+          // a re-attach that fails leaves the transcript on screen and the next send behaves as before;
+          // the alternative - throwing at the person mid-read - is worse than a chat that has to be
+          // re-opened from the drawer
+        });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'switch failed');
     } finally {
