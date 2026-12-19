@@ -2766,14 +2766,20 @@ def main():
         deadline_card = time.time() + 240
         while time.time() < deadline_card:
             time.sleep(4)
-            cards = json.loads(cdp.eval(r"""(() => {
+            raw_cards = cdp.eval(r"""(() => {
               const out = [];
               for (const t of document.querySelectorAll('[data-testid=web-turn-outputs]')) {
                 out.push({ text: (t.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120),
                            in_conversation: !!t.closest('[data-drop-zone]'),
                            links: t.querySelectorAll('a').length });
               }
-              return JSON.stringify(out); })()""") or '[]')
+              return JSON.stringify(out); })()""")
+            if raw_cards is None:
+                # the CDP socket died (keepalive ping timeout). Spinning to the 240s deadline after that
+                # manufactures a FAIL for the product; say the arm could not measure instead.
+                card_detail = 'CDP connection died while polling'
+                break
+            cards = json.loads(raw_cards or '[]')
             if cards:
                 card_ok = any(c.get('in_conversation') and card_mark in str(c.get('text'))
                               and int(c.get('links') or 0) > 0 for c in cards)
@@ -2802,14 +2808,18 @@ def main():
         deadline_fence = time.time() + 240
         while time.time() < deadline_fence:
             time.sleep(4)
-            blocks = json.loads(cdp.eval(r"""(() => {
+            raw_blocks = cdp.eval(r"""(() => {
               const zone = document.querySelector('[data-drop-zone]') || document.body;
               const pres = Array.from(zone.querySelectorAll('pre'));
               const copy = zone.querySelectorAll('[data-testid=markdown-copy-code]');
               return JSON.stringify({ pres: pres.length,
                                       copy: copy.length,
                                       sample: pres.length ? (pres[0].innerText || '').replace(/\s+/g, ' ').trim().slice(0, 90) : '' });
-            })()""") or '{}')
+            })()""")
+            if raw_blocks is None:
+                fence_detail = 'CDP connection died while polling'
+                break
+            blocks = json.loads(raw_blocks or '{}')
             if int(blocks.get('pres') or 0) > 0:
                 fence_ok = int(blocks.get('copy') or 0) >= 1
                 fence_detail = str(blocks)
