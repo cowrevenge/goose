@@ -51,7 +51,7 @@ def post_attachment(base, cookie, sid, name, text):
     """POST /api/attachments the way webUpload.ts does, so the file lands in this chat's folder."""
     import base64
     body = json.dumps({'name': name,
-                       'b64': base64.b64encode(ATTACH_BODY.encode()).decode(),
+                       'content_base64': base64.b64encode(ATTACH_BODY.encode()).decode(),
                        'session': sid}).encode()
     rq = urllib.request.Request(base + '/api/attachments', data=body, method='POST',
                                 headers={'Content-Type': 'application/json',
