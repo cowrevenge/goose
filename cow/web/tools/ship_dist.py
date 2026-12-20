@@ -5,6 +5,7 @@ working-tree directory into the checkout on the box, where install.sh stages it 
 sets GOOSE_WEB_UI - so the box ends up with the code and the UI from one install run.
 """
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -56,7 +57,7 @@ def main():
                   'grep -oE "(index-web|App)-[A-Za-z0-9_-]+\\.js" /opt/goose-web/ui/desktop-dist/index-web.html '
                   '| sort | uniq']).stdout
     local_index = os.path.join(DIST, 'index-web.html')
-    with io.open(local_index, encoding='utf-8', errors='replace') as fh:
+    with open(local_index, encoding='utf-8', errors='replace') as fh:
         local = sorted(set(re.findall(r'(?:index-web|App)-[A-Za-z0-9_-]+\.js', fh.read())))
     served_names = sorted({ln.strip() for ln in served.splitlines() if ln.strip()})
     if not local:
