@@ -30,6 +30,7 @@ for _s in (sys.stdout, sys.stderr):
 DESKTOP = os.environ.get('DESKTOP_DIR', r'C:\goose-src\ui\desktop')
 LOG = os.path.join(DESKTOP, 'desktop-build.log')
 EXE = os.path.join(DESKTOP, 'out', 'Goose-win32-x64', 'Goose.exe')
+GOOSE_EXE = os.path.join(DESKTOP, 'out', 'Goose-win32-x64', 'resources', 'bin', 'goose.exe')
 
 
 def tail(n=18):
@@ -45,6 +46,51 @@ def exe_state():
     st = os.stat(EXE)
     return {'bytes': st.st_size, 'mtime': time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(st.st_mtime)),
             'mtime_epoch': st.st_mtime}
+
+
+def stamp_backend_exe(sha):
+    """Give the backend inside the BUILD a real Windows version, then prove it by reading it back.
+
+    He, 20 Dec: '[all] ... give the bundled goose.exe a real version (it reports none today)'. Measured: the
+    packaged resources/bin/goose.exe has NO version resource, so Properties shows nothing and two builds of
+    the same version are indistinguishable on disk. Stamped with resedit (the library electron-builder itself
+    uses, already in ui/node_modules) rather than a cargo rebuild of a 175 MB binary to change one resource.
+    The stamp also carries OUR commit, which is the part that answers 'did my change land?'.
+    """
+    if not os.path.isfile(GOOSE_EXE):
+        return {'ok': False, 'why': f'no backend at {GOOSE_EXE}'}
+    script = os.path.join(DESKTOP, 'scripts', 'stampBackendVersion.mjs')
+    cmd = ['node', script, '--exe', GOOSE_EXE, '--version', app_version(),
+           '--commit', sha or 'unknown', '--built', time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())]
+    p = subprocess.run(cmd, cwd=DESKTOP, capture_output=True, text=True, errors='replace', timeout=900)
+    out = ((p.stdout or '') + (p.stderr or '')).strip()
+    for line in out.splitlines():
+        print('   stamp:', line[:160], flush=True)
+    check = subprocess.run(['node', script, '--exe', GOOSE_EXE, '--check'], cwd=DESKTOP,
+                           capture_output=True, text=True, errors='replace', timeout=600)
+    cout = ((check.stdout or '') + (check.stderr or '')).strip()
+    print('   verify:', cout.replace('\n', ' ')[:300], flush=True)
+    ok = 'VERDICT STAMP OK' in out and 'VERDICT CHECK: present' in cout and 'FileVersion' in cout
+    return {'ok': ok, 'why': f'rc={p.returncode} {cout.splitlines()[0] if cout else out[:120]}'}
+
+
+def app_version():
+    """The version this desktop is on, read from package.json (never hard-coded, or the stamp lies)."""
+    try:
+        import json
+        with open(os.path.join(DESKTOP, 'package.json'), encoding='utf-8') as fh:
+            return json.load(fh).get('version', '0.0.0')
+    except Exception:
+        return '0.0.0'
+
+
+def head_sha():
+    try:
+        p = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=r'C:\goose-src',
+                           capture_output=True, text=True, errors='replace', timeout=30)
+        return (p.stdout or '').strip()
+    except Exception:
+        return ''
 
 
 def swap_command():
@@ -84,8 +130,16 @@ def main():
     for line in swap_command():
         print('  ' + line.replace('REM ', 'rem '))
     if rc == 0 and fresh:
-        print('VERDICT DESKTOP BUILD OK')
-        return 0
+        # the backend version stamp is part of the deliverable now (his list), so the build is not 'OK'
+        # unless the exe we are about to hand him actually carries a version - a silent skip here is how the
+        # requirement would quietly die.
+        st = stamp_backend_exe(head_sha())
+        print(f'\nbackend version stamp: {st}')
+        if st.get('ok'):
+            print('VERDICT DESKTOP BUILD OK')
+            return 0
+        print(f"VERDICT DESKTOP BUILD OK BUT BACKEND UNVERSIONED ({st.get('why')})")
+        return 1
     if rc == 0 and not fresh:
         print('VERDICT DESKTOP BUILD STALE (pnpm exited 0 but the exe did not move)')
         return 1

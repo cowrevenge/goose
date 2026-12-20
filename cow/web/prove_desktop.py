@@ -3421,58 +3421,6 @@ def main():
         # until a button is pressed, and each of the three buttons does the different thing it claims.
         # The command prints a value the prompt never contains (`echo ok-$((6*7))` -> ok-42), so 'it ran' is
         # a fact about the worker and not about text on the page.
-        def perm_call(js_method, args_js):
-            return cdp.eval(r"""(async () => {
-              const h = window.__gooseWebPermissions;
-              if (!h) return 'no hook';
-              try { return String(await h.JSM(...ARGS)); } catch (e) { return 'failed: ' + String(e).slice(0, 150); }
-            })()""".replace('JSM', js_method).replace('ARGS', args_js))
-
-        def perm_set(tool, level):
-            return perm_call('set', f'[{json.dumps(tool)}, {json.dumps(level)}]')
-
-        def perm_list(session_id):
-            return perm_call('list', f'[{json.dumps(session_id)}, "developer"]')
-
-        def approval_state():
-            try:
-                raw = cdp.eval(r"""(() => {
-                  const b = document.querySelector('[data-testid=tool-approval-buttons]');
-                  const d = document.querySelector('[data-testid=tool-approval-decision]');
-                  const body = (document.body.innerText || '').replace(/\s+/g, ' ');
-                  return JSON.stringify({ card: !!b,
-                                          tool: b ? b.getAttribute('data-tool') : null,
-                                          decision: d ? d.getAttribute('data-decision') : null,
-                                          shown: d ? (d.innerText || '').slice(0, 80) : null,
-                                          len: body.length });
-                })()""")
-                return json.loads(raw or '{}')
-            except Exception:
-                return {}
-
-        def wait_approval(seconds=150):
-            deadline = time.time() + seconds
-            last = {}
-            while time.time() < deadline:
-                snap_the_wait()
-                last = approval_state()
-                if last.get('card') or last.get('decision'):
-                    return last
-                time.sleep(2)
-            return last
-
-        def click_approval(testid):
-            return cdp_click(cdp, f'[data-testid={testid}]', testid)
-
-        def body_has(token, tries=45, gap=2.0):
-            for _ in range(tries):
-                body = cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
-                if token in body:
-                    return True
-                snap_the_wait()
-                time.sleep(gap)
-            return False
-
         def start_tool_turn(prompt_text, profile='Fast'):
             """Hub -> choose the profile -> send ONE turn. Returns (sid, what_the_pick_said, seam_said)."""
             picked = pick_profile(profile)
@@ -3490,132 +3438,23 @@ def main():
                 time.sleep(4)
             return sid, picked, str(seam)[:120]
 
-        SHELL_TOOL = 'developer__shell'
-        stamp_p = int(time.time())
-        # (0) the hook must exist in the SHIPPED bundle, and it must be able to say NO - a level goose does
-        # not know is rejected on the page rather than dropped by the worker, which is the difference
-        # between 'the card never appeared' meaning a bug and meaning our own typo.
-        refused = perm_set(SHELL_TOOL, 'sometimes')
-        note('permission-hook-refuses-an-unknown-level', 'rejected' in str(refused),
-             f'set(bogus)={str(refused)[:120]!r}')
-        armed = str(perm_set(SHELL_TOOL, 'ask_before'))
-        note('permission-hook-can-arm-a-tool', 'ok' in armed, f'set(ask_before)={armed[:120]!r}')
 
-        # (1) ALLOW ONCE: the card must block the tool, and pressing it must let exactly that call through.
-        sid_po, picked_po, seam_po = start_tool_turn(
-            'Use the shell tool exactly once to run this command, then tell me what it printed: '
-            f'echo PERMOK-{stamp_p}-$((6*7))')
-        opened_po = open_chat_page(sid_po, 'permission allow-once') if sid_po else False
-        card_po = wait_approval() if opened_po else {}
-        clicked_po = click_approval('tool-approval-allow-once') if card_po.get('card') else 'no card'
-        ran_po = body_has(f'PERMOK-{stamp_p}-42') if clicked_po == 'clicked' else False
-        after_po = approval_state()
-        note('permission-card-allow-once-runs-the-tool',
-             bool(card_po.get('card')) and after_po.get('decision') == 'allow_once' and ran_po,
-             f'chat={sid_po} card={card_po.get("card")} tool={card_po.get("tool")!r} '
-             f'click={clicked_po} decision={after_po.get("decision")!r} output_seen={ran_po} '
-             f'line={str(after_po.get("shown"))[:60]!r} picks={picked_po} seam={seam_po[:60]}')
+        # One implementation, two drivers (prove_desktop and tools/permission_probe.py). The arms live in
+        # approval_arms.py because they are the slow ones - a real model must call a tool and a decision must
+        # be pressed - and a 4-minute driver that duplicates them is how a claim goes stale unnoticed.
+        from approval_arms import ApprovalArms
 
-        # (2) DENY: the tool must NOT run. The token is only ever produced by the command, so its absence is
-        # evidence about the worker, not about wording we control.
-        # Arm BEFORE sending: a tool that is not in ask_before when the model calls it runs immediately and
-        # the arm would then be reporting 'no card' about our own timing, not about the app.
-        armed_dn = str(perm_set(SHELL_TOOL, 'ask_before'))
-        sid_dn, picked_dn, seam_dn = start_tool_turn(
-            'Use the shell tool exactly once to run this command, then tell me what it printed: '
-            f'echo PERMDENY-{stamp_p}-$((8*8))')
-        opened_dn = open_chat_page(sid_dn, 'permission deny') if sid_dn else False
-        card_dn = wait_approval() if opened_dn else {}
-        clicked_dn = click_approval('tool-approval-deny') if card_dn.get('card') else 'no card'
-        time.sleep(6)
-        ran_dn = body_has(f'PERMDENY-{stamp_p}-64', tries=6, gap=2.0)
-        after_dn = approval_state()
-        note('permission-card-deny-stops-the-tool',
-             bool(card_dn.get('card')) and after_dn.get('decision') == 'deny_once' and not ran_dn,
-             f'chat={sid_dn} card={card_dn.get("card")} tool={card_dn.get("tool")!r} click={clicked_dn} '
-             f'decision={after_dn.get("decision")!r} output_seen={ran_dn} (must be False) '
-             f'line={str(after_dn.get("shown"))[:60]!r} arm={armed_dn[:40]}')
+        def rpc_rows(sid):
+            try:
+                rpc9 = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
+            except Exception:
+                return []
+            return [r for r in rpc9 if r.get('user') == 'staff01' and r.get('session_id') == sid]
 
-        # (3) ALWAYS ALLOW: the whole point of the second button is that it is NOT the first one. Prove the
-        # difference by asking the same kind of question again in the SAME chat: no card may appear, and the
-        # second command must still run. An arm that only checks the recorded decision cannot tell the two
-        # allow buttons apart, which is precisely the bug this card has had before.
-        armed_aa = str(perm_set(SHELL_TOOL, 'ask_before'))
-        sid_aa, picked_aa, seam_aa = start_tool_turn(
-            'Use the shell tool exactly once to run this command, then tell me what it printed: '
-            f'echo PERMALWAYS-{stamp_p}-$((9*9))')
-        opened_aa = open_chat_page(sid_aa, 'permission always allow') if sid_aa else False
-        card_aa = wait_approval() if opened_aa else {}
-        clicked_aa = click_approval('tool-approval-always-allow') if card_aa.get('card') else 'no card'
-        ran_aa = body_has(f'PERMALWAYS-{stamp_p}-81') if clicked_aa == 'clicked' else False
-        after_aa = approval_state()
-        # second turn, same chat, same tool: the ask must be gone
-        second = cdp.eval(r"""(async () => {
-          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
-          try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [], %SID%)); }
-          catch (e) { return 'failed: ' + String(e).slice(0, 120); }
-        })()""".replace('%TXT%', json.dumps(
-            'Use the shell tool exactly once to run this command, then tell me what it printed: '
-            f'echo PERMSECOND-{stamp_p}-$((10*10))')).replace('%SID%', json.dumps(sid_aa)))
-        ran_second = body_has(f'PERMSECOND-{stamp_p}-100', tries=30, gap=2.0)
-        card_second = approval_state()
-        note('permission-card-always-allow-stops-asking',
-             bool(card_aa.get('card')) and after_aa.get('decision') == 'always_allow' and ran_aa
-             and ran_second and not card_second.get('card'),
-             f'chat={sid_aa} first_card={card_aa.get("card")} decision={after_aa.get("decision")!r} '
-             f'first_ran={ran_aa} second_ran={ran_second} second_card={card_second.get("card")} '
-             f'(False is the claim) send2={str(second)[:60]} arm={armed_aa[:40]}')
-
-        # controls leave the box as they found it: goose's web posture is no prompt per shell call, and we
-        # deliberately put it into ask_before three times, so put it back and SAY what is left.
-        left = str(perm_set(SHELL_TOOL, 'always_allow'))
-        listed = str(perm_list(sid_aa or sid_po or ''))
-        note('permission-control-leaves-the-tool-unblocked', 'ok' in left,
-             f'restore={left[:80]!r} worker_says={listed[:120]!r}')
-
-        # ---- mid-turn F5: reload while the model still owes an answer -------------------------------
-        # The staff habit is F5. The turn must survive it: the client re-attaches to the in-flight stream
-        # (it does not restart it, and it does not sit there spinning forever) and the answer still lands.
-        stamp_r = int(time.time())
-        marker_r = f'RELOAD-{stamp_r}-PINEAPPLE'
-        sid_r, picked_r, seam_r = start_tool_turn(
-            'Count out loud from 1 to 120, one number per line, then on the last line write only the word '
-            f'{marker_r}.')
-        # the reload happens MID-TURN on purpose: no wait for the answer first
-        reloaded = 'unknown'
-        try:
-            cdp.send('Page.navigate', {'url': a.base})
-            time.sleep(3)
-            reloaded = 'navigated'
-        except Exception as e:
-            reloaded = f'{type(e).__name__}: {e!r}'[:80]
-        opened_r = open_chat_page(sid_r, 'after an F5 during the turn') if sid_r else False
-        # sample IMMEDIATELY: the claim is that the page is WAITING again, which is only observable while it
-        # still is. An arm that polls for the answer alone cannot tell a re-attached stream from a chat that
-        # was re-read from disk after the run finished.
-        waiting_after_reload = False
-        waits = []
-        for _ in range(10):
-            snap = (json.loads(cdp.eval(js_page_facts()) or '{}') or {})
-            ind = cdp.eval(r"""(() => {
-                  const n = document.querySelector('[data-testid=loading-indicator]');
-                  if (!n) return null;
-                  return JSON.stringify({ stalled: n.getAttribute('data-stalled'),
-                                          elapsed: Number(n.getAttribute('data-elapsed-seconds')) });
-                })()""")
-            waits.append(ind)
-            if ind:
-                waiting_after_reload = True
-                break
-            time.sleep(1.5)
-        landed_r = body_has(marker_r, tries=60, gap=2.0)
-        note('mid-turn-reload-reattaches-and-answers',
-             opened_r and waiting_after_reload and landed_r,
-             f'chat={sid_r} reload={reloaded} reopened={opened_r} '
-             f'waited_again={waiting_after_reload} answer_landed={landed_r} '
-             f'seams={seam_r[:50]} first_ind={str(waits[0] if waits else None)[:70]} '
-             f'snaps={len(waits)} picks={picked_r}')
-
+        ApprovalArms(cdp=cdp, note=note, start_turn=start_tool_turn,
+                     open_chat=open_chat_page,
+                     click=lambda sel, lbl: cdp_click(cdp, sel, lbl),
+                     wait_hook=snap_the_wait, rpc=rpc_rows).run_all(a.base)
         shot = cdp.send('Page.captureScreenshot', {'format': 'png'})
         with open(a.out, 'wb') as fh:
             fh.write(base64.b64decode(shot['data']))

@@ -1,0 +1,247 @@
+"""The permission card and the mid-turn reload, as arms ONE implementation can run in two drivers.
+
+Why a module and not inline code in prove_desktop: those arms are the expensive ones (a real model has to be
+asked to call a tool, then a human decision has to be pressed), and iterating on them inside the full desktop
+proof costs ~30 minutes a round. prove_desktop imports and runs them so the shipped-surface sweep still
+covers them; tools/permission_probe.py runs the SAME functions against a freshly booted browser in ~4 minutes.
+Two drivers, one set of claims - a private copy in each is how a control starts asserting something the
+product stopped doing.
+
+What the arms claim, and why each is shaped that way:
+  - the card must APPEAR when the worker wants to run a tool and the session is in approve mode. Measured the
+    first round: no card at all, because in 'auto' the ACP provider answers its OWN permission request with
+    allow-once (crates/goose/src/acp/provider.rs, permission_decision_from_mode) - so the control has to set
+    GOOSE_MODE through the product's own config call, the way Settings > Chat does, or it would report 'no
+    card' forever and blame the wrong file.
+  - ALLOW ONCE must let that call through and not the next one; ALWAYS ALLOW must stop the asking; DENY must
+    stop the tool. The commands print a token the prompt never contains (echo PERMOK-<t>-$((6*7)) prints
+    PERMOK-<t>-42), so 'it ran' is a fact about the worker rather than about text on the page.
+  - the reload arm reloads MID-TURN (no waiting for the answer) and requires both that the page is waiting
+    again and that the answer still lands - the second alone could be a chat re-read from disk.
+"""
+import json
+import time
+
+SHELL_TOOL = 'developer__shell'
+LEVELS = ('always_allow', 'ask_before', 'never_allow')
+
+
+class ApprovalArms:
+    def __init__(self, cdp, note, start_turn, open_chat, click, wait_hook=None, rpc=None):
+        """cdp: the CDP wrapper (.eval(expr)); note: label/ok/detail sink; start_turn(prompt, profile) ->
+        (sid, pick_said, seam_said); open_chat(sid, why) -> bool; click(selector, label) -> str;
+        rpc(sid) -> list of gateway journal rows for that chat (optional, for the diagnosis print)."""
+        self.cdp = cdp
+        self.note = note
+        self.start_turn = start_turn
+        self.open_chat = open_chat
+        self.click = click
+        self.wait_hook = wait_hook or (lambda: None)
+        self.rpc = rpc
+
+    # ---------------------------------------------------------------- the hook the bundle must expose
+    def perm_call(self, js_method, args_js):
+        return self.cdp.eval(r"""(async () => {
+          const h = window.__gooseWebPermissions;
+          if (!h) return 'no hook';
+          try { return String(await h.JSM(...ARGS)); } catch (e) { return 'failed: ' + String(e).slice(0, 150); }
+        })()""".replace('JSM', js_method).replace('ARGS', args_js))
+
+    def perm_set(self, tool, level):
+        return self.perm_call('set', f'[{json.dumps(tool)}, {json.dumps(level)}]')
+
+    def perm_mode(self, mode):
+        return self.perm_call('setMode', f'[{json.dumps(mode)}]')
+
+    def perm_list(self, session_id):
+        return self.perm_call('list', f'[{json.dumps(session_id)}, "developer"]')
+
+    # ------------------------------------------------------------------------ what the page is showing
+    def approval_state(self):
+        try:
+            raw = self.cdp.eval(r"""(() => {
+              const b = document.querySelector('[data-testid=tool-approval-buttons]');
+              const d = document.querySelector('[data-testid=tool-approval-decision]');
+              const body = (document.body.innerText || '').replace(/\s+/g, ' ');
+              return JSON.stringify({ card: !!b,
+                                      tool: b ? b.getAttribute('data-tool') : null,
+                                      decision: d ? d.getAttribute('data-decision') : null,
+                                      shown: d ? (d.innerText || '').slice(0, 80) : null,
+                                      len: body.length });
+            })()""")
+            return json.loads(raw or '{}')
+        except Exception:
+            return {}
+
+    def wait_approval(self, seconds=150):
+        deadline = time.time() + seconds
+        last = {}
+        while time.time() < deadline:
+            self.wait_hook()
+            last = self.approval_state()
+            if last.get('card') or last.get('decision'):
+                return last
+            time.sleep(2)
+        return last
+
+    def click_approval(self, testid):
+        return self.click(f'[data-testid={testid}]', testid)
+
+    def body(self):
+        return self.cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
+
+    def body_has(self, token, tries=45, gap=2.0):
+        for _ in range(tries):
+            if token in self.body():
+                return True
+            self.wait_hook()
+            time.sleep(gap)
+        return False
+
+    # --------------------------------------------------------------------------------------- the attempts
+    def approval_attempt(self, expr, marker, level='ask_before', profile='Fast'):
+        """Arm the worker, start a FRESH chat (the session reads GOOSE_MODE at session/new), send one prompt
+        that makes the model call the tool, and report what we found - separating the two ways 'no card' can
+        happen: the worker auto-allowed (the token is already there = the approval never happened) or the
+        model never called the tool (no card, no token). Those are bugs in different files."""
+        m1 = str(self.perm_mode('approve'))
+        m2 = str(self.perm_set(SHELL_TOOL, level))
+        sid, picked, seam = self.start_turn(
+            'Use the shell tool exactly once to run this command, then tell me what it printed: ' + expr,
+            profile)
+        opened = bool(self.open_chat(sid, f'permission {marker}')) if sid else False
+        card = self.wait_approval() if opened else {}
+        body = self.body()
+        # WHO failed, in the two places it can be: the page (a tool row rendered at all?) and the gateway
+        # (did the worker ever send an approval request?). Without both, 'no card' is one word for three bugs.
+        tools_seen = self.cdp.eval(r"""(() => {
+          const t = [...document.querySelectorAll('div,section')]
+            .filter((n) => /developer__shell|Tool:|Running command|shell/i.test(n.innerText || ''));
+          return String(t.length);
+        })()""")
+        methods = []
+        try:
+            if self.rpc and sid:
+                methods = sorted({str(r.get('method')) for r in (self.rpc(sid) or [])})
+        except Exception as e:
+            methods = [f'rpc unreadable {type(e).__name__}']
+        ran_unasked = marker in body
+        blame = ('CARD UP (awaiting a decision)' if card.get('card')
+                 else 'RAN UNASKED - the worker auto-allowed, no approval happened' if ran_unasked
+                 else 'NO CARD AND NO OUTPUT - the model never called the tool, or the ask was swallowed')
+        print(f'  .. permission {marker}: chat={sid} card={card.get("card")} tool={card.get("tool")!r} '
+              f'decision={card.get("decision")!r} ran_unasked={ran_unasked} tool_rows={tools_seen} '
+              f'gateway_methods={methods} mode={m1[:24]} arm={m2[:34]} :: {blame}', flush=True)
+        return {'sid': sid, 'card': card, 'opened': opened, 'picked': picked, 'seam': seam,
+                'ran_unasked': ran_unasked, 'blame': blame, 'mode': m1, 'arm': m2}
+
+    # ---------------------------------------------------------------------------- the whole permission set
+    def run_permission_arms(self):
+        stamp = int(time.time())
+        refused = str(self.perm_set(SHELL_TOOL, 'sometimes'))
+        self.note('permission-hook-refuses-an-unknown-level', 'rejected' in refused,
+                  f'set(bogus)={refused[:120]!r}')
+        armed = str(self.perm_set(SHELL_TOOL, 'ask_before'))
+        self.note('permission-hook-can-arm-a-tool', 'ok' in armed, f'set(ask_before)={armed[:120]!r}')
+        mode_first = str(self.perm_mode('approve'))
+        self.note('permission-hook-can-set-the-approve-mode', 'ok' in mode_first,
+                  f'setMode(approve)={mode_first[:120]!r}')
+        bad_mode = str(self.perm_mode('turbo'))
+        self.note('permission-hook-refuses-an-unknown-mode', 'rejected' in bad_mode,
+                  f'setMode(turbo)={bad_mode[:120]!r}')
+
+        a1 = self.approval_attempt(f'echo PERMOK-{stamp}-$((6*7))', f'PERMOK-{stamp}-42')
+        clicked = self.click_approval('tool-approval-allow-once') if a1['card'].get('card') else 'no card'
+        ran = self.body_has(f'PERMOK-{stamp}-42') if clicked == 'clicked' else False
+        after = self.approval_state()
+        self.note('permission-card-allow-once-runs-the-tool',
+                  bool(a1['card'].get('card')) and after.get('decision') == 'allow_once' and ran,
+                  f"chat={a1['sid']} card={a1['card'].get('card')} tool={a1['card'].get('tool')!r} "
+                  f"click={clicked} decision={after.get('decision')!r} output_seen={ran} "
+                  f"line={str(after.get('shown'))[:60]!r} {a1['blame']} picks={a1['picked']}")
+
+        a2 = self.approval_attempt(f'echo PERMDENY-{stamp}-$((8*8))', f'PERMDENY-{stamp}-64')
+        clicked_dn = self.click_approval('tool-approval-deny') if a2['card'].get('card') else 'no card'
+        time.sleep(6)
+        ran_dn = self.body_has(f'PERMDENY-{stamp}-64', tries=6, gap=2.0) or a2['ran_unasked']
+        after_dn = self.approval_state()
+        self.note('permission-card-deny-stops-the-tool',
+                  bool(a2['card'].get('card')) and after_dn.get('decision') == 'deny_once' and not ran_dn,
+                  f"chat={a2['sid']} card={a2['card'].get('card')} click={clicked_dn} "
+                  f"decision={after_dn.get('decision')!r} output_seen={ran_dn} (must be False) "
+                  f"line={str(after_dn.get('shown'))[:60]!r} {a2['blame']}")
+
+        a3 = self.approval_attempt(f'echo PERMALWAYS-{stamp}-$((9*9))', f'PERMALWAYS-{stamp}-81')
+        clicked_aa = (self.click_approval('tool-approval-always-allow')
+                      if a3['card'].get('card') else 'no card')
+        ran_aa = self.body_has(f'PERMALWAYS-{stamp}-81') if clicked_aa == 'clicked' else a3['ran_unasked']
+        after_aa = self.approval_state()
+        # second turn, same chat, same tool: the asking must be GONE - that is the only difference between
+        # the two allow buttons that a person can see
+        second = self.cdp.eval(r"""(async () => {
+          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+          try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [], %SID%)); }
+          catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+        })()""".replace('%TXT%', json.dumps(
+            'Use the shell tool exactly once to run this command, then tell me what it printed: '
+            f'echo PERMSECOND-{stamp}-$((10*10))')).replace('%SID%', json.dumps(a3['sid'])))
+        ran_second = self.body_has(f'PERMSECOND-{stamp}-100', tries=30, gap=2.0)
+        card_second = self.approval_state()
+        self.note('permission-card-always-allow-stops-asking',
+                  bool(a3['card'].get('card')) and after_aa.get('decision') == 'always_allow' and ran_aa
+                  and ran_second and not card_second.get('card'),
+                  f"chat={a3['sid']} first_card={a3['card'].get('card')} "
+                  f"decision={after_aa.get('decision')!r} first_ran={ran_aa} second_ran={ran_second} "
+                  f"second_card={card_second.get('card')} (False is the claim) send2={str(second)[:60]} "
+                  f"{a3['blame']}")
+
+        left = str(self.perm_set(SHELL_TOOL, 'always_allow'))
+        mode_back = str(self.perm_mode('auto'))
+        listed = str(self.perm_list(a3['sid'] or a1['sid'] or ''))
+        # a control that leaves the staff agent in approve mode is a control that gets turned off
+        self.note('permission-control-leaves-the-agent-as-it-was',
+                  'ok' in left and 'ok' in mode_back,
+                  f'restore={left[:70]!r} mode={mode_back[:50]!r} worker_says={listed[:110]!r}')
+
+    # --------------------------------------------------------------------------------- mid-turn reload
+    def run_reload_arm(self):
+        stamp = int(time.time())
+        marker = f'RELOAD-{stamp}-PINEAPPLE'
+        prompt = ('Count out loud from 1 to 120, one number per line, then on the last line write only the '
+                  f'word {marker}.')
+        sid, picked, seam = self.start_turn(prompt, 'Fast')
+        reloaded = 'unknown'
+        try:
+            self.cdp.send('Page.navigate', {'url': 'about:blank'})
+            time.sleep(1)
+            self.cdp.send('Page.navigate', {'url': self.home})
+            time.sleep(3)
+            reloaded = 'navigated'
+        except Exception as e:
+            reloaded = f'{type(e).__name__}: {e!r}'[:80]
+        opened = bool(self.open_chat(sid, 'after an F5 during the turn')) if sid else False
+        # sample IMMEDIATELY: the claim is the page is WAITING again, which is only observable while it is.
+        waiting = False
+        first_ind = None
+        for _ in range(10):
+            ind = self.cdp.eval(r"""(() => {
+                  const n = document.querySelector('[data-testid=loading-indicator]');
+                  if (!n) return null;
+                  return JSON.stringify({ stalled: n.getAttribute('data-stalled'),
+                                          elapsed: Number(n.getAttribute('data-elapsed-seconds')) });
+                })()""")
+            if ind:
+                waiting = True
+                first_ind = ind
+                break
+            time.sleep(1.5)
+        landed = self.body_has(marker, tries=60, gap=2.0)
+        self.note('mid-turn-reload-reattaches-and-answers',
+                  opened and waiting and landed,
+                  f'chat={sid} reload={reloaded} reopened={opened} waited_again={waiting} '
+                  f'answer_landed={landed} seam={seam[:50]} first_ind={str(first_ind)[:70]} picks={picked}')
+
+    def run_all(self, home):
+        self.home = home
+        self.run_permission_arms()
+        self.run_reload_arm()

@@ -20,14 +20,22 @@
  */
 import { listTools, setToolPermissions } from '../acp/permissions';
 import type { ToolListItem, ToolPermissionLevel } from '../acp/permissions';
+import { acpUpsertConfig } from '../acp/config';
 
 const LEVELS: ToolPermissionLevel[] = ['always_allow', 'ask_before', 'never_allow'];
+/** What goose's own mode enum accepts (crates/goose/src/acp/provider.rs permission_decision_from_mode):
+ *  'auto' answers its OWN permission requests, so no card is ever sent - a control that wants to prove the
+ *  approval card has to be able to leave auto. Same key Settings > Chat writes. */
+const MODES = ['auto', 'approve', 'smart_approve'];
 
 export interface PermissionHook {
   /** Ask the worker to require approval for one tool (or stop asking). */
   set: (toolName: string, level: string) => Promise<string>;
   /** What the worker thinks the tools' levels are, for the arm to assert against. */
   list: (sessionId: string, extensionName?: string) => Promise<string>;
+  /** Settings > Chat writes GOOSE_MODE through this exact call; the worker only sends an approval request
+   *  when the session's mode defers to the client, so a control has to be able to set it the same way. */
+  setMode: (mode: string) => Promise<string>;
 }
 
 export function makePermissionHook(): PermissionHook {
@@ -50,6 +58,20 @@ export function makePermissionHook(): PermissionHook {
         return JSON.stringify(
           tools.map((t) => ({ name: t.name, permission: t.permission ?? null }))
         );
+      } catch (e) {
+        return `failed: ${String(e).slice(0, 160)}`;
+      }
+    },
+    async setMode(mode: string): Promise<string> {
+      const want = MODES.find((m) => m === String(mode ?? '').trim());
+      if (!want) return `rejected: ${String(mode)} is not one of ${MODES.join(', ')}`;
+      try {
+        // Same call Settings > Chat makes. The worker only sends an approval request when the SESSION's mode
+        // defers to the client (Auto auto-allows in acp/provider.rs), and it reads this at session/new - so a
+        // control sets it and then starts a fresh chat, or it is measuring a session that was born under the
+        // old mode.
+        await acpUpsertConfig('GOOSE_MODE', want, false);
+        return `ok: GOOSE_MODE=${want}`;
       } catch (e) {
         return `failed: ${String(e).slice(0, 160)}`;
       }

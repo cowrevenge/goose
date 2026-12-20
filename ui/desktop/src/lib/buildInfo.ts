@@ -78,3 +78,19 @@ export function formatBuildInfo(gooseCore?: string | null): string {
   const core = gooseCore && gooseCore.trim() ? gooseCore.trim() : 'unknown';
   return `Goose ${b.app} (${b.commit}) · ${built} · goose core ${core}`;
 }
+
+/**
+ * The line Help > About Goose shows. Same stamp, minus the goose-core tail: the About menu is built in the
+ * MAIN process, which has no ACP handshake to ask the backend what it is - and inventing a core version from
+ * the app version would be a lie, since they are separate binaries with separate releases. So the menu says
+ * what it knows, and Settings (which does have the handshake) says the rest.
+ */
+export function formatBuildStampLine(): string {
+  const b = getBuildInfo();
+  const built =
+    b.builtAt === UNKNOWN
+      ? 'built unknown'
+      : `built ${b.builtAt.replace('T', ' ').replace(/\.\d+Z$/, ' UTC')}`;
+  return `Goose ${b.app}  |  branch ${b.branch}  commit ${b.commit}${b.dirty ? ' (dirty)' : ''}  |  ${built}`;
+}
+

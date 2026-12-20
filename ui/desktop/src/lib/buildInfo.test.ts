@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { buildStamp, buildStampDefine } from '../../scripts/viteBuildStamp.mjs';
-import { formatBuildInfo, getBuildInfo } from '../lib/buildInfo';
+import { formatBuildInfo, formatBuildStampLine, getBuildInfo } from '../lib/buildInfo';
 
 describe('build stamp (build time)', () => {
   it('captures the git commit of this checkout', () => {
@@ -52,5 +52,21 @@ describe('build stamp (renderer)', () => {
   it('writes unknown instead of disappearing when the handshake never answered', () => {
     expect(formatBuildInfo(null)).toContain('goose core unknown');
     expect(formatBuildInfo('   ')).toContain('goose core unknown');
+  });
+});
+
+describe('About-menu stamp line (main process)', () => {
+  // Help > About Goose is where a version question goes, and it is built in the MAIN process - so this line
+  // is what proves the stamp was compiled into vite.main.config.mts too, not only the renderer configs.
+  it('names branch, commit and build time - not just the version every build shares', () => {
+    const line = formatBuildStampLine();
+    expect(line).toContain('Goose');
+    expect(line).toContain('branch');
+    expect(line).toContain('commit');
+    expect(line).toContain('built');
+  });
+
+  it('stays on one line, because it is a menu label', () => {
+    expect(formatBuildStampLine().split(/\r?\n/)).toHaveLength(1);
   });
 });

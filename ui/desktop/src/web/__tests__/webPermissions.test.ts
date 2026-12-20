@@ -10,11 +10,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const setToolPermissionsMock = vi.fn();
 const listToolsMock = vi.fn();
+const upsertConfigMock = vi.fn();
 
 vi.mock('../../acp/permissions', () => ({
   setToolPermissions: (entries: unknown) => setToolPermissionsMock(entries),
   listTools: (sessionId: string, extensionName?: string) =>
     listToolsMock(sessionId, extensionName),
+}));
+
+// GOOSE_MODE decides whether the worker ASKS at all (auto answers its own permission request), so the hook
+// has to write it - and it must write it the way Settings does, through the same acp/config call, or the arm
+// would prove the card works while the product's own settings path is what actually changed it.
+vi.mock('../../acp/config', () => ({
+  acpUpsertConfig: (key: string, value: unknown, isSecret: boolean) =>
+    upsertConfigMock(key, value, isSecret),
 }));
 
 import { makePermissionHook } from '../webPermissions';
@@ -23,6 +32,7 @@ describe('web permission hook', () => {
   beforeEach(() => {
     setToolPermissionsMock.mockReset();
     listToolsMock.mockReset();
+    upsertConfigMock.mockReset();
   });
   afterEach(() => vi.clearAllMocks());
 
@@ -77,14 +87,32 @@ describe('web permission hook', () => {
     ]);
   });
 
+  it('sets the approval mode through the SAME call Settings uses', async () => {
+    upsertConfigMock.mockResolvedValue(undefined);
+    const out = await makePermissionHook().setMode('approve');
+    expect(upsertConfigMock).toHaveBeenCalledWith('GOOSE_MODE', 'approve', false);
+    expect(out).toContain('ok');
+  });
+
+  it('refuses a mode goose would not recognise, and writes nothing', async () => {
+    const out = await makePermissionHook().setMode('turbo');
+    expect(upsertConfigMock).not.toHaveBeenCalled();
+    expect(out).toContain('rejected');
+    expect(out).toContain('smart_approve');
+  });
+
   it('installs as one named global so a control has one way in', async () => {
     const { installWebPermissions } = await import('../webPermissions');
     installWebPermissions();
     const hook = (globalThis as Record<string, unknown>).__gooseWebPermissions as {
       set: (a: string, b: string) => Promise<string>;
+      setMode: (m: string) => Promise<string>;
     };
     setToolPermissionsMock.mockResolvedValue(undefined);
+    upsertConfigMock.mockResolvedValue(undefined);
     expect(typeof hook.set).toBe('function');
+    expect(typeof hook.setMode).toBe('function');
     expect(await hook.set('t', 'never_allow')).toContain('ok');
+    expect(await hook.setMode('auto')).toContain('ok');
   });
 });

@@ -38,6 +38,9 @@ import log from './utils/logger';
 import { ensureWinShims } from './utils/winShims';
 import { addRecentDir, loadRecentDirs } from './utils/recentDirs';
 import { formatAppName, errorMessage, formatErrorForLogging } from './utils/conversionUtils';
+// Help > About Goose shows the build stamp (commit + built time), not just 'Version 1.63.0' which every
+// build of this line carries. See src/lib/buildInfo.ts for why it can never be inferred from the app version.
+import { formatBuildStampLine } from './lib/buildInfo';
 import { isRetiredGooseChatApp } from './utils/retiredApps';
 import type { Settings, SettingKey } from './utils/settings';
 import { defaultSettings, getKeyboardShortcuts } from './utils/settings';
@@ -2801,13 +2804,22 @@ async function appMain() {
         submenu: Menu.buildFromTemplate([]), // Start with an empty submenu for About
       });
 
-      // Add the Version menu item (display only) to the About Goose submenu
+      // Add the Version menu item (display only) to the Goose submenu
       if (aboutGooseMenuItem.submenu) {
         aboutGooseMenuItem.submenu.append(
           new MenuItem({
             label: `Version ${version || app.getVersion()}`,
             enabled: false,
           })
+        );
+        // The stamp line, in the menu the person actually opens to ask 'did my change land?'. Settings shows
+        // it too, but About is where a version question goes, and 'Version 1.63.0' is what every build of
+        // this line says - the commit and the build time are the answer. (Main process, so the stamp has to
+        // be defined in vite.main.config.mts as well as the renderer configs; a bundle built before that
+        // define existed shows 'unknown' rather than nothing, which is what verify_desktop_build.py checks.)
+        aboutGooseMenuItem.submenu.append(new MenuItem({ type: 'separator' }));
+        aboutGooseMenuItem.submenu.append(
+          new MenuItem({ label: `Build ${formatBuildStampLine()}`, enabled: false })
         );
       }
 
