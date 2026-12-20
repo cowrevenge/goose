@@ -51,6 +51,11 @@ PROMPT = ('I have a kit at $HOME\\Downloads\\kit-999.zip and the script is '
 
 CHECK = r"""(() => {
   const body = document.body.innerText || '';
+  // the <pre> that still holds the contract, verbatim - so a parser fix is written against the ARTIFACT and
+  // not against my guess of what the model emitted (my driver said OK once and the control said FAIL twice:
+  // the shape varies per run, so print the block or keep guessing forever).
+  const pres = [...document.querySelectorAll('pre')].map((n) => (n.innerText || '').trim());
+  const stuck = pres.filter((p) => p.includes('"steps"'));
   return JSON.stringify({
     cards: document.querySelectorAll('[data-testid=command-step]').length,
     cardCopy: document.querySelectorAll('[data-testid=command-step-copy]').length,
@@ -59,7 +64,9 @@ CHECK = r"""(() => {
     fenced: (body.match(/```/g) || []).length,
     stepsWord: /steps/i.test(body),
     numbered: /^\s*1[.)]/m.test(body),
-    chars: body.length
+    chars: body.length,
+    stuckCount: stuck.length,
+    stuckHead: (stuck[0] || '').slice(0, 700)
   });
 })()"""
 

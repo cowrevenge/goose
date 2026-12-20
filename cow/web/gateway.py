@@ -322,6 +322,10 @@ Rules for that block:
   the json block.
 - Use inline `code` for file names and flags in a sentence, never for a command to run.
 - If you have nothing for the person to run, leave the block out. Never invent a step to fill it.
+- Before you send, CHECK the answer ends with that json block whenever you named a command anywhere
+  above it. A smaller model that wrote the commands as prose, or as a plain ```powershell block, has
+  not finished the answer: rewrite them into the json block and delete the other copies. The person
+  has nothing to copy without it, which makes the reply useless even when the advice is right.
 '''
 
 
