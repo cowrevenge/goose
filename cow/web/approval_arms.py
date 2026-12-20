@@ -53,6 +53,10 @@ class ApprovalArms:
     def perm_mode(self, mode):
         return self.perm_call('setMode', f'[{json.dumps(mode)}]')
 
+    def perm_mode_state(self, sid):
+        # what the PAGE believes about this chat's mode, straight from the shipped hook
+        return self.perm_call('modeState', f'[{json.dumps(sid)}]')
+
     def perm_list(self, session_id):
         return self.perm_call('list', f'[{json.dumps(session_id)}, "developer"]')
 
@@ -109,6 +113,13 @@ class ApprovalArms:
         sid, picked, seam = self.start_turn(
             'Use the shell tool exactly once to run this command, then tell me what it printed: ' + expr,
             profile)
+        # Ask the page what IT believes about the mode. Without this, 'no card' cannot tell 'the page
+        # thought the mode was already auto' from 'we sent session/set_mode and the worker ignored it'.
+        mode_state = ''
+        try:
+            mode_state = str(self.perm_mode_state(sid) if sid else '')[:220]
+        except Exception as e:
+            mode_state = f'modeState unreadable {type(e).__name__}'
         opened = bool(self.open_chat(sid, f'permission {marker}')) if sid else False
         card = self.wait_approval() if opened else {}
         body = self.body()
@@ -133,7 +144,8 @@ class ApprovalArms:
               f'decision={card.get("decision")!r} ran_unasked={ran_unasked} tool_rows={tools_seen} '
               f'gateway_methods={methods} mode={m1[:24]} arm={m2[:34]} :: {blame}', flush=True)
         return {'sid': sid, 'card': card, 'opened': opened, 'picked': picked, 'seam': seam,
-                'ran_unasked': ran_unasked, 'blame': blame, 'mode': m1, 'arm': m2}
+                'ran_unasked': ran_unasked, 'blame': blame, 'mode': m1, 'arm': m2,
+        'mode_state': mode_state}
 
     # ---------------------------------------------------------------------------- the whole permission set
     def run_permission_arms(self):
@@ -173,7 +185,8 @@ class ApprovalArms:
                   bool(a1['card'].get('card')) and after.get('decision') == 'allow_once' and ran,
                   f"chat={a1['sid']} card={a1['card'].get('card')} tool={a1['card'].get('tool')!r} "
                   f"click={clicked} decision={after.get('decision')!r} output_seen={ran} "
-                  f"line={str(after.get('shown'))[:60]!r} {a1['blame']} picks={a1['picked']}")
+                  f"line={str(after.get('shown'))[:60]!r} {a1['blame']} picks={a1['picked']} "
+                  f"mode_state={a1.get('mode_state','')[:180]!r}")
 
         a2 = self.approval_attempt(f'echo PERMDENY-{stamp}-$((8*8))', f'PERMDENY-{stamp}-64')
         clicked_dn = self.click_approval('tool-approval-deny') if a2['card'].get('card') else 'no card'

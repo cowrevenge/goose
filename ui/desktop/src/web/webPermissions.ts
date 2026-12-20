@@ -54,6 +54,11 @@ export interface PermissionHook {
    *  when the session's mode defers to the client, so a control has to be able to set it the same way -
    *  PLUS session/set_mode, which is the half it was missing. */
   setMode: (mode: string, sessionId?: string) => Promise<string>;
+  /** Read-only diagnostic: what the page believes about this chat's mode. webSubmit swallows the string
+   *  ensureWebSessionMode returns, so without this 'the page thought it was already auto' is
+   *  indistinguishable from 'we sent session/set_mode and the worker ignored it' - and those are bugs in
+   *  different files. */
+  modeState: (sessionId?: string) => string;
 }
 
 /** The mode the person last chose, as remembered by THIS browser. Kept locally because the config write is
@@ -138,6 +143,19 @@ export function makePermissionHook(): PermissionHook {
       // And the live session has to be told, because session/set_mode is the only call the worker honours now.
       const live = sid ? await sendSessionMode(sid, want) : 'no session to tell';
       return `ok: GOOSE_MODE=${want}; ${live}`;
+    },
+    modeState(sessionId?: string): string {
+      try {
+        const sid = String(sessionId ?? currentChatSessionId() ?? '');
+        return JSON.stringify({
+          sid: sid || null,
+          stored: storedMode(),
+          applied: sid ? applied.get(sid) ?? null : null,
+          sessions: [...applied.keys()].slice(-5),
+        });
+      } catch (e) {
+        return `modeState failed: ${String(e).slice(0, 120)}`;
+      }
     },
   };
 }
