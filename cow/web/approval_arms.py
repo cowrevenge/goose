@@ -303,6 +303,16 @@ class ApprovalArms:
         # the lookup failed, or the store was not Idle so the claim was refused. This says which.
         decision = ''
         try:
+            # READ the page's own decisions first - it has no side effect, unlike calling the sync here.
+            logged = self.cdp.eval(r"""(() => {
+              try {
+                if (typeof window.__gooseWebOpenTurnsLog !== 'function') return 'no log seam';
+                return JSON.stringify((window.__gooseWebOpenTurnsLog() || []).slice(-6));
+              } catch (e) { return 'log unreadable: ' + String(e).slice(0, 80); }
+            })()""") or ''
+        except Exception as e:
+            logged = f'log unreadable {type(e).__name__}'
+        try:
             decision = str(self.cdp.eval(r"""(async () => {
               try {
                 if (typeof window.__gooseWebOpenTurns !== 'function') return 'no seam (old bundle)';
@@ -316,7 +326,7 @@ class ApprovalArms:
                   opened and waiting and landed,
                   f'page_says={decision[:120]!r} chat={sid} reload={reloaded} reopened={opened} '
                   f'waited_again={waiting} answer_landed={landed} seam={seam[:40]} '
-                  f'first_ind={str(first_ind)[:60]} picks={picked}')
+                  f'first_ind={str(first_ind)[:50]} log={str(logged)[:120]}')
 
     def run_all(self, home):
         self.home = home

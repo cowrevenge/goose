@@ -21,6 +21,21 @@ const MAX_WATCH_MS = 180000;
 const running = new Map<string, number>();   // session id -> watch start time
 const counts = new Map<string, number>();    // session id -> message count when we started watching
 const unwatch = new Map<string, () => void>();  // session id -> store unsubscribe for our claim
+// Every decision our OWN callers made, newest last. A control that calls syncWebOpenTurns to find out what
+// the page did is a control that changes what the page did - this is read instead, so the arm's gate can
+// stay on the DOM (a person seeing the spinner) and still tell me WHICH rule fired.
+const decisions: Array<{ sid: string; at: number; decision: string }> = [];
+
+function remember(sid: string, decision: string): string {
+  decisions.push({ sid, at: Date.now(), decision });
+  if (decisions.length > 40) decisions.shift();
+  return decision;
+}
+
+/** Read-only view of the decisions above (test/diagnostic use). */
+export function webOpenTurnsLog(): Array<{ sid: string; at: number; decision: string }> {
+  return decisions.slice();
+}
 
 function apiBase(): string {
   try {
@@ -64,7 +79,7 @@ function messageCount(sid: string): number {
  */
 export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
   const sid = String(sessionId ?? '');
-  if (!sid) return 'skipped: no session';
+  if (!sid) return remember('', 'skipped: no session');
   try {
     const open = await fetchOpenTurns(sid);
     const mine = open.filter(([, s]) => s === sid);
@@ -80,19 +95,19 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
         try {
           acpChatSessionActions.setChatState(sid, ChatState.Idle);
         } catch { /* the store owns its own state; we only helped */ }
-        return `cleared ${sid}`;
+        return remember(sid, `cleared ${sid}`);
       }
       if (messageCount(sid) !== (counts.get(sid) ?? 0)) {
         // the transcript grew: the answer is arriving under the re-attached stream, so our borrowed state
         // has done its job - hand it back rather than sit on it.
         releaseClaim(sid);
-        return 'answer arriving, stopped claiming';
+        return remember(sid, 'answer arriving, stopped claiming');
       }
-      return `still open (age ${mine[0][2]}s)`;
+      return remember(sid, `still open (age ${mine[0][2]}s)`);
     }
-    if (!mine.length) return `no open turn for ${sid}`;
+    if (!mine.length) return remember(sid, `no open turn for ${sid}`);
     if (state !== undefined && state !== ChatState.Idle) {
-      return `already running (${String(state)})`;
+      return remember(sid, `already running (${String(state)})`);
     }
     running.set(sid, Date.now());
     counts.set(sid, messageCount(sid));
@@ -101,10 +116,10 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
     // the state a live turn uses, which is what makes BaseChat draw LoadingGoose
     acpChatSessionActions.setChatState(sid, ChatState.Thinking);
     scheduleWatch(sid);
-    return `marked streaming (age ${mine[0][2]}s)`;
+    return remember(sid, `marked streaming (age ${mine[0][2]}s)`);
   } catch (e) {
     // Never let a lookup break a chat view: this is a convenience on top of a stream that already works.
-    return `open-turn lookup failed: ${String(e).slice(0, 120)}`;
+    return remember(sid, `open-turn lookup failed: ${String(e).slice(0, 120)}`);
   }
 }
 
@@ -179,6 +194,9 @@ export function installWebOpenTurns(): void {
   try {
     (globalThis as Record<string, any>).__gooseWebOpenTurns = (sessionId?: string) =>
       syncWebOpenTurns(sessionId);
+    // Read-only: what our own callers decided. The arm needs this because asking the sync to find out what
+    // the sync did would make it happen.
+    (globalThis as Record<string, any>).__gooseWebOpenTurnsLog = () => webOpenTurnsLog();
   } catch {
     /* no globalThis (unit contexts) */
   }
@@ -188,6 +206,7 @@ export function installWebOpenTurns(): void {
 export function resetWebOpenTurnsForTests(): void {
   running.clear();
   counts.clear();
+  decisions.length = 0;
   for (const off of unwatch.values()) {
     try {
       off();
