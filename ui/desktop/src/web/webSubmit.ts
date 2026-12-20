@@ -13,6 +13,7 @@
  * and no second implementation of session start exists.
  */
 import { createSession } from '../sessions';
+import { ensureWebSessionMode } from './webPermissions';
 import { acpChatSessionController } from '../acp/chatSessionController';
 import { acpChatSessionStore } from '../acp/chatSessionStore';
 import { AppEvents } from '../constants/events';
@@ -57,6 +58,9 @@ export async function webSendPrompt(
     // Continue an EXISTING chat: same controller call the composer makes, same store, no new session and
     // no navigation. If nobody has that chat open in this tab, say so rather than quietly starting one -
     // a control that thinks it continued a chat while it opened a new one is how this whole mix-up began.
+    // The worker honours the mode the SESSION carries (server/tools.rs reads session.goose_mode), and a
+    // web session is born 'auto', which answers its own permission request. Tell it before the prompt.
+    await ensureWebSessionMode(target);
     const snapshot = acpChatSessionStore.getSnapshot(target);
     if (!snapshot) throw new Error(`chat ${target} is not open in this tab`);
     await acpChatSessionController.submitMessage(
@@ -70,6 +74,9 @@ export async function webSendPrompt(
     return target;
   }
   const session = await createSession(cwd, {});
+  // A brand-new session is 'auto' by birth; if the person chose approve, say so BEFORE the first
+  // message runs, or the first tool call of every new chat slips through unasked.
+  await ensureWebSessionMode(session.id);
   const initialMessage = { msg: text, images } as { msg: string; images: never[] };
 
   window.dispatchEvent(new CustomEvent(AppEvents.SESSION_CREATED, { detail: { session } }));

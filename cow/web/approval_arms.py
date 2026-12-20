@@ -150,6 +150,21 @@ class ApprovalArms:
         self.note('permission-hook-refuses-an-unknown-mode', 'rejected' in bad_mode,
                   f'setMode(turbo)={bad_mode[:120]!r}')
 
+        # A live ACP session keeps the mode it was BORN with (goose_mode is captured at session/new), so
+        # arming a tool and switching mode only takes effect for the NEXT session. Reload the page: it
+        # re-handshakes, and the first chat after this is created on a session that reads approve.
+        reloaded = 'unknown'
+        try:
+            self.cdp.send('Page.navigate', {'url': 'about:blank'})
+            time.sleep(1)
+            self.cdp.send('Page.navigate', {'url': self.home})
+            time.sleep(4)
+            reloaded = 'navigated'
+        except Exception as e:
+            reloaded = f'{type(e).__name__}: {e!r}'[:70]
+        self.note('permission-arm-changes-get-a-fresh-session', reloaded == 'navigated',
+                  f'reload={reloaded} (goose_mode is captured at session/new, so the page must re-dial)')
+
         a1 = self.approval_attempt(f'echo PERMOK-{stamp}-$((6*7))', f'PERMOK-{stamp}-42')
         clicked = self.click_approval('tool-approval-allow-once') if a1['card'].get('card') else 'no card'
         ran = self.body_has(f'PERMOK-{stamp}-42') if clicked == 'clicked' else False
