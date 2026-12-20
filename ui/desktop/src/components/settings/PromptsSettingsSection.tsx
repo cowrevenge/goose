@@ -12,6 +12,7 @@ import { Button } from '../ui/button';
 import { AlertTriangle, RotateCcw, ArrowLeft } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { defineMessages, useIntl } from '../../i18n';
+import { templateProblems, usedWhenFor, type TemplateProblem } from './promptGuide';
 
 const i18n = defineMessages({
   failedToLoadPrompts: {
@@ -80,9 +81,12 @@ const i18n = defineMessages({
     id: 'promptsSettings.editPromptTitle',
     defaultMessage: 'Edit: {name}',
   },
+  usedWhenLabel: {
+    id: 'promptsSettings.usedWhenLabel',
+    defaultMessage: 'Used when:',
+  },
   customized: {
-    id: 'promptsSettings.customized',
-    defaultMessage: 'Customized',
+    id: 'promptsSettings.customized',    defaultMessage: 'Customized',
   },
   templateTip: {
     id: 'promptsSettings.templateTip',
@@ -131,6 +135,9 @@ export default function PromptsSettingsSection() {
   const [promptData, setPromptData] = useState<PromptContent | null>(null);
   const [content, setContent] = useState('');
   const [hasChanges, setHasChanges] = useState(false);
+  // what stopped the last Save (empty when nothing is wrong). Kept in state, not a toast alone, because a
+  // toast disappears while the broken template is still on the screen.
+  const [saveProblems, setSaveProblems] = useState<TemplateProblem[]>([]);
 
   const fetchPrompts = useCallback(async () => {
     try {
@@ -188,6 +195,15 @@ export default function PromptsSettingsSection() {
 
   const handleSave = async () => {
     if (!selectedPrompt) return;
+    // validate BEFORE the write. acpSavePrompt writes the file with no check, and this file is sent to the
+    // model on every chat - a template with an unbalanced {{ is not a bad save, it is an outage for whoever
+    // starts a chat next, discovered at the worst possible moment (a spinner that never ends).
+    const problems = templateProblems(content);
+    setSaveProblems(problems);
+    if (problems.length) {
+      toast.error(problems[0].message);
+      return;
+    }
     try {
       await acpSavePrompt(selectedPrompt, content);
       toast.success(intl.formatMessage(i18n.promptSaved));
@@ -288,12 +304,31 @@ export default function PromptsSettingsSection() {
           </CardHeader>
           <CardContent className="px-4 space-y-4 flex flex-col h-full">
             <div className="text-sm text-text-secondary bg-background-secondary p-3 rounded-lg">
+              {/* 'Used when:' - the list shows a NAME and nothing about when goose reaches for it, so a
+                  person editing `system` and a person editing `session_name` are both guessing. The risk is
+                  not cosmetic: a broken `system` template changes every chat that starts after it. */}
+              {usedWhenFor(selectedPrompt) && (
+                <p className="text-xs mb-2" data-testid="prompt-used-when">
+                  <span className="font-medium">{intl.formatMessage(i18n.usedWhenLabel)}</span>{' '}
+                  {usedWhenFor(selectedPrompt)}
+                </p>
+              )}
               <p>
                 {intl.formatMessage(i18n.templateTip, {
                   extensionsExample: '{{ extensions }}',
                   forExample: '{% for item in list %}',
                 })}
               </p>
+              {/* the reasons a Save was refused, still on screen after the toast is gone */}
+              {saveProblems.length > 0 && (
+                <ul className="mt-2 text-red-500 space-y-1" data-testid="prompt-problems" role="alert">
+                  {saveProblems.map((p) => (
+                    <li key={p.kind} data-testid={`prompt-problem-${p.kind}`}>
+                      {p.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             <div className="space-y-2 flex-1 flex flex-col min-h-0">
@@ -315,7 +350,7 @@ export default function PromptsSettingsSection() {
               <textarea
                 value={content}
                 className="w-full flex-1 min-h-[500px] border rounded-md p-3 text-sm font-mono resize-y bg-background-primary text-text-primary border-border-primary focus:outline-none focus:ring-2 focus:ring-blue-500"
-                onChange={(e) => setContent(e.target.value)}
+                onChange={(e) => { setContent(e.target.value); setSaveProblems([]); }}
                 placeholder={intl.formatMessage(i18n.enterPromptContent)}
                 spellCheck={false}
               />

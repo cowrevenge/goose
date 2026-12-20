@@ -18,6 +18,7 @@ import {
   Keyboard,
   HardDrive,
   KeyRound,
+  LibraryBig,
 } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import ChatSettingsSection from './chat/ChatSettingsSection';
@@ -32,6 +33,8 @@ import BackButton from '../ui/BackButton';
 import { useNavigationContext } from '../Layout/NavigationContext';
 import { WEB } from '../../web/webFlags';
 import { TeamModelsPanel } from '../../web/TeamModelsPanel';
+// web: the memories page (what goose knows about the person and this chat), gated by WEB.memoriesPanel
+import { WebMemoriesPanel } from '../../web/WebMemoriesPanel';
 
 const i18n = defineMessages({
   title: {
@@ -53,6 +56,10 @@ const i18n = defineMessages({
   tabAgent: {
     id: 'settingsView.tabExternalBackend',
     defaultMessage: 'Agent',
+  },
+  tabMemories: {
+    id: 'settingsView.tabMemories',
+    defaultMessage: 'Memories',
   },
   tabPrompts: {
     id: 'settingsView.tabPrompts',
@@ -102,6 +109,7 @@ export default function SettingsView({
     chat: intl.formatMessage(i18n.tabChat),
     sharing: intl.formatMessage(i18n.tabAgent),
     prompts: intl.formatMessage(i18n.tabPrompts),
+    memories: intl.formatMessage(i18n.tabMemories),
     keyboard: intl.formatMessage(i18n.tabKeyboard),
     auth: intl.formatMessage(i18n.tabAuth),
     app: intl.formatMessage(i18n.tabApp),
@@ -238,6 +246,18 @@ export default function SettingsView({
                 <FileText className="h-5 w-5 text-text-secondary" />
                 {intl.formatMessage(i18n.tabPrompts)}
               </TabsTrigger>
+              {/* web: 'what does goose know about me, and where do I fix it' - the memory files are
+                  re-sent with every message, so they must be visible and editable here, not on the box */}
+              {WEB.memoriesPanel && (
+                <TabsTrigger
+                  value="memories"
+                  className={settingsTabClass}
+                  data-testid="settings-memories-tab"
+                >
+                  <LibraryBig className="h-5 w-5 text-text-secondary" />
+                  {intl.formatMessage(i18n.tabMemories)}
+                </TabsTrigger>
+              )}
               <TabsTrigger
                 value="keyboard"
                 className={settingsTabClass}
@@ -320,6 +340,15 @@ export default function SettingsView({
               >
                 <PromptsSettingsSection />
               </TabsContent>
+
+              {WEB.memoriesPanel && (
+                <TabsContent
+                  value="memories"
+                  className="mt-0 focus-visible:outline-none focus-visible:ring-0"
+                >
+                  <WebMemoriesPanel />
+                </TabsContent>
+              )}
 
               <TabsContent
                 value="keyboard"

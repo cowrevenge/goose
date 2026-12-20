@@ -101,6 +101,13 @@ export const WEB = {
   blankAuthSettings: IS_WEB,
   useTeamModels: IS_WEB,
   /**
+   * Settings > Memories. The memory files live in OUR homes tree on the box and the
+   * caps are the backend's numbers, so the page that edits them belongs to the web surface;
+   * Desktop's memories are local to that machine. Staff need to SEE what is sent with every
+   * message, or a stale memory is unsolvable.
+   */
+  memoriesPanel: IS_WEB,
+  /**
    * Extensions: staff DO need this page - which tools their agent has is the whole job (shell, files,
    * memory) - so the nav item, the route and the two toggle sections stay. What a browser cannot do is
    * add an MCP server of its own: that means a command line on the machine running goose, and the

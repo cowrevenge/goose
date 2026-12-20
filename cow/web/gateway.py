@@ -60,12 +60,14 @@ WORKERS = {}                  # user -> dict(proc, port, key, home, started)
 LAST_FORWARD = []              # what we actually sent to a worker - see /gateway/debug-forwarded
 THINK_STAMPS = []              # the last enable_thinking decisions - see /gateway/debug-thinking
 RPC_STAMPS = []                # the last ACP methods the browser asked the worker for - /gateway/debug-rpc
+MEMORY_STAMPS = []             # the last memory blocks written for a chat - /gateway/debug-memories
 SESSION_EFFORT = {}            # (user, sessionId) -> thinking_effort the human picked by hand
 STATE_EFFORT = {}              # profile -> the level profiles.yaml says to start on (thinking-derived)
 USER_EFFORT = {}               # user -> their last picked level; a NEW chat must keep honouring it
 LOCK = threading.Lock()
 STATE = {'goose': '', 'homes': '', 'public_origin': '', 'static': '', 'extra_env': {},
          'profiles': {}, 'thinking': {}, 'pids': [], 'chat_folders': True,
+         'memories': True,
          'profiles_path': '', 'profiles_mtime': 0.0, 'profiles_check': 0.0,
          'profiles_default': None}
 
@@ -323,6 +325,237 @@ Rules for that block:
 '''
 
 
+# ------------------------------------------------------------------ memories (person + per chat)
+#
+# His spec (pasted 20 Dec, [all]): memories/user.md carries what goose knows about the PERSON, and
+# memories/chats/<session_id>.md what it knows about ONE chat; both are read FROM DISK EVERY TURN and put in
+# front of the model as <user_memory> / <chat_memory>; memory_rules.md says when to write. Two of those words
+# decide where the code goes on this surface:
+#   - 'every turn' - goose loads the working directory's hints file on every prompt build
+#     (crates/goose/src/agents/prompt_manager.rs:90 with_hints -> load_hint_files(working_dir, ...)), and the
+#     chat's cwd IS its own folder (chat_new_session). So rewriting <chat folder>/AGENTS.md as the prompt
+#     leaves the tab injects that chat's memory for THAT turn, from disk, with no restart and no Rust build.
+#     The per-home copy is the same trick for the person file: goose reads <home>/config/AGENTS.md as a global
+#     hint (hints/load_hints.rs:241 Paths::in_agents_home_dir), which is how the commands rule already gets in.
+#   - 'the PERSON, not the profile' - a staff member's chats live under homes/<user>, while the worker runs
+#     with GOOSE_PATH_ROOT=homes/<user>__<profile>. Memories therefore live in the PERSON's tree and are
+#     LINKED into each profile home (the same shape as link_shared_sessions for data/sessions), so switching
+#     Fast -> Deep does not amnesia the person.
+#
+# The caps are the other half of the spec (8 KB person, 4 KB chat) and they are enforced on the WRITE path in
+# backend.py (/api/memories), where an over-cap save is an ERROR and never a silent cut.
+MEMORY_USER_CAP = 8192
+MEMORY_CHAT_CAP = 4096
+MEMORY_RULES_CAP = 4096
+MEMORY_FILENAME_USER = 'user.md'
+MEMORY_DIR_CHATS = 'chats'
+MEMORY_FILENAME_RULES = 'memory_rules.md'
+MEMORY_FILE_MARKER = '# written by cow/web/gateway.py (memory)'
+MEMORY_SECTION_MARKER = '# memory (cow/web/gateway.py)'
+
+MEMORY_BLOCK_USER = 'user_memory'
+MEMORY_BLOCK_CHAT = 'chat_memory'
+MEMORY_RULES_DEFAULT = """# When to write a memory
+
+Write a memory when it would be STUPID to ask the same thing twice. Anything else is noise.
+
+- `user.md` (the person): their name, role, machines, standing preferences, decisions they have already
+  made, the words they use for things. Never a one-off question.
+- `chats/<session_id>.md` (this chat): the task, the state of it, what was tried and failed, the next action.
+  This file is thrown away with the chat, so be specific and be short.
+- Write after the exchange that taught you the thing, not at the end of the session - a memory saved late is
+  a memory lost to a closed tab.
+- Keep the file as short bullet lines. It is re-sent to the model every turn, so every line costs attention.
+- If the file is full, the save is REFUSED with an error. Delete or shorten something; do not let the tail be
+  cut silently.
+"""
+
+
+def memories_root(user):
+    """homes/<user>/memories - the PERSON's memory, shared by every profile home of theirs."""
+    return os.path.join(STATE['homes'], user, 'memories')
+
+
+def chat_memory_dir(user, sid):
+    return os.path.join(memories_root(user), MEMORY_DIR_CHATS)
+
+
+def chat_memory_path(user, sid):
+    safe = _safe_sid(sid)
+    if not safe:
+        return None
+    return os.path.join(memories_root(user), MEMORY_DIR_CHATS, f'{safe}.md')
+
+
+def user_memory_path(user):
+    return os.path.join(memories_root(user), MEMORY_FILENAME_USER)
+
+
+def memory_rules_path(user):
+    return os.path.join(memories_root(user), MEMORY_FILENAME_RULES)
+
+
+def read_memory_file(path, cap=0):
+    """The bytes of a memory file, or '' when absent. A file that cannot be read is '' with a log line:
+    a memory that will not load must not take a chat down, and it must not look like an empty memory."""
+    if not path:
+        return ''
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        return ''
+    except OSError as e:
+        log(f'memory unreadable {path}: {e!r}')
+        return ''
+    if cap and len(text.encode('utf-8')) > cap:
+        # never a silent cut on the READ path either: say so, so a person can go shorten the file
+        return text[:cap] + f'\n... (truncated: the file is over {cap} bytes - shorten it)\n'
+    return text
+
+
+def ensure_memory_files(user):
+    """Create the person's memories tree, and seed memory_rules.md once. Ours to write, never to own: a rules
+    file a human edited (no marker) is left exactly as they left it, same policy as ensure_agents_rules."""
+    out = {'root': memories_root(user)}
+    try:
+        os.makedirs(os.path.join(memories_root(user), MEMORY_DIR_CHATS), exist_ok=True)
+        rules = memory_rules_path(user)
+        if not os.path.isfile(rules):
+            with open(rules, 'w', encoding='utf-8') as fh:
+                fh.write(MEMORY_FILE_MARKER + '\n' + MEMORY_RULES_DEFAULT)
+            out['rules_seeded'] = True
+        else:
+            out['rules_seeded'] = False
+        return out
+    except OSError as e:
+        log(f'memory tree unavailable for {user}: {e!r}')
+        out['error'] = repr(e)[:120]
+        return out
+
+
+def link_person_memories(home, user):
+    """Point a profile home's memories/ at the person's, so the memory does not change when the model does."""
+    shared = memories_root(user)
+    own = os.path.join(home, 'memories')
+    try:
+        os.makedirs(shared, exist_ok=True)
+        if home == os.path.join(STATE['homes'], user):
+            return False                      # that IS the person's tree
+        if os.path.islink(own):
+            return False
+        if os.path.isdir(own):
+            import shutil as _sh
+            backup = own + '.was-a-dir'
+            if os.path.exists(backup):
+                _sh.rmtree(backup)
+            os.rename(own, backup)
+            log(f'moved {own} aside to {backup} to share memories across profiles')
+        os.symlink(shared, own)
+        log(f'{home}/memories -> {shared}')
+        return True
+    except OSError as e:
+        # a worker must still start if the convenience fails; it just keeps its own memories that way
+        log(f'WARNING: could not share memories for {home} ({e!r})')
+        return False
+
+
+def inject_memories(user, folder, sid):
+    """Put the memory where goose reads it on EVERY turn: the chat's own AGENTS.md.
+
+    Why a file and not the prompt body: goose builds the system prompt per turn and reads the working
+    directory's context files as it does (crates/goose/src/agents/prompt_manager.rs:227 with_hints ->
+    hints/load_hints.rs:160 load_hint_files over get_context_filenames() = .goosehints + AGENTS.md). The
+    chat's cwd IS its own folder (chat_new_session), so <chat folder>/AGENTS.md is read on THAT chat's next
+    prompt and never on another chat's - which is the per-chat scope the spec asks for, with no restart and
+    no Rust build to wait for. The person block travels in the same file (it is the PERSON's memory and it
+    belongs to every one of their chats), and the rules go with it so the model knows when to write.
+
+    Returns a small dict for the log line, so a control can prove the bytes went in instead of trusting that
+    the code path ran.
+    """
+    out = {'user_bytes': 0, 'chat_bytes': 0, 'file': None}
+    if not folder:
+        out['skipped'] = 'no chat folder'
+        return out
+    try:
+        ensure_memory_files(user)
+        rules = read_memory_file(memory_rules_path(user), MEMORY_RULES_CAP).strip()
+        user_text = read_memory_file(user_memory_path(user), MEMORY_USER_CAP).strip()
+        chat_text = read_memory_file(chat_memory_path(user, sid), MEMORY_CHAT_CAP).strip()
+        blocks = []
+        if rules:
+            blocks.append('## Memory rules' + chr(10) + chr(10) + rules)
+        # ...and WHERE, because the files are not in this chat's working directory and a model with no
+        # address will invent one - a guessed path is a memory nobody can ever find again. Only when there
+        # is a memory story at all: a chat with no rules, no person file and no chat file gets no section
+        # (that is what the 'take our section OUT' path below is for).
+        chat_path = chat_memory_path(user, sid)
+        if rules or user_text or chat_text:
+            blocks.append(chr(10).join([
+            '## Where to write a memory',
+            '',
+            '- About this person: `' + str(user_memory_path(user)) + '` (cap '
+            + str(MEMORY_USER_CAP) + ' bytes)',
+            '- About THIS chat: `' + str(chat_path) + '` (cap ' + str(MEMORY_CHAT_CAP) + ' bytes)',
+            '- Read the file first, then write the whole file back with your file tools. If the result would '
+            'go over the cap, shorten it - never let the tail be cut silently.',
+            '- Lines starting with `- [auto] ` are the systems own rolling note (one per turn). Leave them '
+            'or delete them; do not rewrite one into something else.',
+        ]))
+        if user_text:
+            blocks.append('<' + MEMORY_BLOCK_USER + '>' + chr(10) + user_text
+                          + chr(10) + '</' + MEMORY_BLOCK_USER + '>')
+            out['user_bytes'] = len(user_text.encode('utf-8'))
+        if chat_text:
+            blocks.append('<' + MEMORY_BLOCK_CHAT + '>' + chr(10) + chat_text
+                          + chr(10) + '</' + MEMORY_BLOCK_CHAT + '>')
+            out['chat_bytes'] = len(chat_text.encode('utf-8'))
+        path = os.path.join(folder, AGENTS_RULES_FILENAME)
+        if not blocks:
+            # nothing to say: take OUR section OUT rather than leaving a stale one behind - a memory the
+            # person deleted must stop being injected on the very next turn
+            out['file'] = _write_memory_md(path, '')
+            return out
+        out['file'] = _write_memory_md(path, chr(10).join(blocks))
+        return out
+    except OSError as e:
+        log(f'memory inject skipped user={user} ({e!r})')
+        out['error'] = repr(e)[:120]
+        return out
+
+
+def _write_memory_md(path, body):
+    """Write (or clear) OUR section inside an AGENTS.md, leaving anyone else's text alone.
+
+    Two writers can share this file: the chat's human may keep their own AGENTS.md and goose may write one.
+    So our section is delimited by a marker and everything before it is preserved verbatim; with no marker
+    and content that is not ours, we do not touch it and SAY so - losing a person's rules file to our
+    convenience is the kind of bug that ends a rollout.
+    """
+    try:
+        now = ''
+        if os.path.isfile(path):
+            with open(path, encoding='utf-8', errors='replace') as fh:
+                now = fh.read()
+        head, sep, _tail = now.partition(MEMORY_SECTION_MARKER)
+        if not sep and now.strip() and not now.startswith(AGENTS_RULES_MARKER):
+            return 'human-owned'
+        new = head.rstrip() + ((chr(10) + chr(10) + MEMORY_SECTION_MARKER + chr(10) + body) if body else '')
+        new = (new + chr(10)) if new else ''
+        if new == now:
+            return 'same'
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f'{path}.tmp.{os.getpid()}'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            fh.write(new)
+        os.replace(tmp, path)
+        return f'{len(new)} bytes'
+    except OSError as e:
+        log(f'memory file skipped {path}: {e!r}')
+        return f'error {type(e).__name__}'
+
+
 def provision_home(home, spec, user=None, profile=None):
     """Give a fresh goose home the tools staff need, so 'run a command' is a real tool call.
 
@@ -457,6 +690,7 @@ def worker_for(user, env_extra=None, key=None, home=None, profile=None):
         os.makedirs(home, exist_ok=True)
         if home != os.path.join(STATE['homes'], user):
             link_shared_sessions(home, user)
+            link_person_memories(home, user)   # memories are the person's, not the profile's
         provision_home(home, STATE.get('provision') or {}, user=user, profile=profile)
         ensure_agents_rules(home)   # the command-format rule goose sends with every request
         port = free_port()
@@ -949,6 +1183,112 @@ def chat_note_prompt(user, params):
     return chat_remember(user, sid, folder, 'prompt', profile)
 
 
+MEMORY_AUTOCAPTURE_LINES = 40                           # one line per turn, newest last
+MEMORY_AUTO_PREFIX = '- [auto] '
+
+
+def memory_autocapture_on():
+    """The switch, read at call time so an operator can flip it in the environment file and restart - and so
+    a control can prove the OFF path without editing code."""
+    return os.environ.get('COWWEB_MEMORY_AUTOCAPTURE', 'on').strip().lower() not in (
+        'off', '0', 'no', 'false')
+
+
+def _prompt_text_of(params):
+    """The human's own text out of an ACP session/prompt, joined. A prompt can also carry resource links and
+    images, so anything that is not a text block is skipped rather than stringified."""
+    try:
+        blocks = (params or {}).get('prompt') or []
+        return ' '.join(str(b.get('text') or '') for b in blocks
+                        if isinstance(b, dict) and b.get('type') in (None, 'text'))
+    except Exception:
+        return ''
+
+
+def note_turn_memory(user, sid, prompt_text):
+    """Auto-capture one turn into the chat's memory file. Returns a dict for the journal; never raises.
+
+    Three rules that are easy to get wrong and are asserted by arms in test_memories.py:
+      - a RETRY is not a turn: the same line twice in a row would let a flaky transport fill the file;
+      - the person's own lines outrank ours: when the file is over the chat cap, our auto-lines are dropped
+        oldest-first and their lines survive;
+      - the cap is a refusal, not a cut: if not even one line fits, the file is left as it was and the
+        journal says so, rather than silently writing a half file.
+    """
+    if not memory_autocapture_on():
+        return {'auto': 'off'}
+    text = ' '.join(str(prompt_text or '').split())
+    if len(text) < 8:
+        return {'auto': 'nothing worth keeping'}
+    path = chat_memory_path(user, sid)
+    if not path:
+        return {'auto': 'no session id'}
+    line = MEMORY_AUTO_PREFIX + text[:160] + ('...' if len(text) > 160 else '')
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        now = ''
+        if os.path.isfile(path):
+            with open(path, encoding='utf-8', errors='replace') as fh:
+                now = fh.read()
+        lines = now.splitlines()
+        auto = [l for l in lines if l.startswith(MEMORY_AUTO_PREFIX)]
+        own = [l for l in lines if not l.startswith(MEMORY_AUTO_PREFIX)]
+        if auto and auto[-1] == line:
+            return {'auto': 'same'}
+        auto = (auto + [line])[-MEMORY_AUTOCAPTURE_LINES:]
+        body_own = (chr(10).join(own) + chr(10)).encode('utf-8') if own else b''
+        if len(body_own) >= MEMORY_CHAT_CAP:
+            # their own text already fills the file: keep it, refuse to squeeze them out
+            return {'auto': 'refused (their own lines fill the cap)'}
+        room = MEMORY_CHAT_CAP - len(body_own) - 64
+        kept = []
+        used = 0
+        for l in reversed(auto):
+            cost = len((l + chr(10)).encode('utf-8'))
+            if used + cost > max(room, 0):
+                break
+            kept.insert(0, l)
+            used += cost
+        if not kept:
+            return {'auto': 'refused (no room for one more line)'}
+        body = (chr(10).join(own + kept).strip() + chr(10)) if (own or kept) else ''
+        tmp = f'{path}.tmp.{os.getpid()}'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            fh.write(body)
+        os.replace(tmp, path)
+        return {'auto': 'kept', 'lines': len(kept), 'dropped': len(auto) - len(kept),
+                'bytes': len(body.encode('utf-8'))}
+    except OSError as e:
+        log(f'auto-capture skipped user={user} session={sid}: {e!r}')
+        return {'auto': f'error {type(e).__name__}'}
+
+def note_memory(user, params):
+    """Per-turn memory hook: refresh the chat's AGENTS.md from the memory files and log what went in.
+
+    Fail-safe by design - a memory that cannot be written must never stop a prompt from reaching the model,
+    so every path here swallows its own error and the journal line is the evidence, not an exception.
+    """
+    if not chat_folders_on() or not STATE.get('memories', True):
+        return
+    try:
+        sid = params.get('sessionId')
+        folder = chat_own_folder(user, sid)
+        # capture first, then mirror: the mirror has to carry THIS turn's note, and a mirror
+        # written before the capture would be one turn stale forever.
+        got = dict(note_turn_memory(user, sid, _prompt_text_of(params)))
+        got.update(inject_memories(user, folder, sid) or {})
+        log(f'memory injected user={user} session={sid} user_bytes={got.get("user_bytes")} '
+            f'chat_bytes={got.get("chat_bytes")} file={got.get("file")} '
+            f'auto={got.get("auto")} auto_lines={got.get("lines")} '
+            + (f'skipped={got.get("skipped")}' if got.get('skipped') else '')
+            + (f' error={got.get("error")}' if got.get('error') else ''))
+        with LOCK:
+            MEMORY_STAMPS.append({'t': time.time(), 'user': user, 'session_id': sid, **got})
+            del MEMORY_STAMPS[:-60]
+    except Exception as e:
+        log(f'memory inject failed user={user}: {e!r}')
+
+
 def chat_stamp_http(user, method, path, body):
     """The HTTP /acp direction (the web client may use POST + the SSE stream instead of a websocket)."""
     if method != 'POST' or not body or not chat_folders_on():
@@ -970,6 +1310,7 @@ def chat_stamp_http(user, method, path, body):
         changed = chat_harmonise_load(user, params)
     elif m.endswith('session/prompt'):
         chat_note_prompt(user, params)
+        note_memory(user, params)
     return json.dumps(msg).encode() if changed else body
 
 
@@ -1089,6 +1430,11 @@ def ws_stamp_stream(user, profile, buf):
                 # the human picked High. (profiles.yaml still decides when nobody touched the chip.)
                 if method.endswith('session/prompt'):
                     chat_note_prompt(user, params)
+                    # the memory files are re-read from disk HERE, on the way out, so an edit made last turn
+                    # (by the model or in Settings > Memories) is in front of goose on the NEXT prompt -
+                    # 'read from disk every turn' is the spec and this is the one place on the web surface
+                    # that sees every turn.
+                    note_memory(user, params)
                 if method.endswith('session/set_config_option') and params.get('configId') == 'thinking_effort':
                     eff = str(params.get('value') or '').strip().lower()
                     sid = params.get('sessionId')
@@ -1319,6 +1665,26 @@ class Handler(BaseHTTPRequestHandler):
             # Loopback-only in practice: it names users. This is how the thinking stamp is proved
             # without reading the journal - the proof asks the same process that made the decision.
             return self._send(200, json.dumps(THINK_STAMPS[-20:], indent=2))
+        if path == '/gateway/debug-memories':
+            # What the memory layer holds for one chat, read FROM DISK at the moment you ask. A control
+            # that only read the last injection stamp could not tell 'the file is empty' from 'the write
+            # never happened', and those are different bugs in different files.
+            who = (q.get('user') or [''])[0]
+            if not safe_user(who):
+                return self._send(400, json.dumps({'error': f'bad user {who!r}'}))
+            sid = (q.get('session') or [''])[0]
+            folder = chat_own_folder(who, sid) if sid else None
+            preview = inject_memories(who, folder, sid) if folder else {'skipped': 'unknown session'}
+            with LOCK:
+                stamps = [s for s in MEMORY_STAMPS if s.get('user') == who
+                          and (not sid or s.get('session_id') == sid)][-8:]
+            return self._send(200, json.dumps({
+                'user': who, 'session_id': sid, 'folder': folder, 'preview': preview,
+                'paths': {'user': user_memory_path(who),
+                          'chat': chat_memory_path(who, sid),
+                          'rules': memory_rules_path(who)},
+                'caps': {'user': MEMORY_USER_CAP, 'chat': MEMORY_CHAT_CAP},
+                'stamps': stamps}, indent=2))
         if path == '/gateway/debug-rpc':
             # What the browser actually asked the worker for (thinking_effort, an extension switch, a
             # loop). The control asserts on this instead of trusting that a rendered button works.
