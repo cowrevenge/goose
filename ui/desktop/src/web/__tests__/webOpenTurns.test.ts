@@ -4,8 +4,9 @@
  * The behaviour being protected is small but user-visible: hit F5 while goose is answering, and the page must
  * still say 'goose is working on it' (measured otherwise: reopened=True, answer_landed=True, waited_again=False).
  * The claims worth testing are the conservative ones - that we only borrow the Streaming state when the store
- * is Idle, that we give it back when the gateway stops reporting the turn or the transcript grows, and that a
- * broken lookup degrades to a string instead of throwing into a chat view that otherwise works.
+ * is Idle, that we hand it back when the gateway stops reporting the turn or a LIVE prompt attempt appears in
+ * this page (not merely when text arrives: after an F5 nothing else owns the state), and that a broken lookup
+ * degrades to a string instead of throwing into a chat view that otherwise works.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -192,15 +193,34 @@ describe('web open turns (the F5 mid-turn state)', () => {
     expect(setChatState).toHaveBeenLastCalledWith('chatA', ChatState.Idle);
   });
 
-  it('when the transcript grows we stop claiming, and do not stamp Idle over a live stream', async () => {
+  it('text arriving does NOT end the claim when this page has no live attempt (the F5 case)', async () => {
+    // Measured on the box: we claimed and then released on 'the transcript grew', which after an F5 deleted
+    // the only spinner while the answer was still streaming. Growth is not ownership.
     route({ openTurns: [['staff01', 'chatA', 3]] });
     await syncWebOpenTurns('chatA');
     getSnapshot.mockReturnValue({
-      chatState: ChatState.Streaming,
+      chatState: ChatState.Idle,
       messages: [{ role: 'user' }, { role: 'assistant', content: 'partial' }],
+      activePromptAttemptId: null,
     });
     const out = await syncWebOpenTurns('chatA');
-    expect(out).toContain('answer arriving');
+    expect(out).toContain('still open');
+    expect(setChatState).toHaveBeenLastCalledWith('chatA', ChatState.Thinking);
+    expect(setChatState).not.toHaveBeenCalledWith('chatA', ChatState.Idle);
+  });
+
+  it('a LIVE prompt attempt in this page owns the waiting state, so we stand down', async () => {
+    route({ openTurns: [['staff01', 'chatA', 3]] });
+    await syncWebOpenTurns('chatA');
+    expect(claimListeners.length).toBe(1);
+    getSnapshot.mockReturnValue({
+      chatState: ChatState.Streaming,
+      messages: [{ role: 'user' }, { role: 'assistant', content: 'partial' }],
+      activePromptAttemptId: 'attempt-1',
+    });
+    const out = await syncWebOpenTurns('chatA');
+    expect(out).toContain('stood down');
+    expect(claimListeners.length).toBe(0);            // we stopped listening, the store owns it now
     expect(setChatState).not.toHaveBeenCalledWith('chatA', ChatState.Idle);
   });
 

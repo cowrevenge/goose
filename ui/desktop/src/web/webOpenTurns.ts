@@ -28,7 +28,6 @@ const WATCH_MS = 3000;
 const MAX_WATCH_MS = 180000;
 const running = new Map<string, number>();   // session id -> we claimed the waiting state at this time
 const pending = new Map<string, number>();   // session id -> refused at this time, retrying while open
-const counts = new Map<string, number>();    // session id -> message count when we started watching
 const unwatch = new Map<string, () => void>();  // session id -> store unsubscribe
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -74,15 +73,6 @@ export async function fetchOpenTurns(sessionId?: string): Promise<Array<[string,
   return Array.isArray(j.open_turns) ? j.open_turns : [];
 }
 
-function messageCount(sid: string): number {
-  try {
-    const snap = acpChatSessionStore.getSnapshot(sid) as { messages?: unknown[] } | undefined;
-    return Array.isArray(snap?.messages) ? (snap as { messages: unknown[] }).messages.length : 0;
-  } catch {
-    return 0;
-  }
-}
-
 function stateOf(sid: string): ChatState | undefined {
   try {
     const snap = acpChatSessionStore.getSnapshot(sid) as { chatState?: ChatState } | undefined;
@@ -96,7 +86,6 @@ function stateOf(sid: string): ChatState | undefined {
 function drop(sid: string): void {
   running.delete(sid);
   pending.delete(sid);
-  counts.delete(sid);
   const off = unwatch.get(sid);
   unwatch.delete(sid);
   try {
@@ -194,11 +183,19 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
         } catch { /* the store owns its own state; we only helped */ }
         return remember(sid, 'cleared');
       }
-      if (messageCount(sid) !== (counts.get(sid) ?? 0)) {
-        // the transcript grew: the answer is arriving under the re-attached stream, so our borrowed state
-        // has done its job - hand it back rather than sit on it.
+      let attempt: unknown = null;
+      try {
+        attempt = (acpChatSessionStore.getSnapshot(sid) as { activePromptAttemptId?: unknown } | undefined)
+          ?.activePromptAttemptId;
+      } catch { /* the store owns its own state */ }
+      if (attempt) {
+        // a LIVE prompt attempt in this page owns the waiting state and paints it properly, so stand down.
+        // This - NOT 'the transcript grew' - is the honest hand-back: after an F5 there is no attempt here,
+        // and releasing on growth deleted the only spinner while the answer was still arriving (measured:
+        // 'marked streaming (age 4s)' then 'answer arriving, stopped claiming' three seconds later, and the
+        // control saw no waiting state at all). Text appearing is not a reason to say 'nothing is running'.
         drop(sid);
-        return remember(sid, 'answer arriving, stopped claiming');
+        return remember(sid, 'a live attempt owns it, stood down');
       }
       if (state === undefined || state === ChatState.Idle) {
         // something stamped Idle under us (finishSessionLoad); claim again rather than let the page lie
@@ -224,7 +221,6 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
     }
     running.set(sid, Date.now());
     pending.delete(sid);
-    counts.set(sid, messageCount(sid));
     // Listen BEFORE the set so the first notification after it cannot be the last one we see.
     watch(sid);
     // the state a live turn uses, which is what makes BaseChat draw LoadingGoose
@@ -258,7 +254,6 @@ export function installWebOpenTurns(): void {
 export function resetWebOpenTurnsForTests(): void {
   running.clear();
   pending.clear();
-  counts.clear();
   for (const off of unwatch.values()) {
     try {
       off();

@@ -153,6 +153,33 @@ def main():
     note('and that arm CAN say no', ('/api/open-turns-BOGUS' in src) is False,
          'a bogus path must not be found in the same file')
 
+    # ---- the gateway must CLOSE a turn, or the page has no honest way to stop claiming
+    G.TURN_OPEN.clear()
+    G.PROMPT_IDS.clear()
+    G.mark_turn_open('staff01', {'sessionId': 'chatA'}, {'id': 7, 'method': 'session/prompt'})
+    note('a prompt with an id is outstanding', G.open_turn_for('staff01', 'chatA') is not None,
+         str(getattr(G, 'PROMPT_IDS', {})))
+    note('a notification is not an answer',
+         G.close_turn_on_response('staff01', {'method': 'session/update',
+                                              'params': {'sessionId': 'chatA'}}) is False
+         and G.open_turn_for('staff01', 'chatA') is not None)
+    note('a response for a different id does not close it',
+         G.close_turn_on_response('staff01', {'id': 8, 'result': {}}) is False
+         and G.open_turn_for('staff01', 'chatA') is not None)
+    note('the prompt-s own response closes the turn',
+         G.close_turn_on_response('staff01', {'id': 7, 'result': {}}) is True
+         and G.open_turn_for('staff01', 'chatA') is None,
+         f'ids={dict(G.PROMPT_IDS)}')
+    note('someone else-s response cannot close it',
+         (lambda: (G.mark_turn_open('staff01', {'sessionId': 'chatB'}, {'id': 9}),
+                   G.close_turn_on_response('erina', {'id': 9, 'result': {}}) is False,
+                   G.open_turn_for('staff01', 'chatB') is not None))()[-1])
+    note('a junk response frame does not raise',
+         G.close_turn_on_response('staff01', 'not a dict') is False
+         and G.close_turn_on_response(None, {'id': 1}) is False)
+    G.TURN_OPEN.clear()
+    G.PROMPT_IDS.clear()
+
     G.TURN_OPEN.clear()
     bad = [c[0] for c in checks if not c[1]]
     print('=' * 60)

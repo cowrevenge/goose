@@ -1325,10 +1325,17 @@ def note_turn_memory(user, sid, prompt_text):
 # stale entry would strand a spinner over a finished answer, which is worse than showing no spinner.
 TURN_OPEN = {}
 TURN_OPEN_TTL = 600            # seconds; older than this we stop claiming the turn is running
+PROMPT_IDS = {}                # (user, sessionId) -> JSON-RPC ids still owed a response
 
 
-def mark_turn_open(user, params):
-    """Record that this chat has a prompt in flight. Never raises - it is on the prompt path."""
+def mark_turn_open(user, params, msg=None):
+    """Record that this chat has a prompt in flight. Never raises - it is on the prompt path.
+
+    The request id is remembered too, because the only honest way to STOP saying 'still running' is to see
+    the answer. Without it the sole exit was the 600s TTL, a browser that trusted us would strand a spinner
+    for ten minutes on a finished answer, and the page had learned to release early instead - which then
+    deleted the spinner mid-stream (measured from window.__gooseWebOpenTurnsLog).
+    """
     try:
         if not user or not isinstance(params, dict):
             return
@@ -1336,11 +1343,51 @@ def mark_turn_open(user, params):
         if not sid:
             return
         TURN_OPEN[(user, sid)] = time.time()
+        # the id comes from the parsed frame, never from params: params is RELAYED to the worker and an
+        # invented key there would be a protocol surprise we have no business adding.
+        rid = msg.get('id') if isinstance(msg, dict) else None
+        if rid is not None:
+            key = (user, sid)
+            ids = PROMPT_IDS.setdefault(key, set())
+            ids.add(str(rid))
+            # bounded like the table itself: a response that never arrives must not grow a set forever
+            if len(ids) > 32:
+                PROMPT_IDS[key] = set(list(ids)[-32:])
         # keep the table small no matter how many chats a person opens
         for k in [k for k, t in TURN_OPEN.items() if time.time() - t > TURN_OPEN_TTL * 3]:
             TURN_OPEN.pop(k, None)
     except Exception as e:
         log(f'WARNING: open-turn note failed user={user} ({e!r})')
+
+
+def close_turn_on_response(user, obj):
+    """Clear the outstanding-turn entry when the prompt's OWN response comes back. True if we closed one.
+
+    A response is a frame with an 'id' and no 'method' - a notification has a method and is the model
+    talking, not the answer. The id must be one we recorded for THAT chat, so a reply to somebody else's
+    request cannot close our turn (and a page that keeps asking must not believe a finished answer).
+    """
+    try:
+        if not user or not isinstance(obj, dict) or 'method' in obj:
+            return False
+        rid = obj.get('id')
+        if rid is None:
+            return False
+        sid = str((obj.get('params') or {}).get('sessionId') or '')[:80] if isinstance(obj.get('params'), dict) else ''
+        keys = [(user, sid)] if sid else [k for k in PROMPT_IDS if k[0] == user]
+        hit = False
+        for k in keys:
+            ids = PROMPT_IDS.get(k)
+            if not ids or str(rid) not in ids:
+                continue
+            ids.discard(str(rid))
+            if not ids:
+                PROMPT_IDS.pop(k, None)
+            TURN_OPEN.pop(k, None)
+            hit = True
+        return hit
+    except Exception:
+        return False
 
 
 def open_turn_for(user, sid):
@@ -1403,7 +1450,7 @@ def chat_stamp_http(user, method, path, body):
         changed = chat_harmonise_load(user, params)
     elif m.endswith('session/prompt'):
         chat_note_prompt(user, params)
-        mark_turn_open(user, params)
+        mark_turn_open(user, params, msg)
         note_memory(user, params)
     return json.dumps(msg).encode() if changed else body
 
@@ -1535,7 +1582,7 @@ def ws_stamp_stream(user, profile, buf):
                     # (by the model or in Settings > Memories) is in front of goose on the NEXT prompt -
                     # 'read from disk every turn' is the spec and this is the one place on the web surface
                     # that sees every turn.
-                    mark_turn_open(user, params)
+                    mark_turn_open(user, params, msg)
                     note_memory(user, params)
                 if method.endswith('session/set_config_option') and params.get('configId') == 'thinking_effort':
                     eff = str(params.get('value') or '').strip().lower()
