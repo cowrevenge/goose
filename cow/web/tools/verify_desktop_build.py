@@ -62,9 +62,27 @@ def main():
         print(f'  [{"OK" if hit else "MISSING"}] {needle.decode()!r:34s} {why}')
         if not hit:
             bad.append(needle.decode())
-    m = re.search(rb'"commit":"([0-9a-f]{6,40})"', b)
-    t = re.search(rb'"builtAt":"([^"]+)"', b)
-    print(f"  stamp commit={m.group(1).decode() if m else '?'} builtAt={t.group(1).decode() if t else '?'}")
+    # vite's define emits a JS object literal (unquoted keys), not JSON, so accept both shapes - and treat a
+    # missing stamp as a FAILURE: 'the About menu says which build it is' is a requirement, not a nice-to-have.
+    m = re.search(rb'commit\W{0,4}([0-9a-f]{7,40})', b)
+    t = re.search(rb'builtAt\W{0,4}([\w:.T+-]{8,60})', b)
+    commit = m.group(1).decode() if m else ''
+    built = t.group(1).decode() if t else ''
+    print(f'  stamp commit={commit or "MISSING"} builtAt={built or "MISSING"}')
+    if not commit:
+        bad.append('build stamp commit (About menu / Settings footer have nothing to show)')
+    elif len(commit) < 7:
+        bad.append(f'build stamp commit looks truncated: {commit}')
+    else:
+        try:
+            head = subprocess.run(['git', '-C', os.path.join(DESKTOP, '..', '..'), 'rev-parse', '--short=7', 'HEAD'],
+                                  capture_output=True, text=True).stdout.strip()
+            if head and not commit.startswith(head[:7]):
+                print(f'  NOTE: packaged commit {commit[:7]} != HEAD {head} (built from an earlier tree?)')
+        except Exception as e:
+            print(f'  git compare skipped {type(e).__name__}')
+    if not built:
+        bad.append('build stamp build time (the About menu would show no date)')
     bins = os.path.join(RES, 'bin', 'goose.exe')
     print(f'  backend present: {os.path.isfile(bins)} '
           f'{os.path.getsize(bins) if os.path.isfile(bins) else 0} bytes')

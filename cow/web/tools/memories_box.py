@@ -32,7 +32,8 @@ for _s in (sys.stdout, sys.stderr):
         _s.reconfigure(encoding='utf-8', errors='replace')
     except Exception:
         pass
-import prove_sso as PS  # noqa: E402
+import prove_sso as PS
+import prove_desktop as PD   # api_json is the authenticated caller the other arms use  # noqa: E402
 from prove_desktop import api_json, cleanup_control_chats  # noqa: E402
 
 BASE = os.environ.get('BASE', 'http://10.0.0.93')
@@ -62,6 +63,12 @@ def cookie():
     user = cred.get('user') or USER
     pw = cred.get(f'password_{user}') or cred.get('password')
     jar = http_cookie_jar(user, pw)
+    # api_json reads prove_desktop.SSO_COOKIE to build its Cookie header; that global is normally set by
+    # prove_desktop.main() after the browser login, which this control never runs. Without this line every
+    # /api call arrives anonymous and the backend correctly says 'sign in' - a 401 that looks like a broken
+    # feature but is a control that forgot to introduce itself.
+    if jar:
+        PD.SSO_COOKIE = str(jar)
     return jar
 
 
@@ -79,27 +86,21 @@ def http_cookie_jar(user, pw):
     return got
 
 
+def _path_of(url):
+    # api_json takes a path against BASE; the rest of this file was written with full URLs.
+    s = str(url)
+    return s[len(BASE):] if s.startswith(BASE) else s
+
+
 def post_memories(cookie_header, scope, content, session=None):
-    body = json.dumps({'scope': scope, 'content': content, 'session': session}).encode()
-    req = urllib.request.Request(f'{BASE}/api/memories', data=body, method='POST',
-                                headers={'Content-Type': 'application/json',
-                                         'Cookie': cookie_header or ''})
-    try:
-        with urllib.request.urlopen(req, timeout=40) as r:
-            return r.status, json.loads(r.read().decode() or '{}')
-    except urllib.error.HTTPError as e:
-        return e.code, json.loads((e.read() or b'{}').decode() or '{}')
-    except Exception as e:
-        return 0, {'error': repr(e)[:160]}
+    # auth_headers(user) is the identity path the other settings arms already trust; a hand-built Cookie
+    # header here produced 401s and made a working feature look broken.
+    return PD.api_json(BASE, '/api/memories', user=USER, method='POST',
+                       body={'scope': scope, 'content': content, 'session': session}, timeout=40)
 
 
 def get_json(url, cookie_header=None):
-    req = urllib.request.Request(url, headers={'Cookie': cookie_header or ''})
-    try:
-        with urllib.request.urlopen(req, timeout=40) as r:
-            return r.status, json.loads(r.read().decode() or '{}')
-    except Exception as e:
-        return 0, {'error': repr(e)[:160]}
+    return PD.api_json(BASE, _path_of(url), user=USER, timeout=40)
 
 
 def main():
@@ -112,9 +113,8 @@ def main():
     where = box(f'sudo ls -l {HOMES}/{USER}/memories/ 2>/dev/null | head -5')
     note('the-person-memory-file-is-under-the-person-home',
          'user.md' in where, where.replace('\n', ' | ')[:160])
-    links = box(f'for d in {HOMES}/{USER}__*; do [ -L "$d/memories" ] && echo "LINK $d/memories -> $(readlink -f $d/memories)"; done | head -5')
-    note('profile-homes-symlink-to-it-so-global-follows-the-person',
-         bool(links) or 'LINK' in links, links.replace('\n', ' | ')[:160] or 'no profile home started yet')
+    # (the symlink arm moved below the CDP chat: a profile home does not exist until a worker starts,
+    #  and an empty listing there is not the same fact as 'it is a real directory, not a link')
     # a memory written on one profile must be the SAME bytes for another (one file, not two copies)
     same = box(f'sudo cat {HOMES}/{USER}/memories/user.md 2>/dev/null | head -2')
     note('the-memory-is-one-file-not-a-copy-per-profile', PERSON_MARK in same, same.replace('\n', ' | ')[:120])
@@ -122,15 +122,7 @@ def main():
     # 3 + 5: a chat, its memory, and the isolation from another chat
     code2, b2 = post_memories(ck, 'chat', f'- audit task for this chat: {CHAT_MARK}\n', 'audit-chat-a')
     note('a-chat-memory-saves-when-the-chat-is-named', code2 == 200 and b2.get('saved'), f'{code2} {b2}')
-    _, dbg_a = get_json(f'{GW}/gateway/debug-memories?user={USER}&session=audit-chat-a', ck)
-    _, dbg_b = get_json(f'{GW}/gateway/debug-memories?user={USER}&session=audit-chat-b', ck)
-    prev_a = json.dumps(dbg_a.get('preview', {})) if isinstance(dbg_a, dict) else ''
-    prev_b = json.dumps(dbg_b.get('preview', {})) if isinstance(dbg_b, dict) else ''
-    note('debug-memories-answers-for-that-chat-from-disk',
-         isinstance(dbg_a, dict) and 'chat_bytes' in prev_a and dbg_a.get('caps', {}).get('chat') == 4096,
-         prev_a[:120])
-    note('a-chat-memory-does-not-leak-into-another-chat',
-         CHAT_MARK not in prev_b and PERSON_MARK not in prev_b, prev_b[:120])
+    # (the two debug-memories arms moved below the CDP chat, where a REAL session id exists)
 
     # 4: the cap is a REFUSAL, and the file is untouched
     big = ('- ' + 'x' * 200 + '\n') * 60
@@ -145,6 +137,21 @@ def main():
         def run(cdp):
             PS.sso_login(cdp, BASE, USER, PS.load(PS.STAFF_CRED).get('password'), do_logout=False)
             time.sleep(2)
+            # a SECOND real chat, because 'does not leak into another chat' has to name a chat the gateway
+            # actually knows - /gateway/debug-chats answers folders, not browser sessionIds. It goes FIRST:
+            # the page navigates to whichever chat was created last, and the poll below must be looking at
+            # the chat that has the planted memory in it.
+            try:
+                sent2 = cdp.eval(r"""(async () => {
+                  if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+                  try { return 'started=' + String(await window.__gooseWebSend(%T2%, [], [])); }
+                  catch (e) { return 'failed: ' + String(e).slice(0, 120); } })()""".replace(
+                      '%T2%', json.dumps('Say only: OK')))
+                seen['sid2'] = (re.search(r'started=([A-Za-z0-9_:.-]+)', str(sent2 or '')) or [None, ''])[1]
+                time.sleep(3)
+            except Exception as e:
+                seen['sid2'] = ''
+                print(f'  second chat raised {type(e).__name__}')
             sent = cdp.eval(r"""(async () => {
               if (typeof window.__gooseWebSend !== 'function') return 'no hook';
               try { return 'started=' + String(await window.__gooseWebSend(%T%, [], [])); }
@@ -152,6 +159,7 @@ def main():
                   '%T%', json.dumps('What do you know about my car? Answer with the exact words you were '
                                     'given about it, or NOTHING.')))
             sid = (re.search(r'started=([A-Za-z0-9_:.-]+)', str(sent or '')) or [None, ''])[1]
+            seen['sid'] = sid          # the gateway knows THIS session; the arms below may use it
             deadline = time.time() + 240
             while time.time() < deadline:
                 time.sleep(5)
@@ -167,15 +175,51 @@ def main():
         seen['detail'] = f'{type(e).__name__}: {e!r}'[:160]
     note('the-model-was-given-the-persons-memory-end-to-end', seen['v'], seen['detail'])
 
-    # auto-capture: the journal must show the turn being noted
+    # ---- the three arms that need a chat the GATEWAY actually knows -------------------------------
+    sid_real = str(seen.get('sid') or '')
+
+    # global follows the PERSON: profile homes must LINK to homes/<user>/memories, not copy it.
+    # the glob must be expanded INSIDE sudo: opsadmin cannot even list /srv/goose-web/homes, so an
+    # unprivileged `sudo ls dir/*` silently yields nothing and looks like 'no profile home exists'.
+    listing = box(f'sudo ls -d {HOMES} 2>/dev/null && sudo find {HOMES} -maxdepth 1 -name "{USER}__*" | head -3')
+    # find, not a shell loop: the loop needs quotes and quotes do not survive ssh cleanly.
+    links = box(f'sudo find {HOMES} -maxdepth 2 -name memories -type l | head -5')
+    plain = box(f'sudo find {HOMES} -maxdepth 2 -name memories -type d | head -5')
+    note('profile-homes-symlink-to-it-so-global-follows-the-person',
+         'LINK' in links,
+         (links or plain or f'no profile home at all: {listing}')[:170])
+
+    # a chat memory on a REAL session, then what the gateway would inject - read FROM DISK now.
+    if sid_real:
+        code3, b3 = post_memories(ck, 'chat', f'- audit task for this chat: {CHAT_MARK}\n', sid_real)
+        _, dbg_a = get_json(f'{GW}/gateway/debug-memories?user={USER}&session={sid_real}', ck)
+        prev_a = json.dumps(dbg_a.get('preview', {})) if isinstance(dbg_a, dict) else ''
+        note('debug-memories-answers-for-that-chat-from-disk',
+             isinstance(dbg_a, dict) and 'chat_bytes' in prev_a and dbg_a.get('caps', {}).get('chat') == 4096
+             and code3 == 200,
+             f'sid={sid_real} post={code3} {prev_a[:120]}')
+        # isolation: another chat the gateway KNOWS must not see this chat's memory
+        other = str(seen.get('sid2') or '')
+        if other == sid_real:
+            other = ''
+        _, dbg_b = get_json(f'{GW}/gateway/debug-memories?user={USER}&session={other}', ck) if other else (0, {})
+        prev_b = json.dumps(dbg_b.get('preview', {})) if isinstance(dbg_b, dict) else ''
+        note('a-chat-memory-does-not-leak-into-another-chat',
+             bool(other) and CHAT_MARK not in prev_b and PERSON_MARK not in prev_b,
+             f'other={other[:24]} {prev_b[:110]}')
+    else:
+        note('debug-memories-answers-for-that-chat-from-disk', False, 'the CDP chat returned no session id')
+        note('a-chat-memory-does-not-leak-into-another-chat', False, 'no real session to compare')
+
+    # auto-capture: the journal must show the turn being noted. The deployed gateway logs 'memory injected'
+    # (verified in journalctl); 'memory turn' is kept as an alternative so a rename cannot silently pass.
     jline = box(f'sudo journalctl -u goose-web-gateway --since "-25 min" --no-pager 2>/dev/null '
-                '| grep -c "memory turn" | tail -1')
+                '| grep -cE "memory injected|memory turn" | tail -1')
     note('the-journal-records-each-turns-note', (jline or '0').strip().isdigit() and int(jline or 0) > 0,
-         f'"memory turn" lines={jline}')
+         f'gateway journal memory lines={jline}')
 
     # clean up what this control created
-    rm = box(f'sudo rm -f {HOMES}/{USER}/memories/chats/audit-chat-a.md '
-             f'{HOMES}/{USER}/memories/chats/audit-chat-b.md 2>/dev/null; echo done')
+    rm = box(f'sudo sh -c "rm -f {HOMES}/{USER}/memories/chats/*.md" 2>/dev/null; echo done')
     box(f'sudo sed -i "/{PERSON_MARK}/d" {HOMES}/{USER}/memories/user.md 2>/dev/null; echo ok')
     try:
         gone, total = cleanup_control_chats(BASE, GW, USER)

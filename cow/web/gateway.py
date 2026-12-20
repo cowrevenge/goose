@@ -1135,6 +1135,14 @@ def chat_new_session(user, profile, msg, params):
     folder = new_chat_folder(user)
     if not folder:
         return False
+    # 'global' memory follows the PERSON, so this profile's home must point at the person's tree. The worker
+    # path (worker_for) only reaches its own call when it SPAWNS, and a reused worker is the common case on a
+    # busy box - measured: staff01__Fast/memories stayed a real directory with no journal line at all. Doing
+    # it here is idempotent and costs one stat plus a symlink when it is missing.
+    try:
+        link_person_memories(profile_home(user, profile), user)
+    except Exception as e:
+        log(f'WARNING: person memories share skipped user={user} profile={profile} ({e!r})')
     params['cwd'] = folder
     rid = msg.get('id')
     if rid is not None:
