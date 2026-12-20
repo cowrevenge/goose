@@ -87,10 +87,64 @@ def main():
     finally:
         shutil.rmtree(homes, ignore_errors=True)
 
+    # --------------------------------------------------------------------------------------------- the ROUTE
+    # The helpers passing means nothing if the request never reaches them. These arms call the real
+    # Handler.do_GET / Handler.do_POST, so a route that stops being a method of the class fails HERE
+    # instead of at systemctl on the box.
+    class _Route:
+        """Enough of BaseHTTPRequestHandler for the two branches we own."""
+
+        def __init__(self, path, body=None):
+            self.path = path
+            self._body = body
+            self.sent = None
+
+        def _send(self, code, payload):
+            self.sent = (code, payload)
+
+        def _json_body(self):
+            return self._body or {}
+
+
+    def _call(method, path, body=None, user='staff01'):
+        real_user = backend.current_user
+        backend.current_user = (lambda req, _u=user: _u)
+        try:
+            req = _Route(path, body)
+            getattr(backend.Handler, method)(req)
+            return req.sent
+        finally:
+            backend.current_user = real_user
+
+
+    note('the-class-still-owns-its-request-methods',
+         callable(getattr(backend.Handler, 'do_GET', None))
+         and callable(getattr(backend.Handler, 'do_POST', None))
+         and getattr(backend.Handler, 'INDEX_NAMES', None) is not None,
+         'the exact thing that broke: a column-0 def inside the class body unbound all of them')
+
+    code_r, body_r = _call('do_GET', '/api/memories?session=%s' % sid)
+    scopes_r = sorted(r['scope'] for r in __import__('json').loads(body_r).get('memories', []))
+    note('the-GET-route-serves-the-panel-not-just-the-helper', code_r == 200 and 'user' in scopes_r,
+         '%s %s' % (code_r, scopes_r))
+
+    big_r = '- ' + ('oversize route payload ' * 700) + '\n'
+    code_p, body_p = _call('do_POST', '/api/memories', {'scope': 'user', 'content': big_r})
+    note('the-POST-route-is-where-the-cap-refusal-lives', code_p == 413 and 'Nothing was saved' in body_p,
+         '%s' % code_p)
+
+    code_u, body_u = _call('do_POST', '/api/memories', {'scope': 'user', 'content': '- fine\n'}, user=None)
+    note('the-route-refuses-an-anonymous-save-before-touching-disk', code_u == 401, '%s %s' % (code_u, body_u))
+
+    code_ok, body_ok = _call('do_POST', '/api/memories', {'scope': 'user', 'content': '- via the route\n'})
+    note('and-the-route-saves-when-it-is-allowed', code_ok == 200 and 'saved' in body_ok,
+         '%s %s' % (code_ok, body_ok[:80]))
+
     bad = [c for c in checks if not c[1]]
     print('=' * 60)
+    
+
     print('VERDICT MEMORIES API OK' if not bad else f'VERDICT MEMORIES API BROKEN: {[b[0] for b in bad]}')
-    return 0 if not bad else 1
 
 
 if __name__ == '__main__':

@@ -1976,6 +1976,93 @@ def resolve_user_file(user, rel):
 
 # ---------------------------------------------------------------- http surface
 
+# ---------------------------------------------------------------------------- the memories write path
+#
+# The gateway mirrors the memory files into the hint files goose reads every turn (cow/web/gateway.py,
+# inject_memories); this is the OTHER half - the place a person looks at and types. Two scopes, two caps,
+# and the caps are a REFUSAL: 'the file is full, shorten it' beats a save that quietly drops the tail,
+# because the second one teaches the person that memory cannot be trusted.
+MEMORY_SCOPES = ('user', 'chat', 'rules')
+
+
+def memory_target(user, scope, session=None):
+    """The absolute path we own for this (user, scope), or None. Never built from client text."""
+    try:
+        if scope == 'user':
+            return gateway.user_memory_path(user)
+        if scope == 'rules':
+            return gateway.memory_rules_path(user)
+        if scope == 'chat':
+            if not session:
+                return None
+            s = SESSIONS_DB.get(session)
+            if s and s.get('user') != user:
+                return None                              # not your chat, not your file
+            return gateway.chat_memory_path(user, session)
+    except Exception as e:
+        log(f'memory_target failed user={user} scope={scope}: {e!r}')
+    return None
+
+
+def memory_cap(scope):
+    return {'user': gateway.MEMORY_USER_CAP,
+            'chat': gateway.MEMORY_CHAT_CAP,
+            'rules': gateway.MEMORY_RULES_CAP}[scope]
+
+
+def memory_rows(user, session=None):
+    """What the Memories panel shows: the three files with their bytes and caps, read from disk now."""
+    out = []
+    for scope in MEMORY_SCOPES:
+        if scope == 'chat' and not session:
+            continue
+        path = memory_target(user, scope, session)
+        text = ''
+        exists = bool(path) and os.path.isfile(path)
+        if exists:
+            try:
+                with open(path, encoding='utf-8', errors='replace') as fh:
+                    text = fh.read()
+            except OSError as e:
+                log(f'memory read failed {path}: {e!r}')
+                exists = False
+        out.append({'scope': scope, 'path': os.path.relpath(path, CONFIG['homes']) if path else None,
+                    'bytes': len(text.encode('utf-8')), 'cap': memory_cap(scope),
+                    'full': len(text.encode('utf-8')) >= memory_cap(scope),
+                    'text': text, 'exists': exists})
+    return out
+
+
+def memory_save(user, scope, content, session=None):
+    """Save one memory file. Returns (http_code, body). The cap is checked on the BYTES we are about to
+    write, so what the panel shows as full is exactly what the server refuses."""
+    if scope not in MEMORY_SCOPES:
+        return 400, {'error': f'no such memory scope: {scope!r} (want one of {list(MEMORY_SCOPES)})'}
+    path = memory_target(user, scope, session)
+    if not path:
+        return 400, {'error': 'no such memory (is the chat yours, and did you name it?)'}
+    text = str(content if content is not None else '')
+    size = len(text.encode('utf-8'))
+    cap = memory_cap(scope)
+    if size > cap:
+        return 413, {'error': f'that memory is {size} bytes and the {scope} file holds {cap} - '
+                              f'shorten it or delete something. Nothing was saved.',
+                     'bytes': size, 'cap': cap, 'scope': scope}
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f'{path}.tmp.{os.getpid()}'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except OSError as e:
+        log(f'memory save failed {path}: {e!r}')
+        return 500, {'error': 'could not write that memory file'}
+    # the gateway re-mirrors on the next prompt, so an edit here is in front of the model next turn
+    log(f'memory saved user={user} scope={scope} bytes={size} path={path}')
+    return 200, {'saved': size, 'cap': cap, 'scope': scope,
+                 'applies': 'the next message in this chat'}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     server_version = 'goose-web/0.1'
@@ -2171,93 +2258,6 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 log(f'logout redirect degraded: {e}')
         return self._redirect(url, extra=cookie_for('', clear=True))
-
-# ---------------------------------------------------------------------------- the memories write path
-#
-# The gateway mirrors the memory files into the hint files goose reads every turn (cow/web/gateway.py,
-# inject_memories); this is the OTHER half - the place a person looks at and types. Two scopes, two caps,
-# and the caps are a REFUSAL: 'the file is full, shorten it' beats a save that quietly drops the tail,
-# because the second one teaches the person that memory cannot be trusted.
-MEMORY_SCOPES = ('user', 'chat', 'rules')
-
-
-def memory_target(user, scope, session=None):
-    """The absolute path we own for this (user, scope), or None. Never built from client text."""
-    try:
-        if scope == 'user':
-            return gateway.user_memory_path(user)
-        if scope == 'rules':
-            return gateway.memory_rules_path(user)
-        if scope == 'chat':
-            if not session:
-                return None
-            s = SESSIONS_DB.get(session)
-            if s and s.get('user') != user:
-                return None                              # not your chat, not your file
-            return gateway.chat_memory_path(user, session)
-    except Exception as e:
-        log(f'memory_target failed user={user} scope={scope}: {e!r}')
-    return None
-
-
-def memory_cap(scope):
-    return {'user': gateway.MEMORY_USER_CAP,
-            'chat': gateway.MEMORY_CHAT_CAP,
-            'rules': gateway.MEMORY_RULES_CAP}[scope]
-
-
-def memory_rows(user, session=None):
-    """What the Memories panel shows: the three files with their bytes and caps, read from disk now."""
-    out = []
-    for scope in MEMORY_SCOPES:
-        if scope == 'chat' and not session:
-            continue
-        path = memory_target(user, scope, session)
-        text = ''
-        exists = bool(path) and os.path.isfile(path)
-        if exists:
-            try:
-                with open(path, encoding='utf-8', errors='replace') as fh:
-                    text = fh.read()
-            except OSError as e:
-                log(f'memory read failed {path}: {e!r}')
-                exists = False
-        out.append({'scope': scope, 'path': os.path.relpath(path, CONFIG['homes']) if path else None,
-                    'bytes': len(text.encode('utf-8')), 'cap': memory_cap(scope),
-                    'full': len(text.encode('utf-8')) >= memory_cap(scope),
-                    'text': text, 'exists': exists})
-    return out
-
-
-def memory_save(user, scope, content, session=None):
-    """Save one memory file. Returns (http_code, body). The cap is checked on the BYTES we are about to
-    write, so what the panel shows as full is exactly what the server refuses."""
-    if scope not in MEMORY_SCOPES:
-        return 400, {'error': f'no such memory scope: {scope!r} (want one of {list(MEMORY_SCOPES)})'}
-    path = memory_target(user, scope, session)
-    if not path:
-        return 400, {'error': 'no such memory (is the chat yours, and did you name it?)'}
-    text = str(content if content is not None else '')
-    size = len(text.encode('utf-8'))
-    cap = memory_cap(scope)
-    if size > cap:
-        return 413, {'error': f'that memory is {size} bytes and the {scope} file holds {cap} - '
-                              f'shorten it or delete something. Nothing was saved.',
-                     'bytes': size, 'cap': cap, 'scope': scope}
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f'{path}.tmp.{os.getpid()}'
-        with open(tmp, 'w', encoding='utf-8') as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-    except OSError as e:
-        log(f'memory save failed {path}: {e!r}')
-        return 500, {'error': 'could not write that memory file'}
-    # the gateway re-mirrors on the next prompt, so an edit here is in front of the model next turn
-    log(f'memory saved user={user} scope={scope} bytes={size} path={path}')
-    return 200, {'saved': size, 'cap': cap, 'scope': scope,
-                 'applies': 'the next message in this chat'}
-
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
