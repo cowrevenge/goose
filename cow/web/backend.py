@@ -622,6 +622,90 @@ def profile_for_chat(user, sid):
     return None
 
 
+def session_model(user, sid):
+    """The model name goose recorded for this chat (sessions.model_config_json), or ''.
+
+    The chat's own record is the only thing that still knows what it is talking to once OUR binding is gone:
+    a chat the browser created over ACP never touches SESSIONS_DB, and a backend restart empties it. Measured
+    on the box: his 'Telefocal login logs summary' chat says model_name qwen3.8-27b (Deep) while the request
+    it made went to 10.58.1.2:8000 (Fast) and answered 'The model qwen3.8-27b does not exist'.
+
+    Read-only and tolerant by design - this is a hint that beats a guess, not an authority that can break a
+    chat view. mode=ro so we can never write to his sessions even by accident.
+    """
+    if not sid:
+        return ''
+    try:
+        path = _session_store_path(user)
+    except Exception:
+        return ''
+    if not path or not os.path.exists(path):
+        return ''
+    # Copy it out with its -wal/-shm and read the copy, exactly like session_row_exists (see the lesson
+    # written there): an immutable=1 read ignores goose's recent writes, and a sqlite URI built from a
+    # Windows path fails to open here while the file plainly exists. Both mistakes answer '' - a silent lie
+    # that this function would then hand to the router as 'the chat does not know its model'.
+    tmp = os.path.join(tempfile.gettempdir(),
+                       f'cowweb-sessionmodel-{os.getpid()}-{threading.get_ident()}.db')
+    try:
+        import sqlite3
+        for suffix in ('', '-wal', '-shm'):
+            if os.path.exists(path + suffix):
+                shutil.copy(path + suffix, tmp + suffix)
+            elif os.path.exists(tmp + suffix):
+                os.remove(tmp + suffix)
+        con = sqlite3.connect(tmp, timeout=3)
+        try:
+            row = con.execute('select model_config_json from sessions where id = ? limit 1',
+                              (str(sid),)).fetchone()
+        finally:
+            con.close()
+        if not row or not row[0]:
+            return ''
+        doc = json.loads(row[0])
+        return str(doc.get('model_name') or '').strip() if isinstance(doc, dict) else ''
+    except Exception as e:
+        log(f'session model lookup failed session={str(sid)[:40]} {e!r}')
+        return ''
+    finally:
+        for suffix in ('', '-wal', '-shm'):
+            try:
+                if os.path.exists(tmp + suffix):
+                    os.remove(tmp + suffix)
+            except OSError:
+                pass
+
+
+def profile_for_session_model(user, sid, prof):
+    """Fall back to what the CHAT says, not to what the person last clicked - but only where we are guessing.
+
+    Corrects only when (a) the chat's own record names a model, (b) exactly ONE profile owns that model, and
+    (c) it is not the profile we were about to serve. Anything else keeps `prof`: a chat whose model nobody
+    owns, a model shared by two profiles, or an unreadable row must not be answered with a coin flip. Callers
+    pass this only when there was no binding, so a deliberate click on the chip is never overridden.
+    """
+    model = session_model(user, sid)
+    if not model:
+        return prof
+    try:
+        profiles = gateway.STATE.get('profiles') or {}
+        owners = [n for n, env in profiles.items()
+                  if str((env or {}).get('GOOSE_MODEL') or '') == model]
+    except Exception:
+        return prof
+    if len(owners) != 1:
+        if len(owners) > 1:
+            log(f'acp-info session={str(sid)[:40]} model={model} is owned by {len(owners)} profiles; '
+                f'keeping profile={prof} rather than guessing')
+        return prof
+    want = owners[0]
+    if want == prof:
+        return prof
+    log(f'acp-info session={str(sid)[:40]} had no binding: profile={prof} by default, but the chat says '
+        f'model={model} -> serving profile={want}')
+    return want
+
+
 def reap_finished_jobs():
     """Drop job buffers that are DONE and older than job_buffer_ttl_s. Never a live job.
 
@@ -2362,7 +2446,14 @@ class Handler(BaseHTTPRequestHandler):
             if not CONFIG.get('acp_url'):
                 return self._send(503, json.dumps({'error': 'no --acp-url configured'}))
             want = (q.get('session') or [''])[0]
-            prof = profile_for_chat(user, want) or USER_PREF.get(user) or CONFIG.get('default') or ''
+            bound = profile_for_chat(user, want)
+            prof = bound or USER_PREF.get(user) or CONFIG.get('default') or ''
+            if want and not bound:
+                # No binding means we are GUESSING, and the default is not the best guess: the chat's own
+                # record still names the model it is on, and handing it a worker with someone else's model is
+                # the 404 he keeps seeing ('The model qwen3.8-27b does not exist' at Fast's host). A binding
+                # is a deliberate click, so we never override one - only the fallback.
+                prof = profile_for_session_model(user, want, prof)
             if want:
                 own = USER_PREF.get(user)
                 if own and prof and own != prof:

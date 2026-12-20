@@ -311,6 +311,73 @@ def main():
                 except Exception:
                     pass
 
+        # ---- D: when there is no binding, the chat's own record beats the account default.
+        # Measured today: his Deep chat (sessions.model_config_json qwen3.8-27b) was handed Fast's socket and
+        # answered 'The model qwen3.8-27b does not exist' at http://10.58.1.2:8000. The fallback to the person's
+        # default is what made that possible.
+        import sqlite3
+        user = 'staff01'
+        saved_profiles = dict(gateway.STATE.get('profiles') or {})
+        try:
+            gateway.STATE['profiles'] = {
+                'Fast': {'OPENAI_HOST': 'http://10.58.1.2:8000', 'GOOSE_MODEL': 'qwen4-35b-a3b'},
+                'Deep': {'OPENAI_HOST': 'http://10.58.1.1:8000', 'GOOSE_MODEL': 'qwen3.8-27b'},
+                'Twin': {'OPENAI_HOST': 'http://10.58.1.3:8000', 'GOOSE_MODEL': 'qwen3.8-27b'},
+            }
+            db = os.path.join(homes, user, 'data', 'sessions')
+            os.makedirs(db, exist_ok=True)
+            dbp = os.path.join(db, 'sessions.db')
+
+            def write_session(sid, model):
+                if os.path.exists(dbp):
+                    os.remove(dbp)
+                con = sqlite3.connect(dbp)
+                con.execute('create table sessions (id text primary key, model_config_json text)')
+                con.execute('insert into sessions values (?, ?)',
+                            (sid, None if model is None
+                             else json.dumps({'model_name': model})))
+                con.commit()
+                con.close()
+
+            def ask(sid):
+                # the exact expression the route uses, so the arm cannot drift from it
+                bound = backend.profile_for_chat(user, sid)
+                prof = bound or backend.USER_PREF.get(user) or 'Fast'
+                if sid and not bound:
+                    prof = backend.profile_for_session_model(user, sid, prof)
+                return prof
+
+            write_session('chatDeep', 'qwen3.8-27b')
+            gateway.STATE['profiles'].pop('Twin')            # exactly one owner here
+            backend.USER_PREF[user] = 'Fast'
+            note('an unbound chat goes to the model it is actually on',
+                 ask('chatDeep') == 'Deep', ask('chatDeep'))
+            note('a chat on the default profile is not moved',
+                 (write_session('chatFast', 'qwen4-35b-a3b') or ask('chatFast')) == 'Fast',
+                 ask('chatFast'))
+            gateway.STATE['profiles']['Twin'] = {
+                'OPENAI_HOST': 'http://10.58.1.3:8000', 'GOOSE_MODEL': 'qwen3.8-27b'}
+            write_session('chatAmbig', 'qwen3.8-27b')
+            note('two profiles owning that model is NO correction (we do not guess)',
+                 ask('chatAmbig') == 'Fast', ask('chatAmbig'))
+            write_session('chatUnknown', 'qwen-nope')
+            note('a model nobody owns keeps the answer we had', ask('chatUnknown') == 'Fast',
+                 ask('chatUnknown'))
+            write_session('chatNull', None)
+            note('a chat with no recorded model keeps the answer we had',
+                 ask('chatNull') == 'Fast', ask('chatNull'))
+            write_session('chatOk', 'qwen3.8-27b')
+            gateway.STATE['profiles'].pop('Twin')
+            backend.SESSIONS_DB['chatOk'] = {'user': user, 'profile': 'Fast'}
+            note('a BINDING is never overridden (it was a deliberate click)',
+                 ask('chatOk') == 'Fast', ask('chatOk'))
+            del backend.SESSIONS_DB['chatOk']
+            note('and with no session id at all we ask nobody',
+                 backend.profile_for_session_model(user, '', 'Fast') == 'Fast')
+        finally:
+            backend.SESSIONS_DB.pop('chatOk', None)
+            gateway.STATE['profiles'] = saved_profiles
+
         print()
         print('VERDICT', 'PROFILE ROUTING OK' if not FAILS else f'PROFILE ROUTING BROKEN: {FAILS}')
         return 0 if not FAILS else 1
