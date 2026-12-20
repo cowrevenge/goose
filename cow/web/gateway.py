@@ -1162,6 +1162,28 @@ def chat_new_session(user, profile, msg, params):
     return True
 
 
+def note_inbound(user, profile, obj):
+    """Record a worker->browser JSON-RPC request (it has a method AND an id we must answer).
+
+    Deliberately blunt: this is evidence, not behaviour. It never changes what is relayed and never raises.
+    """
+    try:
+        if not isinstance(obj, dict):
+            return
+        method = obj.get('method')
+        if not method or 'id' not in obj:
+            return                      # a notification is not something the client must answer
+        with LOCK:
+            RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
+                               'method': str(method), 'dir': 'in',
+                               'session_id': (obj.get('params') or {}).get('sessionId')
+                               if isinstance(obj.get('params'), dict) else None})
+            del RPC_STAMPS[:-80]
+    except Exception:
+        return
+
+
+
 def chat_bind_reply(user, obj):
     """A JSON-RPC reply that carries the sessionId for a request we rewrote. Returns True if it bound."""
     if not isinstance(obj, dict) or 'result' not in obj:
@@ -1413,7 +1435,9 @@ def chat_bind_stream(user, buf):
         consumed, opcode, payload = got
         if opcode == 0x1 and payload:
             try:
-                chat_bind_reply(user, json.loads(payload))
+                _o = json.loads(payload)
+                chat_bind_reply(user, _o)
+                note_inbound(user, profile, _o)
             except Exception:
                 # Not JSON, or a shape we did not expect: keep relaying, decide nothing.
                 pass
@@ -1436,7 +1460,9 @@ def chat_scan_sse(user, chunk, tail):
         if not ln.startswith(b'data:'):
             continue
         try:
-            chat_bind_reply(user, json.loads(ln[5:].strip()))
+            _o = json.loads(ln[5:].strip())
+            chat_bind_reply(user, _o)
+            note_inbound(user, '', _o)
         except Exception:
             continue
     return keep
