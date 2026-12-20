@@ -11,10 +11,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const setChatState = vi.fn();
 const getSnapshot = vi.fn();
+const subscribe = vi.fn();
+const claimListeners: Array<(snap: unknown) => void> = [];
 
 vi.mock('../../acp/chatSessionStore', () => ({
   acpChatSessionStore: {
     getSnapshot: (sid: string) => getSnapshot(sid),
+    // The claim has to survive what the store does to itself, so the mock must offer the same
+    // subscribe/unsubscribe the real store does (chatSessionStore.ts:127) - and a control that cannot fire
+    // a listener cannot test that at all.
+    subscribe: (sid: string, listener: (snap: unknown) => void) => {
+      subscribe(sid, listener);
+      claimListeners.push(listener);
+      return () => {
+        const i = claimListeners.indexOf(listener);
+        if (i >= 0) claimListeners.splice(i, 1);
+      };
+    },
   },
   // setChatState is on the ACTIONS (chatSessionStore.ts:592) - tsc caught me reaching for it on the store.
   acpChatSessionActions: {
@@ -57,7 +70,40 @@ describe('web open turns (the F5 mid-turn state)', () => {
     setChatState.mockReset();
     getSnapshot.mockReset();
     getSnapshot.mockReturnValue({ chatState: ChatState.Idle, messages: [] });
+    subscribe.mockReset();
+    claimListeners.length = 0;
     resetWebOpenTurnsForTests();
+  });
+
+  it('holds the claim when the store stamps Idle under it (finishSessionLoad after an F5)', async () => {
+    // This is the bug the box printed: page_says='marked streaming' and still no spinner, because the
+    // replay completing writes chatState = activePromptAttemptId ? Streaming : Idle with no attempt.
+    route({ openTurns: [['staff01', 'chatA', 2]] });
+    await syncWebOpenTurns('chatA');
+    expect(subscribe).toHaveBeenCalledWith('chatA', expect.any(Function));
+    setChatState.mockClear();
+    for (const l of [...claimListeners]) l({ chatState: ChatState.Idle, messages: [] });
+    expect(setChatState).toHaveBeenLastCalledWith('chatA', ChatState.Thinking);
+  });
+
+  it('does NOT stamp over a real state the store chose while we claim', async () => {
+    route({ openTurns: [['staff01', 'chatA', 2]] });
+    await syncWebOpenTurns('chatA');
+    setChatState.mockClear();
+    for (const l of [...claimListeners]) l({ chatState: ChatState.Streaming, messages: [] });
+    expect(setChatState).not.toHaveBeenCalled();
+  });
+
+  it('releasing the claim unsubscribes, so a later Idle is the store-s own business', async () => {
+    route({ openTurns: [['staff01', 'chatA', 2]] });
+    await syncWebOpenTurns('chatA');
+    expect(claimListeners.length).toBe(1);
+    route({ openTurns: [] });
+    await syncWebOpenTurns('chatA');           // the gateway says finished -> we give it back
+    expect(claimListeners.length).toBe(0);     // unsubscribed, or we would strand the spinner
+    setChatState.mockClear();
+    for (const l of [...claimListeners]) l({ chatState: ChatState.Idle, messages: [] });
+    expect(setChatState).not.toHaveBeenCalled();
   });
 
   it('asks its own origin for the answer, never the gateway port (that fetch is CORS-blocked)', async () => {

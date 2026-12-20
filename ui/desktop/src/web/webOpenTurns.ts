@@ -20,6 +20,7 @@ const WATCH_MS = 4000;
 const MAX_WATCH_MS = 180000;
 const running = new Map<string, number>();   // session id -> watch start time
 const counts = new Map<string, number>();    // session id -> message count when we started watching
+const unwatch = new Map<string, () => void>();  // session id -> store unsubscribe for our claim
 
 function apiBase(): string {
   try {
@@ -75,8 +76,7 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
     // grew release and got 'already running (streaming)' instead.)
     if (running.has(sid)) {
       if (!mine.length) {
-        running.delete(sid);
-        counts.delete(sid);
+        releaseClaim(sid);
         try {
           acpChatSessionActions.setChatState(sid, ChatState.Idle);
         } catch { /* the store owns its own state; we only helped */ }
@@ -85,8 +85,7 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
       if (messageCount(sid) !== (counts.get(sid) ?? 0)) {
         // the transcript grew: the answer is arriving under the re-attached stream, so our borrowed state
         // has done its job - hand it back rather than sit on it.
-        running.delete(sid);
-        counts.delete(sid);
+        releaseClaim(sid);
         return 'answer arriving, stopped claiming';
       }
       return `still open (age ${mine[0][2]}s)`;
@@ -97,6 +96,8 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
     }
     running.set(sid, Date.now());
     counts.set(sid, messageCount(sid));
+    // Listen BEFORE the set so the first notification after it cannot be the last one we see.
+    watchClaim(sid);
     // the state a live turn uses, which is what makes BaseChat draw LoadingGoose
     acpChatSessionActions.setChatState(sid, ChatState.Thinking);
     scheduleWatch(sid);
@@ -107,14 +108,57 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
   }
 }
 
+/**
+ * Hold the claim while we own it.
+ *
+ * Measured with the shipped diagnostic: the page claimed the waiting state ('marked streaming (age 25s)')
+ * and the spinner still was not there, because when the replayed conversation finishes loading the store
+ * runs finishSessionLoad (acp/chatSessionStore.ts:239), which writes
+ *   chatState = activePromptAttemptId ? Streaming : Idle
+ * - and after an F5 there is no active prompt attempt, so it writes Idle right over our claim. The store is
+ * right about itself and wrong about the world: the gateway still owes this chat an answer. So a
+ * notification that reports Idle while we claim is ANSWERED, not obeyed. Bounded: we only write when the
+ * state is not already Thinking, and releaseClaim unsubscribes.
+ */
+function watchClaim(sid: string): void {
+  if (unwatch.has(sid)) return;
+  try {
+    const subscribe = (acpChatSessionStore as unknown as {
+      subscribe?: (id: string, listener: (snap: unknown) => void) => () => void;
+    }).subscribe;
+    if (typeof subscribe !== 'function') return;      // a store stub in a unit context: claim as before
+    const off = subscribe.call(acpChatSessionStore, sid, (snap) => {
+      if (!running.has(sid)) return;
+      const state = (snap as { chatState?: ChatState } | undefined)?.chatState;
+      if (state === undefined || state === ChatState.Idle) {
+        try {
+          acpChatSessionActions.setChatState(sid, ChatState.Thinking);
+        } catch { /* the store owns its own state; we only helped */ }
+      }
+    });
+    unwatch.set(sid, off);
+  } catch {
+    /* never let the convenience break the chat */
+  }
+}
+
+function releaseClaim(sid: string): void {
+  running.delete(sid);
+  counts.delete(sid);
+  const off = unwatch.get(sid);
+  unwatch.delete(sid);
+  try {
+    off?.();
+  } catch { /* already gone */ }
+}
+
 function scheduleWatch(sid: string): void {
   if (typeof setInterval !== 'function') return;
   const started = running.get(sid) ?? Date.now();
   const tick = () => {
     if (!running.has(sid)) return;
     if (Date.now() - started > MAX_WATCH_MS) {
-      running.delete(sid);
-      counts.delete(sid);
+      releaseClaim(sid);
       try {
         acpChatSessionActions.setChatState(sid, ChatState.Idle);
       } catch { /* as above */ }
@@ -144,4 +188,10 @@ export function installWebOpenTurns(): void {
 export function resetWebOpenTurnsForTests(): void {
   running.clear();
   counts.clear();
+  for (const off of unwatch.values()) {
+    try {
+      off();
+    } catch { /* stub */ }
+  }
+  unwatch.clear();
 }
