@@ -198,6 +198,11 @@ describe('web open turns (the F5 mid-turn state)', () => {
     // the only spinner while the answer was still streaming. Growth is not ownership.
     route({ openTurns: [['staff01', 'chatA', 3]] });
     await syncWebOpenTurns('chatA');
+    // CLEAR IT. Without this the two assertions below are satisfied by the FIRST claim and the arm passes
+    // even when the re-assert in the running branch is deleted (measured: sabotaging that branch to `false`
+    // failed only the listener arm, not this one). Only a call made AFTER the store went Idle under us proves
+    // we re-asserted.
+    setChatState.mockClear();
     getSnapshot.mockReturnValue({
       chatState: ChatState.Idle,
       messages: [{ role: 'user' }, { role: 'assistant', content: 'partial' }],
@@ -205,6 +210,7 @@ describe('web open turns (the F5 mid-turn state)', () => {
     });
     const out = await syncWebOpenTurns('chatA');
     expect(out).toContain('still open');
+    expect(setChatState).toHaveBeenCalledTimes(1);
     expect(setChatState).toHaveBeenLastCalledWith('chatA', ChatState.Thinking);
     expect(setChatState).not.toHaveBeenCalledWith('chatA', ChatState.Idle);
   });

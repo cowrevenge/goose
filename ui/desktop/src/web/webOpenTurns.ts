@@ -198,7 +198,12 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
         return remember(sid, 'a live attempt owns it, stood down');
       }
       if (state === undefined || state === ChatState.Idle) {
-        // something stamped Idle under us (finishSessionLoad); claim again rather than let the page lie
+        // RE-ASSERT. This is the second half of the bug: finishSessionLoad (acp/chatSessionStore.ts:239)
+        // writes chatState = activePromptAttemptId ? Streaming : Idle when the replayed conversation lands,
+        // which lands AFTER our claim and wipes it. The old code only ever cleared in this branch, so we
+        // kept saying 'still open' while the page showed nothing - measured as page_says='marked streaming
+        // (age 25s)' with waited_again=False, and the arm passed on one run and failed the next purely on
+        // that race. If the gateway still owes an answer and the store has gone Idle under us, claim again.
         try {
           acpChatSessionActions.setChatState(sid, ChatState.Thinking);
         } catch { /* as above */ }
