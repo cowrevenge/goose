@@ -94,7 +94,36 @@ describe('web open turns (the F5 mid-turn state)', () => {
     expect(setChatState).not.toHaveBeenCalled();
   });
 
+  it('a refusal during the replay is not an answer: it retries and lands when the store frees up', async () => {
+    // The hole the box log showed: at chat-open the store is LoadingConversation, the conservative rule
+    // refuses, and nothing ever asked again - so the chat looked dead for the rest of the turn.
+    getSnapshot.mockReturnValue({ chatState: ChatState.LoadingConversation, messages: [] });
+    route({ openTurns: [['staff01', 'chatA', 4]] });
+    const first = await syncWebOpenTurns('chatA');
+    expect(first).toContain('will retry');
+    expect(setChatState).not.toHaveBeenCalled();     // we never stamp over a replaying store
+    // the replay finishes: the store goes Idle and tells us so
+    getSnapshot.mockReturnValue({ chatState: ChatState.Idle, messages: [] });
+    for (const l of [...claimListeners]) l({ chatState: ChatState.Idle, messages: [] });
+    // the listener re-asks asynchronously (it must not block a notification), so give the microtask a turn
+    await new Promise((r) => setTimeout(r, 0));
+    expect(setChatState).toHaveBeenLastCalledWith('chatA', ChatState.Thinking);
+  });
+
+  it('a pending chat whose turn finished stops caring and never stamps anything', async () => {
+    getSnapshot.mockReturnValue({ chatState: ChatState.LoadingConversation, messages: [] });
+    route({ openTurns: [['staff01', 'chatA', 4]] });
+    await syncWebOpenTurns('chatA');
+    route({ openTurns: [] });                        // the gateway says it is done
+    setChatState.mockClear();
+    const out = await syncWebOpenTurns('chatA');
+    expect(out).toContain('no open turn');
+    expect(setChatState).not.toHaveBeenCalled();     // a pending chat owns no state to give back
+    expect(claimListeners.length).toBe(0);           // and it stopped listening
+  });
+
   it('releasing the claim unsubscribes, so a later Idle is the store-s own business', async () => {
+
     route({ openTurns: [['staff01', 'chatA', 2]] });
     await syncWebOpenTurns('chatA');
     expect(claimListeners.length).toBe(1);

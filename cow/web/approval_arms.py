@@ -312,6 +312,9 @@ class ApprovalArms:
             })()""") or ''
         except Exception as e:
             logged = f'log unreadable {type(e).__name__}'
+        # note() truncates detail to 200 chars and this string IS the evidence, so it gets its own line
+        # (the same reason worker_view does). Without it the arm says 'no spinner' and never says why.
+        print(f'  .. open-turn log [{sid}]: {str(logged)[:600]}', flush=True)
         try:
             decision = str(self.cdp.eval(r"""(async () => {
               try {

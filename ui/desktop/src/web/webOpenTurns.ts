@@ -7,20 +7,31 @@
  * the store has an active prompt attempt (acp/chatSessionStore.ts:239) and a reload builds a NEW store. A
  * person who reloads mid-turn sees a dead chat and sends again; that is the failure his staff will hit.
  *
- * The gateway is the only thing that knows a prompt is outstanding, so it answers `open_turns` on
- * /gateway/debug-chats and we paint the waiting state from that. Two deliberate conservative rules:
- *  - we only mark a chat as running when the store says it is Idle (never fight a real streaming state), and
+ * The gateway is the only thing that knows a prompt is outstanding, so we ask our OWN backend which chats
+ * still have one in flight (GET /api/open-turns - the page may not ask the gateway directly: cross-origin,
+ * no CORS headers, measured 'TypeError: Failed to fetch') and paint the waiting state from that.
+ *
+ * Two conservative rules, and one that the log forced on us:
+ *  - we only mark a chat as running when the store says it is Idle (never fight a real streaming state);
  *  - we STOP the moment the gateway stops reporting the turn or the transcript grows - a spinner stranded on
- *    a finished answer is worse than no spinner, which is why the gateway also expires entries by age.
+ *    a finished answer is worse than no spinner, which is why the gateway also expires entries by age;
+ *  - a REFUSAL is not an answer. Measured on the box with window.__gooseWebOpenTurnsLog: at the moment the
+ *    chat opened the store was LoadingConversation (the replay), so rule 1 refused the claim - and nothing
+ *    ever asked again, so the page stayed blank for the rest of the turn. So a refused chat is kept PENDING
+ *    and retried: by timer, and immediately when the store reports Idle while the gateway still says the
+ *    turn is open.
  */
 import { acpChatSessionStore, acpChatSessionActions } from '../acp/chatSessionStore';
 import { ChatState } from '../types/chatState';
 
-const WATCH_MS = 4000;
+const WATCH_MS = 3000;
 const MAX_WATCH_MS = 180000;
-const running = new Map<string, number>();   // session id -> watch start time
+const running = new Map<string, number>();   // session id -> we claimed the waiting state at this time
+const pending = new Map<string, number>();   // session id -> refused at this time, retrying while open
 const counts = new Map<string, number>();    // session id -> message count when we started watching
-const unwatch = new Map<string, () => void>();  // session id -> store unsubscribe for our claim
+const unwatch = new Map<string, () => void>();  // session id -> store unsubscribe
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
 // Every decision our OWN callers made, newest last. A control that calls syncWebOpenTurns to find out what
 // the page did is a control that changes what the page did - this is read instead, so the arm's gate can
 // stay on the DOM (a person seeing the spinner) and still tell me WHICH rule fired.
@@ -51,10 +62,9 @@ function apiBase(): string {
  * Ask OUR OWN ORIGIN, not the gateway's port. Measured on the box: the gateway answers
  * /gateway/debug-chats with no Access-Control-Allow-Origin, the page is served from http://10.0.0.93 and
  * the socket lives on :3281, so a direct fetch is cross-origin and the browser blocks it - the page's own
- * words were 'open-turn lookup failed: TypeError: Failed to fetch', and the F5 arm was flaky because of it
- * (the re-attached stream sometimes restores a waiting state, sometimes not, and this claim is the case
- * that covers). backend.py asks the gateway over loopback, where origin rules do not apply, and answers on
- * the origin this page is already allowed to talk to (it also keeps the answer to THIS person's chats).
+ * words were 'open-turn lookup failed: TypeError: Failed to fetch', and the F5 arm was flaky because of it.
+ * backend.py asks the gateway over loopback and answers on the origin this page may talk to, keeping the
+ * answer to THIS person's chats.
  */
 export async function fetchOpenTurns(sessionId?: string): Promise<Array<[string, string, number]>> {
   const url = `${apiBase()}/api/open-turns${sessionId ? `?session=${encodeURIComponent(sessionId)}` : ''}`;
@@ -73,6 +83,95 @@ function messageCount(sid: string): number {
   }
 }
 
+function stateOf(sid: string): ChatState | undefined {
+  try {
+    const snap = acpChatSessionStore.getSnapshot(sid) as { chatState?: ChatState } | undefined;
+    return snap?.chatState;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Stop caring about a chat: no claim, no retry, no listener. Never stamps anything. */
+function drop(sid: string): void {
+  running.delete(sid);
+  pending.delete(sid);
+  counts.delete(sid);
+  const off = unwatch.get(sid);
+  unwatch.delete(sid);
+  try {
+    off?.();
+  } catch { /* already gone */ }
+  const t = timers.get(sid);
+  if (t !== undefined) {
+    clearTimeout(t);
+    timers.delete(sid);
+  }
+}
+
+/**
+ * Listen while we care about a chat (claimed OR pending).
+ *
+ * Two jobs, and the second one is the bug the box printed. (a) While we hold a claim, the store may stamp
+ * Idle over it: finishSessionLoad (acp/chatSessionStore.ts:239) writes
+ *   chatState = activePromptAttemptId ? Streaming : Idle
+ * and after an F5 there is no active prompt attempt, so it writes Idle straight on top of our claim. That
+ * notification is ANSWERED, not obeyed. (b) While we are PENDING (refused because the store was busy), the
+ * instant it becomes Idle is the instant we must claim - a timer alone would leave a multi-second hole.
+ * Bounded: we only write when the state is not already the one we want, and drop() unsubscribes.
+ */
+function watch(sid: string): void {
+  if (unwatch.has(sid)) return;
+  try {
+    const subscribe = (acpChatSessionStore as unknown as {
+      subscribe?: (id: string, listener: (snap: unknown) => void) => () => void;
+    }).subscribe;
+    if (typeof subscribe !== 'function') return;      // a store stub in a unit context
+    const off = subscribe.call(acpChatSessionStore, sid, (snap) => {
+      const caring = running.has(sid) || pending.has(sid);
+      if (!caring) return;
+      const state = (snap as { chatState?: ChatState } | undefined)?.chatState;
+      if (running.has(sid)) {
+        if (state === undefined || state === ChatState.Idle) {
+          try {
+            acpChatSessionActions.setChatState(sid, ChatState.Thinking);
+          } catch { /* the store owns its own state; we only helped */ }
+        }
+        return;
+      }
+      // pending: only re-ask when there is a free moment to claim, so we do not hammer during the replay
+      if (state === ChatState.Idle) void syncWebOpenTurns(sid);
+    });
+    unwatch.set(sid, off);
+  } catch {
+    /* never let the convenience break the chat */
+  }
+}
+
+/** Re-ask on a timer while we care, with a hard budget: a stranded spinner is the bad direction. */
+function keepAlive(sid: string): void {
+  if (typeof setTimeout !== 'function') return;
+  if (timers.has(sid)) return;
+  const started = running.get(sid) ?? pending.get(sid) ?? Date.now();
+  const tick = () => {
+    timers.delete(sid);
+    if (!running.has(sid) && !pending.has(sid)) return;
+    if (Date.now() - started > MAX_WATCH_MS) {
+      const wasRunning = running.has(sid);
+      drop(sid);
+      if (wasRunning) {
+        try {
+          acpChatSessionActions.setChatState(sid, ChatState.Idle);
+        } catch { /* as above */ }
+      }
+      return;
+    }
+    void syncWebOpenTurns(sid);
+    timers.set(sid, setTimeout(tick, WATCH_MS));
+  };
+  timers.set(sid, setTimeout(tick, WATCH_MS));
+}
+
 /**
  * Re-paint the waiting state for one chat if (and only if) the gateway says its turn is still running.
  * Returns a short string so a control can print what the page decided instead of guessing from the DOM.
@@ -83,112 +182,65 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
   try {
     const open = await fetchOpenTurns(sid);
     const mine = open.filter(([, s]) => s === sid);
-    const snap = acpChatSessionStore.getSnapshot(sid) as { chatState?: ChatState } | undefined;
-    const state = snap?.chatState;
+    const state = stateOf(sid);
     // OUR claim is checked FIRST. If we asked for the waiting state and then bailed out at 'already
     // running' because the store now reports the state we set, the borrowed spinner would strand for the
-    // whole TTL - minutes after the answer arrived. (My own arm caught this: it asked for the transcript-
-    // grew release and got 'already running (streaming)' instead.)
+    // whole TTL - minutes after the answer arrived.
     if (running.has(sid)) {
       if (!mine.length) {
-        releaseClaim(sid);
+        drop(sid);
         try {
           acpChatSessionActions.setChatState(sid, ChatState.Idle);
         } catch { /* the store owns its own state; we only helped */ }
-        return remember(sid, `cleared ${sid}`);
+        return remember(sid, 'cleared');
       }
       if (messageCount(sid) !== (counts.get(sid) ?? 0)) {
         // the transcript grew: the answer is arriving under the re-attached stream, so our borrowed state
         // has done its job - hand it back rather than sit on it.
-        releaseClaim(sid);
+        drop(sid);
         return remember(sid, 'answer arriving, stopped claiming');
+      }
+      if (state === undefined || state === ChatState.Idle) {
+        // something stamped Idle under us (finishSessionLoad); claim again rather than let the page lie
+        try {
+          acpChatSessionActions.setChatState(sid, ChatState.Thinking);
+        } catch { /* as above */ }
       }
       return remember(sid, `still open (age ${mine[0][2]}s)`);
     }
-    if (!mine.length) return remember(sid, `no open turn for ${sid}`);
+    if (!mine.length) {
+      // the turn is not outstanding (finished, or never ours): anything pending dies quietly
+      if (pending.has(sid)) drop(sid);
+      return remember(sid, `no open turn for ${sid}`);
+    }
     if (state !== undefined && state !== ChatState.Idle) {
-      return remember(sid, `already running (${String(state)})`);
+      // REFUSED, not answered. While the conversation replays the store is LoadingConversation, and a chat
+      // opened in that window would otherwise never be asked again - the exact hole the log showed.
+      const first = !pending.has(sid);
+      pending.set(sid, Date.now());
+      watch(sid);
+      if (first) keepAlive(sid);
+      return remember(sid, `already running (${String(state)}), will retry while open`);
     }
     running.set(sid, Date.now());
+    pending.delete(sid);
     counts.set(sid, messageCount(sid));
     // Listen BEFORE the set so the first notification after it cannot be the last one we see.
-    watchClaim(sid);
+    watch(sid);
     // the state a live turn uses, which is what makes BaseChat draw LoadingGoose
     acpChatSessionActions.setChatState(sid, ChatState.Thinking);
-    scheduleWatch(sid);
+    keepAlive(sid);
     return remember(sid, `marked streaming (age ${mine[0][2]}s)`);
   } catch (e) {
     // Never let a lookup break a chat view: this is a convenience on top of a stream that already works.
+    if (pending.has(sid)) keepAlive(sid);       // a transient failure must not end the retry
     return remember(sid, `open-turn lookup failed: ${String(e).slice(0, 120)}`);
   }
 }
 
 /**
- * Hold the claim while we own it.
- *
- * Measured with the shipped diagnostic: the page claimed the waiting state ('marked streaming (age 25s)')
- * and the spinner still was not there, because when the replayed conversation finishes loading the store
- * runs finishSessionLoad (acp/chatSessionStore.ts:239), which writes
- *   chatState = activePromptAttemptId ? Streaming : Idle
- * - and after an F5 there is no active prompt attempt, so it writes Idle right over our claim. The store is
- * right about itself and wrong about the world: the gateway still owes this chat an answer. So a
- * notification that reports Idle while we claim is ANSWERED, not obeyed. Bounded: we only write when the
- * state is not already Thinking, and releaseClaim unsubscribes.
- */
-function watchClaim(sid: string): void {
-  if (unwatch.has(sid)) return;
-  try {
-    const subscribe = (acpChatSessionStore as unknown as {
-      subscribe?: (id: string, listener: (snap: unknown) => void) => () => void;
-    }).subscribe;
-    if (typeof subscribe !== 'function') return;      // a store stub in a unit context: claim as before
-    const off = subscribe.call(acpChatSessionStore, sid, (snap) => {
-      if (!running.has(sid)) return;
-      const state = (snap as { chatState?: ChatState } | undefined)?.chatState;
-      if (state === undefined || state === ChatState.Idle) {
-        try {
-          acpChatSessionActions.setChatState(sid, ChatState.Thinking);
-        } catch { /* the store owns its own state; we only helped */ }
-      }
-    });
-    unwatch.set(sid, off);
-  } catch {
-    /* never let the convenience break the chat */
-  }
-}
-
-function releaseClaim(sid: string): void {
-  running.delete(sid);
-  counts.delete(sid);
-  const off = unwatch.get(sid);
-  unwatch.delete(sid);
-  try {
-    off?.();
-  } catch { /* already gone */ }
-}
-
-function scheduleWatch(sid: string): void {
-  if (typeof setInterval !== 'function') return;
-  const started = running.get(sid) ?? Date.now();
-  const tick = () => {
-    if (!running.has(sid)) return;
-    if (Date.now() - started > MAX_WATCH_MS) {
-      releaseClaim(sid);
-      try {
-        acpChatSessionActions.setChatState(sid, ChatState.Idle);
-      } catch { /* as above */ }
-      return;
-    }
-    void syncWebOpenTurns(sid);
-    setTimeout(tick, WATCH_MS);
-  };
-  setTimeout(tick, WATCH_MS);
-}
-
-/**
  * Diagnostic seam, the same shape as window.__gooseWebPermissions and window.__gooseWebSend: a control can
- * ask the page WHAT IT DECIDED about the waiting state instead of inferring it from the DOM. Read-only with
- * respect to app state - it just calls the sync that already runs on install and on a chat change.
+ * ask the page WHAT IT DECIDED about the waiting state instead of inferring it from the DOM.
  */
 export function installWebOpenTurns(): void {
   try {
@@ -205,12 +257,19 @@ export function installWebOpenTurns(): void {
 /** test seam */
 export function resetWebOpenTurnsForTests(): void {
   running.clear();
+  pending.clear();
   counts.clear();
-  decisions.length = 0;
   for (const off of unwatch.values()) {
     try {
       off();
     } catch { /* stub */ }
   }
   unwatch.clear();
+  for (const t of timers.values()) {
+    try {
+      clearTimeout(t);
+    } catch { /* stub */ }
+  }
+  timers.clear();
+  decisions.length = 0;
 }
