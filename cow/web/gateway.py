@@ -134,8 +134,22 @@ def refresh_profiles(force=False):
     try:
         if os.path.getmtime(path) == STATE.get('profiles_mtime'):
             return False
+        before = {k: dict(v) for k, v in (STATE.get('profiles') or {}).items()}
         load_profiles_into_state(path)
-        log(f"profiles re-read from {path}: {sorted(STATE['profiles'])}")
+        after = {k: dict(v) for k, v in (STATE.get('profiles') or {}).items()}
+        # What actually decides a running worker's provider is the environment it was EXEC'd with, so
+        # compare that snapshot - not the yaml text. A thinking/effort edit is not in it and therefore
+        # must not knock a live agent over; a context-window edit IS (GOOSE_CONTEXT_LIMIT), which is why
+        # this is not just host/model.
+        changed = [n for n in sorted(set(before) | set(after)) if before.get(n) != after.get(n)]
+        STATE['profiles_changed'] = changed
+        log(f"profiles re-read from {path}: {sorted(after)} changed={changed or 'none'}")
+        try:
+            for n in changed:
+                invalidate_profile(n)
+        except Exception as e:
+            log(f'WARNING: profiles changed {changed} but dropping their workers failed ({e!r}); '
+                f'the stale goose keeps answering on the old host until it is dropped')
         return True
     except Exception as e:
         log(f'WARNING: profiles reload refused ({e!r}); keeping {sorted(STATE["profiles"])}')

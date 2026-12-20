@@ -148,6 +148,169 @@ def main():
              and 'cowweb:chat-changed' in gate.read(),
              f'{scope_path} must exist and announce the change')
 
+        # ---- C: a worker's provider is FROZEN at exec, so the file must be able to retire it.
+        # Measured 20 Dec on sggs-llm-webui: profiles.yaml held a mangled Deep host for minutes
+        # (http://10.58.12.8000, a mistyped 10.58.1.2:8000). The file was repaired, every running
+        # worker's environ and every file on the box were clean - and his Deep chat still answered
+        #   'Resource not found (404) at http://10.58.12.8000/v1/chat/completions'
+        # because the worker spawned inside the window kept the old OPENAI_HOST forever: the gateway
+        # re-read the catalogue on mtime and dropped nobody.
+        class FakeProc:
+            def __init__(self):
+                self.terminated = False
+
+            def poll(self):
+                return 0 if self.terminated else None
+
+            def terminate(self):
+                self.terminated = True
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                self.terminated = True
+
+        def seed(key):
+            proc = FakeProc()
+            gateway.WORKERS[key] = {'proc': proc, 'port': 1, 'key': 'k', 'home': 'h',
+                                    'started': 0.0}
+            made.append(key)
+            return proc
+
+        def write_doc(profiles, worker_env=None):
+            lines = ['version: 1', 'default: Fast', 'profiles:']
+            for p in profiles:
+                lines.append(f"- name: {p['name']}")
+                lines.append(f"  host: {p['host']}")
+                lines.append(f"  model: {p['model']}")
+                if p.get('context'):
+                    lines.append(f"  context: {p['context']}")
+                lines.append(f"  thinking: '{p.get('thinking', 'on')}'")
+            lines.append('worker_env:')
+            for k, v in (worker_env or {'GOOSE_PROVIDER': 'openai'}).items():
+                lines.append(f'  {k}: {v}')
+            with open(ppath, 'w', encoding='utf-8') as fh:
+                fh.write('\n'.join(lines) + '\n')
+            gateway.STATE['profiles_mtime'] = 0.0     # force the stat to see a change
+
+        def re_read():
+            gateway.STATE['profiles_check'] = 0.0
+            return gateway.refresh_profiles(force=True)
+
+        ppath = os.path.join(base, 'profiles.yaml')
+        saved_prof_state = {k: gateway.STATE.get(k) for k in
+                            ('profiles_path', 'profiles_mtime', 'profiles_check',
+                             'profiles', 'thinking', 'profiles_default')}
+        saved_workers = dict(gateway.WORKERS)
+        made = []
+        try:
+            base_profiles = [
+                {'name': 'Fast', 'host': 'http://10.58.1.2:8000', 'model': 'qwen4-35b-a3b',
+                 'context': 655360},
+                {'name': 'Deep', 'host': 'http://10.58.1.1:8000', 'model': 'qwen3.8-27b',
+                 'context': 262144},
+                {'name': 'Flash', 'host': 'http://10.24.1.1:8000', 'model': 'qwen3.8-flash-next'},
+            ]
+            write_doc(base_profiles)
+            gateway.STATE['profiles_path'] = ppath
+            note('a-first-read-loads-the-catalogue', re_read() is True
+                 and sorted(gateway.STATE['profiles']) == ['Deep', 'Fast', 'Flash'],
+                 str(sorted(gateway.STATE['profiles'])))
+
+            # 1. a changed host retires THAT profile's workers and leaves the others alone
+            deep_proc = seed('staff01+Deep')
+            fast_proc = seed('cowrevenge+Fast')
+            bad = [dict(p) for p in base_profiles]
+            bad[1]['host'] = 'http://10.58.12.8000'          # the typo from the screenshot
+            write_doc(bad)
+            re_read()
+            note('a-changed-host-drops-that-profile-s-workers',
+                 'staff01+Deep' not in gateway.WORKERS and deep_proc.terminated,
+                 f'keys={sorted(gateway.WORKERS)}')
+            note('the-untouched-profile-keeps-its-worker',
+                 'cowrevenge+Fast' in gateway.WORKERS and not fast_proc.terminated,
+                 'a model edit must not knock over someone else s live agent')
+            note('the-gateway-says-which-profile-it-retired',
+                 gateway.STATE.get('profiles_changed') == ['Deep'],
+                 str(gateway.STATE.get('profiles_changed')))
+
+            # 2. nothing moved: nobody is dropped
+            seed('cowrevenge+Deep')
+            seed('staff01+Fast')
+            write_doc(bad)                                     # same words, new mtime
+            re_read()
+            note('an-unchanged-edit-drops-nobody',
+                 all(k in gateway.WORKERS for k in ('cowrevenge+Deep', 'staff01+Fast')),
+                 f'keys={sorted(gateway.WORKERS)} changed={gateway.STATE.get("profiles_changed")}')
+
+            # 3. context-only: frozen at exec, so it must drop
+            ctx = [dict(p) for p in bad]
+            ctx[0]['context'] = 131072
+            seed('staff01+Fast')
+            write_doc(ctx)
+            re_read()
+            note('a-context-window-edit-drops-it-too', 'staff01+Fast' not in gateway.WORKERS,
+                 'GOOSE_CONTEXT_LIMIT is read at startup, so the panel edit would be a lie without it')
+
+            # 4. thinking-only: not frozen at exec, so it must NOT drop
+            th = [dict(p) for p in ctx]
+            th[2]['thinking'] = 'off'
+            seed('staff01+Flash')
+            write_doc(th)
+            re_read()
+            note('a-thinking-only-edit-leaves-the-agent-running',
+                 'staff01+Flash' in gateway.WORKERS,
+                 f'changed={gateway.STATE.get("profiles_changed")}')
+
+            # 5. a new profile retires nobody
+            plus = [dict(p) for p in th] + [
+                {'name': 'Ultra', 'host': 'http://10.58.9.9:8000', 'model': 'qwen-ultra'}]
+            seed('staff01+Flash')
+            write_doc(plus)
+            re_read()
+            note('adding-a-profile-drops-nobody',
+                 'staff01+Flash' in gateway.WORKERS and 'Ultra' in gateway.STATE['profiles'],
+                 f'keys={sorted(gateway.WORKERS)}')
+
+            # 6. removing a profile retires its workers
+            minus = [p for p in plus if p['name'] != 'Flash']
+            seed('staff01+Flash')
+            write_doc(minus)
+            re_read()
+            note('a-removed-profile-s-workers-go', 'staff01+Flash' not in gateway.WORKERS,
+                 f'keys={sorted(gateway.WORKERS)}')
+
+            # 7. FAIL CLOSED: a bad edit must keep the last good catalogue and drop nobody
+            before_profiles = sorted(gateway.STATE['profiles'])
+            seed('cowrevenge+Deep')
+            broken_doc = '\n'.join(['version: 1', 'default: Fast', 'profiles:',
+                                     '- name: Broken', '  host: http://x', '']) 
+            with open(ppath, 'w', encoding='utf-8') as fh:
+                fh.write(broken_doc)
+            gateway.STATE['profiles_mtime'] = 0.0
+            try:
+                re_read()
+                raised = False
+            except Exception:
+                raised = True
+            note('a-refused-reload-drops-nobody',
+                 not raised and 'cowrevenge+Deep' in gateway.WORKERS
+                 and sorted(gateway.STATE['profiles']) == before_profiles
+                 and 'Broken' not in gateway.STATE['profiles'],
+                 f'raised={raised} kept={before_profiles}')
+        finally:
+            for k in made:
+                gateway.WORKERS.pop(k, None)
+            gateway.WORKERS.update(saved_workers)
+            for k, v in saved_prof_state.items():
+                gateway.STATE[k] = v
+            for _s in (sys.stdout, sys.stderr):
+                try:
+                    _s.reconfigure(encoding='utf-8', errors='replace')
+                except Exception:
+                    pass
+
         print()
         print('VERDICT', 'PROFILE ROUTING OK' if not FAILS else f'PROFILE ROUTING BROKEN: {FAILS}')
         return 0 if not FAILS else 1
