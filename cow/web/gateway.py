@@ -435,10 +435,20 @@ def read_memory_file(path, cap=0):
     return text
 
 
-def ensure_memory_files(user):
-    """Create the person's memories tree, and seed memory_rules.md once. Ours to write, never to own: a rules
-    file a human edited (no marker) is left exactly as they left it, same policy as ensure_agents_rules."""
-    out = {'root': memories_root(user)}
+def ensure_memory_files(user, sid=None):
+    """Create the person's memories tree, seed memory_rules.md once, and - when a chat is named - lay the
+    BLANK files that chat's own instructions tell the agent to read.
+
+    Ours to write, never to own: a rules file a human edited (no marker) is left exactly as they left it,
+    same policy as ensure_agents_rules. The blank files are the second half of that promise: the AGENTS.md
+    we write every turn names memories/user.md and memories/chats/<sid>.md, and the agent goes and Reads
+    them. Measured on the box, that made the first two calls of his new chat come back
+    'No such file or directory (os error 2)' - user.md had never been created, and the chat file only
+    appeared when the auto-capture ran at the END of the turn. An empty file is the honest state of 'this
+    person has not saved a memory yet', it costs nothing, and Settings > Memories still shows 0 bytes.
+    Never truncates an existing file: that would be somebody's memory.
+    """
+    out = {'root': memories_root(user), 'created': []}
     try:
         os.makedirs(os.path.join(memories_root(user), MEMORY_DIR_CHATS), exist_ok=True)
         rules = memory_rules_path(user)
@@ -448,11 +458,37 @@ def ensure_memory_files(user):
             out['rules_seeded'] = True
         else:
             out['rules_seeded'] = False
+        for path in memory_files_expected(user, sid):
+            try:
+                if os.path.exists(path):
+                    continue
+                parent = os.path.dirname(path)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                with open(path, 'a', encoding='utf-8'):
+                    pass                          # 'a' creates; it can never rewrite what is there
+                out['created'].append(os.path.relpath(path, memories_root(user)))
+            except OSError as e:
+                log(f'WARNING: could not create memory file {path} ({e!r})')
+        if out['created']:
+            log(f'memory files created blank user={user} session={str(sid)[:40]} files={out["created"]}')
         return out
     except OSError as e:
         log(f'memory tree unavailable for {user}: {e!r}')
         out['error'] = repr(e)[:120]
         return out
+
+
+def memory_files_expected(user, sid=None):
+    """The memory files a turn's instructions point the agent at. One place, so the promise and the files
+    cannot drift apart: whatever this returns is what ensure_memory_files lays and what the prompt path
+    asks for."""
+    root = memories_root(user)
+    paths = [os.path.join(root, 'user.md')]
+    sid_s = str(sid or '').strip()
+    if sid_s:
+        paths.append(os.path.join(root, MEMORY_DIR_CHATS, f'{sid_s[:80]}.md'))
+    return paths
 
 
 def link_person_memories(home, user):
@@ -1325,6 +1361,36 @@ def note_turn_memory(user, sid, prompt_text):
 # stale entry would strand a spinner over a finished answer, which is worse than showing no spinner.
 TURN_OPEN = {}
 TURN_OPEN_TTL = 600            # seconds; older than this we stop claiming the turn is running
+
+# The relay pump's idle policy. WS_SELECT_S is how often select wakes us; WS_IDLE_BREAK_S is how long a
+# connection with NO live turn may sit silent before we stop pumping it; WS_IDLE_MAX_S is the same for a
+# connection whose turn is still open. The middle value is the bug this kills: it used to be a flat 30 and
+# Deep's first byte arrived at 34s, so a live answer was thrown away.
+WS_SELECT_S = 30
+WS_IDLE_BREAK_S = 300
+WS_IDLE_MAX_S = 1800
+
+
+def turn_is_open(user):
+    """Any live turn for this person right now? The relay policy wants the fact, not a guess."""
+    try:
+        now = time.time()
+        return any(u == user and now - t <= TURN_OPEN_TTL for (u, _s), t in TURN_OPEN.items())
+    except Exception:
+        return False
+
+
+def ws_pump_should_break(idle_s, user):
+    """Pure: with `idle_s` seconds of silence on a connection for `user`, stop pumping?
+
+    Kept out of the socket loop so it can be armed offline - this failure otherwise shows up only as a
+    silently missing answer minutes later, the worst kind of thing to chase through a browser.
+    """
+    try:
+        limit = WS_IDLE_MAX_S if turn_is_open(user) else WS_IDLE_BREAK_S
+        return bool(idle_s > limit)
+    except Exception:
+        return False                      # never kill a live pipe on a bookkeeping error
 PROMPT_IDS = {}                # (user, sessionId) -> JSON-RPC ids still owed a response
 
 
@@ -1413,6 +1479,9 @@ def note_memory(user, params):
     try:
         sid = params.get('sessionId')
         folder = chat_own_folder(user, sid)
+        # 'send out the message of a new chat' is the moment to lay the blanks (his call): this runs on the
+        # way out of every prompt, before the model sees the instruction that names these paths.
+        ensure_memory_files(user, sid)
         # capture first, then mirror: the mirror has to carry THIS turn's note, and a mirror
         # written before the capture would be one turn stale forever.
         got = dict(note_turn_memory(user, sid, _prompt_text_of(params)))
@@ -2085,16 +2154,25 @@ class Handler(BaseHTTPRequestHandler):
         # opcode we do not model, a codec error) turns it OFF for this connection and the bytes resume
         # flowing untouched - the relay stays a pipe, which is what its original comment demanded.
         profile = profile_of(self.path)
+        idle = 0
         pending = b''
         pending_up = b''
         rewrite = STATE.get('ws_stamp', True)
         bind = chat_folders_on()
         try:
             while True:
-                r, _, _ = select.select(socks, [], [], 30)
+                r, _, _ = select.select(socks, [], [], WS_SELECT_S)
                 if not r:
-                    break
+                    idle += WS_SELECT_S
+                    # Silence is not a closed tab - that arrives as recv() == b'' below as EOFError. The old
+                    # flat 30s break hung up on a thinking model mid-turn (prompt 11:40:20, worker's first
+                    # bytes 11:40:54) and the answer was written into a dead socket.
+                    if ws_pump_should_break(idle, user):
+                        log(f'ws relay idle {idle}s with no live turn, closing user={user}')
+                        break
+                    continue
                 for s in r:
+                    idle = 0                       # any traffic resets the idle clock
                     data = s.recv(65536)
                     if not data:
                         raise EOFError

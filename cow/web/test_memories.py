@@ -223,6 +223,76 @@ def main():
     finally:
         shutil.rmtree(homes, ignore_errors=True)
 
+    # ---- the blank files a new chat is TOLD about must already exist when it reads them
+    mem_home = tempfile.mkdtemp(prefix='cowweb-mem-blank-')
+    saved_state = dict(G.STATE)
+    try:
+        G.STATE['homes'] = mem_home
+        note('a-new-chat-creates-the-user-file-it-was-reading',
+             G.ensure_memory_files('staff01', 'chatBlank')['created'] and
+             os.path.isfile(os.path.join(mem_home, 'staff01', 'memories', 'user.md')),
+             str(G.ensure_memory_files('staff01', 'chatBlank')))
+        G.ensure_memory_files('staff01', 'chatBlank2')
+        chat_md = os.path.join(mem_home, 'staff01', 'memories', 'chats', 'chatBlank2.md')
+        note('and-the-chat-file-for-THIS-chat', os.path.isfile(chat_md), chat_md)
+        note('the-chat-file-is-blank-not-templated',
+             os.path.getsize(chat_md) == 0, f'bytes={os.path.getsize(chat_md)}')
+        user_md = os.path.join(mem_home, 'staff01', 'memories', 'user.md')
+        with open(user_md, 'w', encoding='utf-8') as fh:
+            fh.write('- keep this')
+        again = G.ensure_memory_files('staff01', 'chatBlank')
+        note('it-never-truncates-somebody-s-memory',
+             open(user_md, encoding='utf-8').read() == '- keep this' and again['created'] == [],
+             f'second_created={again["created"]}')
+        note('the-one-argument-form-still-works-for-its-other-callers',
+             isinstance(G.ensure_memory_files('staff01'), dict)
+             and 'root' in G.ensure_memory_files('staff01'))
+        note('memory_files_expected-names-both-when-a-chat-is-named',
+             len(G.memory_files_expected('staff01', 'abc')) == 2
+             and len(G.memory_files_expected('staff01')) == 1)
+        G.STATE['homes'] = os.path.join(mem_home, 'no', 'such', 'root')
+        try:
+            survived = isinstance(G.ensure_memory_files('staff01', 'chatX'), dict)
+            why = ''
+        except Exception as e:
+            survived, why = False, repr(e)[:90]
+        note('a-bad-root-is-an-error-in-the-dict-not-a-crash-out-of-a-turn', survived, why)
+    finally:
+        G.STATE.clear()
+        G.STATE.update(saved_state)
+        shutil.rmtree(mem_home, ignore_errors=True)
+
+    # ---- the relay must not hang up while the model is still thinking
+    G.TURN_OPEN.clear()
+    saved_break, saved_max, saved_sel = G.WS_IDLE_BREAK_S, G.WS_IDLE_MAX_S, G.WS_SELECT_S
+    try:
+        G.WS_IDLE_BREAK_S, G.WS_IDLE_MAX_S, G.WS_SELECT_S = 300, 1800, 30
+        note('a-34-second-pause-with-no-live-turn-keeps-the-pipe',
+             G.ws_pump_should_break(34, 'staff01') is False, 'the measured Deep delay')
+        G.mark_turn_open('staff01', {'sessionId': 'chatSlow'})
+        note('a-live-turn-extends-the-idle-budget',
+             G.ws_pump_should_break(600, 'staff01') is False, 'idle 600 < WS_IDLE_MAX_S')
+        note('a-live-turn-still-dies-eventually',
+             G.ws_pump_should_break(G.WS_IDLE_MAX_S + 1, 'staff01') is True)
+        G.TURN_OPEN.clear()
+        note('no-live-turn-breaks-at-the-short-budget',
+             G.ws_pump_should_break(301, 'staff01') is True
+             and G.ws_pump_should_break(120, 'staff01') is False)
+        orig = G.turn_is_open
+        try:
+            def boom(u):
+                raise RuntimeError('bookkeeping said no')
+            G.turn_is_open = boom
+            safe, why = G.ws_pump_should_break(99999, 'staff01'), ''
+        except Exception as e:
+            safe, why = True, repr(e)[:90]
+        finally:
+            G.turn_is_open = orig
+        note('a-reading-exception-never-kills-a-live-pipe', safe is False, f'answer={safe} {why}')
+    finally:
+        G.WS_IDLE_BREAK_S, G.WS_IDLE_MAX_S, G.WS_SELECT_S = saved_break, saved_max, saved_sel
+        G.TURN_OPEN.clear()
+
     bad = [c for c in checks if not c[1]]
     print('=' * 60)
     print('VERDICT MEMORIES OK' if not bad else f'VERDICT MEMORIES BROKEN ({len(bad)}): {[b[0] for b in bad]}')
