@@ -269,6 +269,46 @@ def _gateway_origin():
     return f'http://127.0.0.1:{port}' if port.isdigit() else ''
 
 
+def open_turns_for(user, session=None):
+    """Which of THIS person's chats still have a prompt in flight - asked over here, for the browser.
+
+    Why the page does not ask the gateway itself (measured 20 Dec): the browser is served from
+    http://10.0.0.93 and the gateway answers on :3281, and `curl -i -H 'Origin: http://10.0.0.93'
+    http://10.0.0.93:3281/gateway/debug-chats` comes back 200 with NO Access-Control-Allow-Origin, so the
+    fetch is blocked and the F5-during-a-turn claim never paints (the arm passed one run and failed the
+    next on the same build). Loopback from this process has no such rule.
+
+    It also filters by person: /gateway/debug-chats reports EVERY user's open turns, and a staff browser
+    has no business reading them. Best effort by design - no answer is a page that looks idle, which is the
+    behaviour before this existed, never a broken chat.
+    """
+    origin = _gateway_origin()
+    if not origin:
+        return []
+    try:
+        req = urllib.request.Request(f'{origin}/gateway/debug-chats',
+                                     headers={'Accept': 'application/json'})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode('utf-8', 'replace') or '{}')
+        rows = data.get('open_turns') or []
+    except Exception as e:
+        log('open turns lookup failed', repr(e)[:160])
+        return []
+    want = str(user).lower()
+    out = []
+    for row in rows:
+        try:
+            who, sid, age = row[0], row[1], row[2]
+        except Exception:
+            continue                                   # a malformed row is not this person's turn
+        if str(who).lower() != want:
+            continue
+        if session and str(sid) != str(session):
+            continue
+        out.append([str(who), str(sid), age])
+    return out
+
+
 def ask_gateway_drop(profile):
     """Tell the GATEWAY process to drop its workers of one profile.
 
@@ -2283,6 +2323,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({'memories': rows,
                                                'autocapture': gateway.memory_autocapture_on()},
                                               separators=(',', ':')))
+        if path == '/api/open-turns':
+            # The F5-during-a-turn claim (ui/desktop/src/web/webOpenTurns.ts). Same origin as the page on
+            # purpose - the gateway itself is cross-origin and the browser blocks that fetch, so this is
+            # the route that makes 'still working' survive a reload. Signed in, and only their own chats.
+            user = current_user(self)
+            if not user:
+                return self._send(401, '{"error":"sign in"}')
+            sid = (q.get('session') or [''])[0]
+            rows = open_turns_for(user, session=sid or None)
+            return self._send(200, json.dumps({'open_turns': rows}, separators=(',', ':')))
         if path == '/api/web-config':
             # What the browser build of Desktop needs to boot. Nothing here may name a model server
             # or a secret - the ACP URL is the gateway's origin, chosen by us, not by the client.

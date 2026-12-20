@@ -29,23 +29,20 @@ function apiBase(): string {
   }
 }
 
-/** The gateway's HTTP origin, derived from the ACP url the page already uses (ws://host:3281/acp -> http://host:3281). */
-export async function gatewayHttpBase(sessionId?: string): Promise<string> {
-  const url = `${apiBase()}/api/acp-info${sessionId ? `?session=${encodeURIComponent(sessionId)}` : ''}`;
-  const res = await fetch(url, { credentials: 'same-origin' });
-  if (!res.ok) throw new Error(`acp-info ${res.status}`);
-  const info = (await res.json()) as { acpUrl?: string };
-  const ws = String(info.acpUrl || '');
-  const m = /^(wss?):\/\/([^/]+)/.exec(ws);
-  if (!m) return '';
-  return `${m[1] === 'wss' ? 'https' : 'http'}://${m[2]}`;
-}
-
-/** Ask the gateway which of this person's chats still have a prompt in flight. */
+/**
+ * Which of this person's chats still have a prompt in flight.
+ *
+ * Ask OUR OWN ORIGIN, not the gateway's port. Measured on the box: the gateway answers
+ * /gateway/debug-chats with no Access-Control-Allow-Origin, the page is served from http://10.0.0.93 and
+ * the socket lives on :3281, so a direct fetch is cross-origin and the browser blocks it - the page's own
+ * words were 'open-turn lookup failed: TypeError: Failed to fetch', and the F5 arm was flaky because of it
+ * (the re-attached stream sometimes restores a waiting state, sometimes not, and this claim is the case
+ * that covers). backend.py asks the gateway over loopback, where origin rules do not apply, and answers on
+ * the origin this page is already allowed to talk to (it also keeps the answer to THIS person's chats).
+ */
 export async function fetchOpenTurns(sessionId?: string): Promise<Array<[string, string, number]>> {
-  const base = await gatewayHttpBase(sessionId);
-  if (!base) return [];
-  const res = await fetch(`${base}/gateway/debug-chats`, { credentials: 'include' });
+  const url = `${apiBase()}/api/open-turns${sessionId ? `?session=${encodeURIComponent(sessionId)}` : ''}`;
+  const res = await fetch(url, { credentials: 'same-origin' });
   if (!res.ok) throw new Error(`open turns ${res.status}`);
   const j = (await res.json()) as { open_turns?: Array<[string, string, number]> };
   return Array.isArray(j.open_turns) ? j.open_turns : [];

@@ -262,6 +262,12 @@ class ApprovalArms:
 
     # --------------------------------------------------------------------------------- mid-turn reload
     def run_reload_arm(self):
+        # run_all(base) normally sets this; a driver that calls this arm alone must set it or the reload
+        # navigates to '' and reports a bug that lives in the driver, not in the product.
+        if not getattr(self, 'home', ''):
+            self.note('mid-turn-reload-reattaches-and-answers', False,
+                      "driver did not set self.home (run_all(base) does it; --reload-only must too)")
+            return
         stamp = int(time.time())
         marker = f'RELOAD-{stamp}-PINEAPPLE'
         prompt = ('Count out loud from 1 to 120, one number per line, then on the last line write only the '
@@ -308,9 +314,9 @@ class ApprovalArms:
         landed = self.body_has(marker, tries=60, gap=2.0)
         self.note('mid-turn-reload-reattaches-and-answers',
                   opened and waiting and landed,
-                  f'chat={sid} reload={reloaded} reopened={opened} waited_again={waiting} '
-                  f'answer_landed={landed} seam={seam[:50]} first_ind={str(first_ind)[:70]} '
-                  f'page_says={decision[:170]!r} picks={picked}')
+                  f'page_says={decision[:120]!r} chat={sid} reload={reloaded} reopened={opened} '
+                  f'waited_again={waiting} answer_landed={landed} seam={seam[:40]} '
+                  f'first_ind={str(first_ind)[:60]} picks={picked}')
 
     def run_all(self, home):
         self.home = home

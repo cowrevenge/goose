@@ -7,6 +7,7 @@ on the prompt path.
 
 Run: python test_open_turns.py
 """
+import json
 import os
 import sys
 import time
@@ -84,6 +85,73 @@ def main():
         break
     else:
         note('open_turn_for answers instead of throwing', True)
+
+    # ---- the same-origin route the browser actually calls (backend.open_turns_for).
+    # The claim died in the browser because the page asked the gateway cross-origin; the backend now asks
+    # over loopback, and THESE are the arms for that decision.
+    import backend as B  # noqa: E402
+
+    class _Resp:
+        def __init__(self, payload):
+            self._p = payload
+
+        def read(self):
+            return self._p
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def stub(payload):
+        def _open(req, timeout=None):
+            if isinstance(payload, Exception):
+                raise payload
+            return _Resp(payload)
+        return _open
+
+    saved_origin = B._gateway_origin
+    saved_urlopen = B.urllib.request.urlopen
+    try:
+        B._gateway_origin = lambda: 'http://127.0.0.1:3281'
+        good = json.dumps({'open_turns': [['staff01', 'chatA', 3],
+                                          ['erina', 'chatB', 9],
+                                          ['staff01', 'chatC', 1]]}).encode()
+        B.urllib.request.urlopen = stub(good)
+        note('the answer carries only this person-s turns',
+             [r[1] for r in B.open_turns_for('staff01')] == ['chatA', 'chatC'],
+             str(B.open_turns_for('staff01')))
+        note('a different spelling of the name is the same person',
+             [r[1] for r in B.open_turns_for('STAFF01')] == ['chatA', 'chatC'])
+        note('asking about one chat does not hand back the others',
+             [r[1] for r in B.open_turns_for('staff01', session='chatA')] == ['chatA'])
+        note('asking about someone else-s chat answers nothing',
+             B.open_turns_for('staff01', session='chatB') == [])
+        B.urllib.request.urlopen = stub(TimeoutError('gateway down'))
+        note('an unreachable gateway is NO turns, not an exception', B.open_turns_for('staff01') == [])
+        B.urllib.request.urlopen = stub(b'{ this is not json')
+        note('a garbage answer is NO turns, not an exception', B.open_turns_for('staff01') == [])
+        B.urllib.request.urlopen = stub(json.dumps({'open_turns': [['staff01'], 'junk',
+                                                                    ['staff01', 'chatD', 2]]}).encode())
+        note('a malformed row is skipped, not a crash',
+             [r[1] for r in B.open_turns_for('staff01')] == ['chatD'])
+        B._gateway_origin = lambda: ''
+        note('no gateway origin is NO turns (the page just looks idle)',
+             B.open_turns_for('staff01') == [])
+    finally:
+        B._gateway_origin = saved_origin
+        B.urllib.request.urlopen = saved_urlopen
+
+    # the ROUTE exists and refuses an anonymous caller - asserted on the source with a known-answer control,
+    # because a structural arm that is always true is the arm that let the switcher regress before.
+    src = open(os.path.join(os.path.dirname(os.path.abspath(B.__file__)), 'backend.py'),
+               encoding='utf-8').read()
+    seg = src.split("/api/open-turns", 1)[1][:500] if '/api/open-turns' in src else ''
+    note('the route is wired and refuses a signed-out caller',
+         bool(seg) and 'current_user(self)' in seg and '401' in seg, seg[:100].replace('\n', ' '))
+    note('and that arm CAN say no', ('/api/open-turns-BOGUS' in src) is False,
+         'a bogus path must not be found in the same file')
 
     G.TURN_OPEN.clear()
     bad = [c[0] for c in checks if not c[1]]

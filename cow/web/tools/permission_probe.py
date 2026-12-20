@@ -147,6 +147,9 @@ def main():
         if a.permission_only:
             arms.run_permission_arms()
         elif a.reload_only:
+            # run_all(base) is what normally sets self.home; the fast loop must not forget it or the arm
+            # dies on 'ApprovalArms object has no attribute home' and reports a bug that is not there.
+            arms.home = base
             arms.run_reload_arm()
         else:
             arms.run_all(base)

@@ -25,24 +25,25 @@ vi.mock('../../acp/chatSessionStore', () => ({
 import { ChatState } from '../../types/chatState';
 import {
   fetchOpenTurns,
-  gatewayHttpBase,
   resetWebOpenTurnsForTests,
   syncWebOpenTurns,
 } from '../webOpenTurns';
 
-const GW_CALL = '/gateway/debug-chats';
+/**
+ * One call, one origin: the page asks ITS OWN backend, which asks the gateway over loopback.
+ * The URL matters as much as the answer here - the bug that shipped was asking the gateway's port directly
+ * (ws://...:3281 -> http://...:3281), a cross-origin call the browser blocks because the gateway sends no
+ * Access-Control-Allow-Origin. So `calls()` below is the arm that would have caught it.
+ */
+const OPEN_CALL = '/api/open-turns';
 
-function route({ acpUrl, openTurns, failAcp = false, failChats = false }:
-  { acpUrl?: string; openTurns?: Array<[string, string, number]>;
-    failAcp?: boolean; failChats?: boolean }) {
+function route({ openTurns, failOpen = false, missing = false }:
+  { openTurns?: Array<[string, string, number]>; failOpen?: boolean; missing?: boolean } = {}) {
   const fetchMock = vi.fn(async (url: string) => {
     const u = String(url);
-    if (u.includes('/api/acp-info')) {
-      if (failAcp) return { ok: false, status: 500 } as Response;
-      return { ok: true, status: 200, json: async () => ({ acpUrl }) } as Response;
-    }
-    if (u.includes(GW_CALL)) {
-      if (failChats) return { ok: false, status: 404 } as Response;
+    if (u.includes(OPEN_CALL)) {
+      if (missing) return { ok: false, status: 404 } as Response;
+      if (failOpen) return { ok: false, status: 500 } as Response;
       return { ok: true, status: 200, json: async () => ({ open_turns: openTurns ?? [] }) } as Response;
     }
     return { ok: false, status: 404 } as Response;
@@ -59,24 +60,33 @@ describe('web open turns (the F5 mid-turn state)', () => {
     resetWebOpenTurnsForTests();
   });
 
-  it('derives the gateway origin from the ACP url the page already uses', async () => {
-    route({ acpUrl: 'ws://10.0.0.93:3281/acp?as=staff01&profile=Fast' });
-    expect(await gatewayHttpBase('s1')).toBe('http://10.0.0.93:3281');
+  it('asks its own origin for the answer, never the gateway port (that fetch is CORS-blocked)', async () => {
+    const m = route({ openTurns: [['staff01', 'chatA', 3]] });
+    await fetchOpenTurns('chatA');
+    const urls = m.mock.calls.map((c) => String(c[0]));
+    expect(urls.length).toBeGreaterThan(0);
+    // relative to the page = same origin. ':3281' or '//10.' here is the regression that hid the spinner.
+    for (const u of urls) {
+      expect(u.startsWith(OPEN_CALL)).toBe(true);
+      expect(u).not.toContain('3281');
+      expect(u).not.toMatch(/\/\/\d/);
+    }
   });
 
-  it('https when the socket is wss (a TLS box must not be asked over http)', async () => {
-    route({ acpUrl: 'wss://sg.gs/acp' });
-    expect(await gatewayHttpBase('s1')).toBe('https://sg.gs');
+  it('names the chat in the query so the answer is about THIS chat', async () => {
+    const m = route({ openTurns: [['staff01', 'chatA', 3]] });
+    await fetchOpenTurns('chatA');
+    expect(String(m.mock.calls[0][0])).toContain('session=chatA');
   });
 
-  it('no acp url means no base, not a crash', async () => {
-    route({ acpUrl: '' });
-    expect(await gatewayHttpBase('s1')).toBe('');
-    expect(await fetchOpenTurns('s1')).toEqual([]);
+  it('a session with characters that need escaping still asks about the right chat', async () => {
+    const m = route({ openTurns: [] });
+    await fetchOpenTurns('a b&c');
+    expect(String(m.mock.calls[0][0])).toContain('session=a%20b%26c');
   });
 
   it('an open turn on an Idle chat is painted as running (the bug this file exists for)', async () => {
-    route({ acpUrl: 'ws://h:3281/acp', openTurns: [['staff01', 'chatA', 3]] });
+    route({ openTurns: [['staff01', 'chatA', 3]] });
     const out = await syncWebOpenTurns('chatA');
     expect(out).toContain('marked streaming');
     // the state a live turn actually uses (controller sets ChatState.Thinking), so LoadingGoose paints it
@@ -85,30 +95,30 @@ describe('web open turns (the F5 mid-turn state)', () => {
 
   it('a chat the store already says is running is left ALONE (we never fight the real state)', async () => {
     getSnapshot.mockReturnValue({ chatState: ChatState.Streaming, messages: [] });
-    route({ acpUrl: 'ws://h:3281/acp', openTurns: [['staff01', 'chatA', 3]] });
+    route({ openTurns: [['staff01', 'chatA', 3]] });
     const out = await syncWebOpenTurns('chatA');
     expect(out).toContain('already running');
     expect(setChatState).not.toHaveBeenCalled();
   });
 
   it('no open turn means we do not invent a spinner', async () => {
-    route({ acpUrl: 'ws://h:3281/acp', openTurns: [['staff01', 'otherChat', 1]] });
+    route({ openTurns: [['staff01', 'otherChat', 1]] });
     const out = await syncWebOpenTurns('chatA');
     expect(out).toContain('no open turn');
     expect(setChatState).not.toHaveBeenCalled();
   });
 
   it('when the gateway stops reporting the turn, the borrowed state is given back', async () => {
-    route({ acpUrl: 'ws://h:3281/acp', openTurns: [['staff01', 'chatA', 3]] });
+    route({ openTurns: [['staff01', 'chatA', 3]] });
     await syncWebOpenTurns('chatA');                     // marks it running
-    route({ acpUrl: 'ws://h:3281/acp', openTurns: [] });  // worker finished
+    route({ openTurns: [] });  // worker finished
     const out = await syncWebOpenTurns('chatA');
     expect(out).toContain('cleared');
     expect(setChatState).toHaveBeenLastCalledWith('chatA', ChatState.Idle);
   });
 
   it('when the transcript grows we stop claiming, and do not stamp Idle over a live stream', async () => {
-    route({ acpUrl: 'ws://h:3281/acp', openTurns: [['staff01', 'chatA', 3]] });
+    route({ openTurns: [['staff01', 'chatA', 3]] });
     await syncWebOpenTurns('chatA');
     getSnapshot.mockReturnValue({
       chatState: ChatState.Streaming,
@@ -120,14 +130,14 @@ describe('web open turns (the F5 mid-turn state)', () => {
   });
 
   it('a broken lookup returns a sentence, it does not throw into the chat view', async () => {
-    route({ acpUrl: 'ws://h:3281/acp', failAcp: true });
+    route({ failOpen: true });
     const out = await syncWebOpenTurns('chatA');
     expect(out).toContain('open-turn lookup failed');
     expect(setChatState).not.toHaveBeenCalled();
   });
 
-  it('a gateway without the route (an older deploy) is a no-op, not a broken page', async () => {
-    route({ acpUrl: 'ws://h:3281/acp', failChats: true });
+  it('an older deploy without the route (404) is a no-op, not a broken page', async () => {
+    route({ missing: true });
     const out = await syncWebOpenTurns('chatA');
     expect(out).toContain('failed');
     expect(setChatState).not.toHaveBeenCalled();
