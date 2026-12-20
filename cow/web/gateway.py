@@ -1430,7 +1430,7 @@ def _ws_take_server_frame(buf):
     return i + ln, opcode, payload
 
 
-def chat_bind_stream(user, buf):
+def chat_bind_stream(user, buf, profile=''):
     """Parse worker->browser frames ONLY to catch a session/new reply. Returns (bytes, leftover)."""
     out = bytearray()
     while buf:
@@ -1442,10 +1442,13 @@ def chat_bind_stream(user, buf):
             try:
                 _o = json.loads(payload)
                 chat_bind_reply(user, _o)
-                note_inbound(user, profile, _o)
             except Exception:
                 # Not JSON, or a shape we did not expect: keep relaying, decide nothing.
-                pass
+                _o = None
+            if _o is not None:
+                # OUTSIDE the binding's try: a stamping bug must not hide as 'the frame was not json'
+                # (measured: a NameError here made the stamp silently record nothing for hours).
+                note_inbound(user, profile, _o)
         out += bytes(buf[:consumed])
         buf = buf[consumed:]
     return bytes(out), bytes(buf)
@@ -2044,7 +2047,7 @@ class Handler(BaseHTTPRequestHandler):
                             up.sendall(to_send)
                     elif s is up and bind:
                         try:
-                            to_browser, pending_up = chat_bind_stream(user, pending_up + data)
+                            to_browser, pending_up = chat_bind_stream(user, pending_up + data, profile)
                         except Exception as e:
                             log(f'chat binding off for this connection: {e!r}')
                             bind, to_browser, pending_up = False, (pending_up + data), b''
