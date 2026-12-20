@@ -182,12 +182,16 @@ def main():
     # the glob must be expanded INSIDE sudo: opsadmin cannot even list /srv/goose-web/homes, so an
     # unprivileged `sudo ls dir/*` silently yields nothing and looks like 'no profile home exists'.
     listing = box(f'sudo ls -d {HOMES} 2>/dev/null && sudo find {HOMES} -maxdepth 1 -name "{USER}__*" | head -3')
-    # find, not a shell loop: the loop needs quotes and quotes do not survive ssh cleanly.
-    links = box(f'sudo find {HOMES} -maxdepth 2 -name memories -type l | head -5')
-    plain = box(f'sudo find {HOMES} -maxdepth 2 -name memories -type d | head -5')
+    # ls -ld is what answered this correctly by hand; find under this mount did not report the link, and the
+    # GLOB has to be expanded by root (opsadmin cannot list /srv/goose-web/homes, so an unprivileged glob
+    # silently returns nothing - the same trap twice). '->' needs quoting sh dislikes, so match the mode
+    # letters: a symlink line starts with 'l'.
+    links = box(f'sudo sh -c "ls -ld {HOMES}/*/memories | grep -c lrwxrwxrwx"')
+    plain = box(f'sudo sh -c "ls -ld {HOMES}/*/memories | grep -vc lrwxrwxrwx"')
+    raw = box(f'sudo sh -c "ls -ld {HOMES}/*/memories | head -4"')
     note('profile-homes-symlink-to-it-so-global-follows-the-person',
-         'LINK' in links,
-         (links or plain or f'no profile home at all: {listing}')[:170])
+         (links or '0').strip().isdigit() and int((links or '0').strip()) >= 1,
+         f'links={links.strip()} non-links={plain.strip()} :: {raw[:120]}')
 
     # a chat memory on a REAL session, then what the gateway would inject - read FROM DISK now.
     if sid_real:
