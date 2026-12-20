@@ -293,6 +293,104 @@ def main():
         G.WS_IDLE_BREAK_S, G.WS_IDLE_MAX_S, G.WS_SELECT_S = saved_break, saved_max, saved_sel
         G.TURN_OPEN.clear()
 
+    # ---- the browser->worker relay must never park a frame (his words: 'dropping the 2nd lines')
+    #
+    # The pump keeps what _ws_take_frame does not consume in `pending` and re-prepends it to the NEXT read, so a
+    # frame we decline is not merely unread - it blocks every browser frame behind it forever, because all of its
+    # own bytes are already here. A browser ping/pong/close, a fragmented first chunk, an unmasked frame or a
+    # prompt over the inspection cap used to park the pipe with the session/prompt queued behind it: the tab sat
+    # on 'no answer yet - still waiting on the model' while the worker had never been asked. _ws_take_server_frame
+    # (worker->browser) was already widened for exactly this reason; the mirror was never fixed.
+    def _wsf(payload=b'{"jsonrpc":"2.0","id":9,"method":"session/prompt",'
+                 b'"params":{"sessionId":"chatP","prompt":[{"type":"text","text":"hi"}]}}',
+             opcode=0x1, fin=True, masked=True, declare=None):
+        import os as _os
+        ln = len(payload) if declare is None else declare
+        head = bytearray([(0x80 if fin else 0x00) | opcode])
+        m = 0x80 if masked else 0x00
+        if ln < 126:
+            head.append(m | ln)
+        elif ln < (1 << 16):
+            head.append(m | 126)
+            head += ln.to_bytes(2, 'big')
+        else:
+            head.append(m | 127)
+            head += ln.to_bytes(8, 'big')
+        key = _os.urandom(4)
+        if masked:
+            head += key
+        return bytes(head) + bytes(c ^ key[j % 4] for j, c in enumerate(payload))
+
+    PROMPT_FRAME = _wsf()
+    PING_FRAME = _wsf(b'ping', opcode=0x9)
+    note('a-browser-ping-ahead-of-a-prompt-does-not-park-the-pipe',
+         (lambda g: bool(g) and g[0] == len(PING_FRAME) and g[1] == 0x9 and g[2] == b'')(
+             G._ws_take_frame(PING_FRAME + PROMPT_FRAME)),
+         'must CONSUME the ping and hand the prompt to the next pass')
+    note('the-prompt-behind-that-ping-is-still-read',
+         (lambda g: bool(g) and b'session/prompt' in g[2])(
+             G._ws_take_frame(PROMPT_FRAME)), 'the frame after a declined one must still parse')
+    note('a-prompt-bigger-than-the-inspection-cap-is-forwarded-not-held',
+         (lambda g: bool(g) and g[2] == b'' and g[0] == len(_wsf(b'x' * (2 << 20))))(
+             G._ws_take_frame(_wsf(b'x' * (2 << 20)))),
+         '2 MB: too big to stamp, small enough to deliver')
+    note('a-fragmented-first-chunk-is-forwarded-not-held',
+         (lambda g: bool(g) and g[2] == b'' and g[0] == len(_wsf(fin=False)))(
+             G._ws_take_frame(_wsf(fin=False))), 'FIN=0 is not a reason to stop the pipe')
+    note('an-unmasked-frame-is-forwarded-not-held',
+         (lambda g: bool(g) and g[2] == b'' and g[0] == len(_wsf(masked=False)))(
+             G._ws_take_frame(_wsf(masked=False))),
+         'we cannot read it, so we must not sit on it')
+    note('a-header-not-to-be-believed-is-flushed-not-waited-on',
+         (lambda g: bool(g) and g[2] == b'')(
+             G._ws_take_frame(_wsf(b'abc', declare=1 << 50))),
+         'a 1 petabyte declared length must not become a permanent hold')
+    # THE NO IT MUST BE ABLE TO SAY: None now means only 'the bytes are not all here yet'. If this ever forwards
+    # a partial frame the browser sees a corrupt stream, which is worse than a slow one.
+    note('a-frame-still-in-flight-still-buffers',
+         G._ws_take_frame(PROMPT_FRAME[:-1]) is None,
+         'half a frame is the ONE case that must hold')
+    note('a-partial-header-still-buffers',
+         G._ws_take_frame(PROMPT_FRAME[:3]) is None, 'a length we cannot read yet must hold')
+    note('the-relay-says-out-loud-what-it-forwarded-blind',
+         bool(getattr(G, 'WS_PASSTHROUGH', None))
+         and any('opcode' in str(d) or 'cap' in str(d) or 'unmasked' in str(d) or 'ceiling' in str(d)
+                 for d in G.WS_PASSTHROUGH),
+         f'so the box can answer did-this-ever-happen: {list(G.WS_PASSTHROUGH[-3:]) if getattr(G, "WS_PASSTHROUGH", None) else "no ledger"}')
+    # and the feature must survive: a real prompt frame still gets its thinking flag stamped
+    saved_homes, saved_cf = G.STATE.get('homes'), G.STATE.get('chat_folders')
+    tmp_home = os.path.join(tempfile.mkdtemp(prefix='cowws'), 'homes')
+    os.makedirs(tmp_home, exist_ok=True)
+    G.STATE['homes'] = tmp_home
+    G.STATE['chat_folders'] = False           # keep the chat-folder disk helpers out of this arm
+    try:
+        G.STATE_EFFORT['Deep'] = 'off'
+        out, left = G.ws_stamp_stream('staff01', 'Deep', PING_FRAME + PROMPT_FRAME)
+        # out is what we hand the WORKER, so its payloads are MASKED (a client must mask). Searching the raw
+        # bytes for 'enable_thinking' can never be true - the first version of this arm did exactly that and
+        # failed on a turn that was stamped correctly. Decode with our own frame reader, which unmasks.
+        frames, i = [], 0
+        while i < len(out):
+            g = G._ws_take_frame(out[i:])
+            if not g:
+                frames.append((0, 0xFF, b'<UNPARSED>'))
+                break
+            frames.append(g)
+            i += g[0]
+        body = b'|'.join(f[2] for f in frames)
+        note('a-prompt-behind-a-ping-still-reaches-the-worker-with-its-thinking-flag',
+             left == b'' and len(frames) == 2
+             and frames[0][1] == 0x9 and frames[0][0] == len(PING_FRAME)
+             and frames[1][1] == 0x1 and b'session/prompt' in body and b'enable_thinking' in body,
+             # the ping must be CONSUMED whole (opcode 9 at its own length) and the prompt must come back
+             # re-encoded with the flag. A control frame's payload is b'' on purpose - we never read it - so
+             # asking for 'ping' inside it is the mistake the first version of this arm made.
+             f'leftover={len(left)} frames={[(f[0], f[1], len(f[2])) for f in frames]} body={body[:110]!r}')
+    finally:
+        G.STATE_EFFORT.pop('Deep', None)
+        G.STATE['homes'], G.STATE['chat_folders'] = saved_homes, saved_cf
+        shutil.rmtree(os.path.dirname(tmp_home), ignore_errors=True)
+
     bad = [c for c in checks if not c[1]]
     print('=' * 60)
     print('VERDICT MEMORIES OK' if not bad else f'VERDICT MEMORIES BROKEN ({len(bad)}): {[b[0] for b in bad]}')

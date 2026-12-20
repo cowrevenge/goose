@@ -875,22 +875,45 @@ def _brief(v, limit=80):
     return str(v)[:limit]
 
 
-def _ws_take_frame(buf):
-    """One complete client->server WebSocket frame from the front of buf, or None if incomplete.
+# The inspection cap (a payload this big is not a prompt we need to stamp) and a HARD ceiling past which we
+# stop believing the header: waiting for a 1 TB 'frame' is how a pipe becomes a dam.
+WS_FRAME_MAX = 1 << 20
+WS_FRAME_HARD = 64 << 20
+WS_PASSTHROUGH = []          # what we forwarded without reading, newest last - see /gateway/debug-chats
 
-    Handles only what the ACP client actually sends us: FIN=1, masked, text/binary, payload <= 1 MB.
-    Anything else returns None and the caller passes bytes through untouched, so the relay stays a pipe.
+
+def _ws_pass(why, opcode, n):
+    try:
+        WS_PASSTHROUGH.append({'t': time.time(), 'why': why, 'opcode': opcode, 'bytes': n})
+        if len(WS_PASSTHROUGH) > 50:
+            del WS_PASSTHROUGH[:-50]
+    except Exception:
+        pass
+
+
+def _ws_take_frame(buf):
+    """One complete client->server WebSocket frame from the front of buf, or None ONLY if bytes are still in
+    flight.
+
+    Permissive on CONSUMPTION, conservative on INSPECTION, and the reason is the bug this file already fixed on
+    the other side (see _ws_take_server_frame): the pump keeps what we do not consume in `pending` and re-prepends
+    it to the next read, so a frame we DECLINE does not merely go unexamined - it blocks EVERY browser frame
+    behind it, forever, because the bytes of the declined frame are all already here. A browser ping/pong/close,
+    a fragmented first chunk, an unmasked frame or a prompt bigger than our cap therefore used to park the pipe
+    with the session/prompt queued behind it: the staff tab then sat on 'no answer yet - still waiting on the
+    model' while the worker had never been asked.
+
+    So slice by length for every opcode and only LOOK at a masked text/binary payload within the cap. Anything
+    else returns (consumed, opcode, b''): the caller re-encodes nothing and forwards those bytes untouched, which
+    is what 'the relay stays a pipe' always promised. None now means exactly one thing - not all the bytes are
+    here yet - so we never forward half a frame either.
     """
     if len(buf) < 2:
         return None
     b0, b1 = buf[0], buf[1]
-    if not (b0 & 0x80):                      # fragmented: do not touch
-        return None
     opcode = b0 & 0x0F
-    if opcode not in (0x1, 0x2):             # continuation/close/ping: leave alone
-        return None
-    if not (b1 & 0x80):                      # unmasked from a client is not what we expect
-        return None
+    masked = bool(b1 & 0x80)
+    fin = bool(b0 & 0x80)
     ln = b1 & 0x7F
     i = 2
     if ln == 126:
@@ -903,12 +926,25 @@ def _ws_take_frame(buf):
             return None
         ln = int.from_bytes(buf[i:i + 8], 'big')
         i += 8
-    if ln > (1 << 20):
-        return None
-    if len(buf) < i + 4 + ln:
-        return None
-    key = buf[i:i + 4]
-    i += 4
+    if ln > WS_FRAME_HARD:
+        # the header is not to be believed; forward what we have instead of waiting for a number
+        _ws_pass('declared length past the hard ceiling', opcode, len(buf))
+        return len(buf), opcode, b''
+    if masked:
+        if len(buf) < i + 4:
+            return None
+        key = buf[i:i + 4]
+        i += 4
+    else:
+        key = None
+    if len(buf) < i + ln:
+        return None                          # genuinely still arriving: the ONLY reason to hold bytes
+    if key is None or opcode not in (0x1, 0x2) or not fin or ln > WS_FRAME_MAX:
+        why = ('unmasked' if key is None else
+               'control/continuation opcode' if opcode not in (0x1, 0x2) or not fin else
+               'payload over the inspection cap')
+        _ws_pass(why, opcode, ln)
+        return i + ln, opcode, b''           # pass through untouched, do not inspect, do not hold
     payload = bytes(buf[i:i + ln])
     return i + ln, opcode, bytes(c ^ key[j % 4] for j, c in enumerate(payload))
 
@@ -1915,7 +1951,11 @@ class Handler(BaseHTTPRequestHandler):
                                                                for (u, s), t in TURN_OPEN.items()
                                                                if time.time() - t <= TURN_OPEN_TTL],
                                                'pending': {u: sorted((k, v[0]) for k, v in d.items())
-                                                           for u, d in PENDING_CHATS.items()}},
+                                                           for u, d in PENDING_CHATS.items()},
+                                               # frames we forwarded WITHOUT reading them. Non-empty on a live
+                                               # box is the evidence that the old code was parking them; see
+                                               # _ws_take_frame.
+                                               'ws_passthrough': WS_PASSTHROUGH[-20:]},
                                               indent=2))
         if path == '/gateway/debug-extensions':
             # Server-side truth for an Extensions switch. With ONE GOOSE HOME PER PROFILE there is no single
