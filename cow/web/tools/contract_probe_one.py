@@ -66,7 +66,11 @@ CHECK = r"""(() => {
     numbered: /^\s*1[.)]/m.test(body),
     chars: body.length,
     stuckCount: stuck.length,
-    stuckHead: (stuck[0] || '').slice(0, 700)
+    stuckHead: (stuck[0] || '').slice(0, 1800),
+    // the tag matters as much as the body: the renderer only turns a fence into cards when the language
+    // matches AND the body parses, and I keep having to guess which of the two failed.
+    stuckLangs: [...document.querySelectorAll('pre')].filter((n) => (n.innerText || '').includes('"steps"'))
+      .map((n) => (n.querySelector('code')?.className || n.className || 'none').slice(0, 60))
   });
 })()"""
 
@@ -156,6 +160,8 @@ def main():
                          or (seen.get('chars') or 0) > 900):
                 break
         print(f'  page says: {seen}', flush=True)
+        print(f'  stuckLangs: {seen.get("stuckLangs") if seen else None}', flush=True)
+        print('  stuckHead>>>', (seen or {}).get('stuckHead', '')[:1400], flush=True)
         s = seen or {}
         if s.get('cards') and s.get('cardCopy'):
             ok = True

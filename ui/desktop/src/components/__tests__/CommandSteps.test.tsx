@@ -101,6 +101,18 @@ describe('MarkdownContent wired to the contract', () => {
     expect(screen.queryByTestId('command-steps')).toBeNull();
   });
 
+  it('does not cardify a TEMPLATE ECHO (what Fast actually sent on the box)', () => {
+    // Verbatim from the shipped page: the model copied the rule's own shape back with placeholders, which is
+    // not valid json. The parser is fail-closed, so the person still SEES the text (nothing is blanked) and
+    // we do not fabricate cards from '...'. The fix for this case is the rule, not the renderer - and the
+    // gateway rule now says the shape is an example, never a template to copy back.
+    const echo = '{"steps":[\\n  {"title":"...", "lang":"powershell", "command":"..."},\\n  ...\\n]}';
+    render(<MarkdownContent content={`Do this:\n\n\`\`\`json\n${echo}\n\`\`\`\n`} />,
+      { wrapper: IntlTestWrapper });
+    expect(screen.queryByTestId('command-steps')).toBeNull();
+    expect(screen.getByTestId('markdown-copy-code')).toBeTruthy();
+  });
+
   it('leaves ordinary json as a code block (the model is allowed to show other json)', () => {
     render(<MarkdownContent content={'```json\n{"a":1}\n```\n'} />, { wrapper: IntlTestWrapper });
     expect(screen.queryByTestId('command-steps')).toBeNull();
