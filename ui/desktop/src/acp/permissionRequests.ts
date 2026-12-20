@@ -4,6 +4,7 @@ import type {
 } from '@agentclientprotocol/sdk/unstable';
 import type { Permission } from '../types/permissions';
 import { acpChatSessionActions, acpPermissionUserInputRequestId } from './chatSessionStore';
+import { uniqueId } from '../lib/uniqueId';
 import type { AcpPermissionRequest } from './permissionRequestTypes';
 
 interface PendingPermissionRequest {
@@ -13,6 +14,14 @@ interface PendingPermissionRequest {
 }
 
 const pendingRequests = new Map<string, PendingPermissionRequest>();
+
+/**
+ * A unique id for one permission request. It must NOT be `crypto.randomUUID()` directly: that API exists only
+ * in a secure context, and the team web UI is served over plain http://10.0.0.93 - where it threw before the
+ * card could render, which is what made the agent's session/request_permission fail with -32603 and left the
+ * turn waiting on an approval nobody could give. See lib/uniqueId.ts for the whole account.
+ */
+export const permissionGenerationId = uniqueId;
 
 export async function requestAcpPermission(
   request: RequestPermissionRequest
@@ -25,7 +34,7 @@ export async function requestAcpPermission(
 
   return new Promise<RequestPermissionResponse>((resolve) => {
     const permissionRequest: AcpPermissionRequest = {
-      generation: globalThis.crypto.randomUUID(),
+      generation: permissionGenerationId(),
       request,
     };
     pendingRequests.set(key, { ...permissionRequest, resolve });

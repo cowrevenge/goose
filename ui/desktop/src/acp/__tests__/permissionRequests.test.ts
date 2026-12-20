@@ -5,6 +5,7 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cancelAcpPermissionRequestsForSession,
+  permissionGenerationId,
   requestAcpPermission,
   resolveAcpPermissionRequest,
 } from '../permissionRequests';
@@ -179,5 +180,85 @@ describe('ACP permission requests', () => {
       true
     );
     await expect(secondResponse).resolves.toMatchObject({ outcome: { outcome: 'selected' } });
+  });
+});
+
+/**
+ * THE BUG THESE ARMS EXIST FOR, from the box (goose's own log):
+ *
+ *   goose::acp::server  "permission request failed"  -32603
+ *     {"details": "globalThis.crypto.randomUUID is not a function"}
+ *
+ * crypto.randomUUID is a SECURE-CONTEXT-only API. The team web UI is served over plain http://10.0.0.93, so on
+ * the staff surface that line threw before the card could render: the agent's session/request_permission came
+ * back as a JSON-RPC internal error, so no card appeared AND the tool call waited forever on an approval that
+ * could never arrive. That was both open items (permission card, stalled 'still waiting on the model') from one
+ * call. Node's jsdom test world HAS randomUUID, so the old suite could never see this - each arm below removes
+ * the API the browser would be missing.
+ */
+describe('permissionGenerationId in an insecure context (plain http team webui)', () => {
+  const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+
+  function withCrypto(value: unknown) {
+    Object.defineProperty(globalThis, 'crypto', { value, configurable: true, writable: true });
+  }
+
+  afterEach(() => {
+    if (saved) {
+      Object.defineProperty(globalThis, 'crypto', saved);
+    } else {
+      delete (globalThis as Record<string, unknown>).crypto;
+    }
+  });
+
+  it('uses crypto.randomUUID when the browser actually has it (a secure context)', async () => {
+    const spy = vi.fn(() => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    withCrypto({ randomUUID: spy, getRandomValues: (a: Uint8Array) => a });
+    const p = requestAcpPermission(permissionRequest('session-1', 'tool-1'));
+    await expectStillPending(p);
+    expect(spy).toHaveBeenCalled();
+    expect(appliedGeneration()).toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+  });
+
+  it('still issues a generation when randomUUID is missing, so the card renders', async () => {
+    // This is the team-webui shape: getRandomValues exists, randomUUID does not.
+    withCrypto({ getRandomValues: (a: Uint8Array) => { for (let i = 0; i < a.length; i += 1) a[i] = i; return a; } });
+    const p = requestAcpPermission(permissionRequest('session-1', 'tool-1'));
+    await expectStillPending(p);                       // did NOT throw, so the agent still has a live request
+    const g = appliedGeneration();
+    expect(typeof g).toBe('string');
+    expect(g).toMatch(UUID_V4);
+  });
+
+  it('issues a distinct id per request with no crypto at all (the last resort)', () => {
+    withCrypto(undefined);
+    const a = permissionGenerationId();
+    const b = permissionGenerationId();
+    expect(typeof a).toBe('string');
+    expect(a).not.toBe(b);
+    // a counter that resets each call would make these equal inside the same millisecond
+    const many = new Set(Array.from({ length: 200 }, () => permissionGenerationId()));
+    expect(many.size).toBe(200);
+  });
+
+  it('survives a crypto object that throws on the getter', () => {
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      get() {
+        throw new Error('blocked by the browser');
+      },
+    });
+    const id = permissionGenerationId();
+    expect(typeof id).toBe('string');
+    expect(id.length).toBeGreaterThan(8);
+  });
+
+  it('a permission asked over plain http can still be answered', async () => {
+    withCrypto({ getRandomValues: (a: Uint8Array) => { for (let i = 0; i < a.length; i += 1) a[i] = 7; return a; } });
+    const p = requestAcpPermission(permissionRequest('session-1', 'tool-1'));
+    const g = appliedGeneration();
+    expect(resolveAcpPermissionRequest('session-1', 'tool-1', g, 'allow_once')).toBe(true);
+    await expect(p).resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow-once' } });
   });
 });

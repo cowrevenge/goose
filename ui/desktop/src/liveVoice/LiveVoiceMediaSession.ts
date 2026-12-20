@@ -1,3 +1,5 @@
+import { uniqueId } from '../lib/uniqueId';
+
 const MEDIA_SETUP_TIMEOUT_MS = 15_000;
 
 export class LiveVoiceMediaSession {
@@ -102,7 +104,7 @@ export class LiveVoiceMediaSession {
       this.dataChannel.send(
         JSON.stringify({
           type: 'session.commentary.append',
-          event_id: `event_${globalThis.crypto.randomUUID()}`,
+          event_id: `event_${uniqueId()}`,
           delegation_id: null,
           content,
         })
