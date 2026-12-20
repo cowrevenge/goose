@@ -1171,11 +1171,16 @@ def note_inbound(user, profile, obj):
         if not isinstance(obj, dict):
             return
         method = obj.get('method')
-        if not method or 'id' not in obj:
-            return                      # a notification is not something the client must answer
+        if not method:
+            return
+        # A request (method + id) is the worker asking us something - the fact item 2 needs. A notification
+        # (no id) is recorded too, as the CONTROL on that silence: during any chat the worker must send
+        # session/update through this same parse site, so if the notifications are missing the stamp is
+        # blind and 'no permission request' would mean nothing.
+        direction = 'in' if 'id' in obj else 'in-note'
         with LOCK:
             RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
-                               'method': str(method), 'dir': 'in',
+                               'method': str(method), 'dir': direction,
                                'session_id': (obj.get('params') or {}).get('sessionId')
                                if isinstance(obj.get('params'), dict) else None})
             del RPC_STAMPS[:-80]

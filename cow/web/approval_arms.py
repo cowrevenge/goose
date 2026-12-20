@@ -152,9 +152,15 @@ class ApprovalArms:
           return String(t.length);
         })()""")
         methods = []
+        inbound = []
         try:
             if self.rpc and sid:
-                methods = sorted({str(r.get('method')) for r in (self.rpc(sid) or [])})
+                rows = self.rpc(sid) or []
+                methods = sorted({str(r.get('method')) for r in rows})
+                # dir='in' rows are the WORKER asking the BROWSER (added to gateway.py for exactly this
+                # question). Absence of session/request_permission there means the worker never asked;
+                # its presence with no card means our page dropped it. Two different files.
+                inbound = sorted({str(r.get('method')) for r in rows if r.get('dir') == 'in'})
         except Exception as e:
             methods = [f'rpc unreadable {type(e).__name__}']
         ran_unasked = marker in body
@@ -163,9 +169,10 @@ class ApprovalArms:
                  else 'NO CARD AND NO OUTPUT - the model never called the tool, or the ask was swallowed')
         print(f'  .. permission {marker}: chat={sid} card={card.get("card")} tool={card.get("tool")!r} '
               f'decision={card.get("decision")!r} ran_unasked={ran_unasked} tool_rows={tools_seen} '
-              f'gateway_methods={methods} mode={m1[:24]} arm={m2[:34]} :: {blame}', flush=True)
+              f'gateway_methods={methods} inbound={inbound} mode={m1[:24]} arm={m2[:34]} :: {blame}',
+                  flush=True)
         return {'sid': sid, 'card': card, 'opened': opened, 'picked': picked, 'seam': seam,
-                'ran_unasked': ran_unasked, 'blame': blame, 'mode': m1, 'arm': m2,
+                'ran_unasked': ran_unasked, 'blame': blame, 'mode': m1, 'arm': m2, 'inbound': inbound,
         'mode_state': mode_state, 'worker_view': worker_view}
 
     # ---------------------------------------------------------------------------- the whole permission set
