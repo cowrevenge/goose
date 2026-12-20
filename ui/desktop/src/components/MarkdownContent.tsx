@@ -250,8 +250,14 @@ const MarkdownCode = memo(
     // render it' by looking for [data-testid=command-steps].
     // Accept the tags a model plausibly picks when told to emit a json fence. Widening the TAG is safe
     // because parseCommandSteps is fail-closed: no cards unless the body parses AND every step has a command.
-    const claimsStepsLang =
-      !!match && [COMMAND_STEPS_LANGUAGE, 'jsonc'].includes((match[1] || '').toLowerCase());
+    const claimsStepsLang = (() => {
+      // Accept the tags a model plausibly picks when told to emit a json fence, and NO tag at all: measured
+      // on the box, Fast's damage is usually an unclosed ```json fence, which markdown-it hands us as an
+      // UNTAGGED code block - insisting on the tag is what loses the copy buttons. Safe because a block only
+      // becomes cards if the body parses AND every step carries a command.
+      const tag = (match && match[1] ? String(match[1]) : '').toLowerCase();
+      return !tag || [COMMAND_STEPS_LANGUAGE, 'jsonc'].includes(tag);
+    })();
     if (isBlockLevelCode && claimsStepsLang) {
       const steps = parseCommandSteps(codeContent);
       if (steps) return <CommandSteps steps={steps} />;

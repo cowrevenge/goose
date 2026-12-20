@@ -56,6 +56,11 @@ CHECK = r"""(() => {
   // the shape varies per run, so print the block or keep guessing forever).
   const pres = [...document.querySelectorAll('pre')].map((n) => (n.innerText || '').trim());
   const stuck = pres.filter((p) => p.includes('"steps"'));
+  // Fast has been sending MALFORMED markdown (a <pre> holding only '{"steps":[' while a literal ``` is
+  // visible in the page text). Dump the raw neighbourhood: the fix is written against this, not against a
+  // guess about where the fence broke.
+  const at = body.indexOf('"steps"');
+  const around = at >= 0 ? body.slice(Math.max(0, at - 400), at + 900) : '';
   return JSON.stringify({
     cards: document.querySelectorAll('[data-testid=command-step]').length,
     cardCopy: document.querySelectorAll('[data-testid=command-step-copy]').length,
@@ -66,6 +71,7 @@ CHECK = r"""(() => {
     numbered: /^\s*1[.)]/m.test(body),
     chars: body.length,
     stuckCount: stuck.length,
+    aroundRaw: around,
     stuckHead: (stuck[0] || '').slice(0, 1800),
     // the tag matters as much as the body: the renderer only turns a fence into cards when the language
     // matches AND the body parses, and I keep having to guess which of the two failed.
@@ -162,6 +168,7 @@ def main():
         print(f'  page says: {seen}', flush=True)
         print(f'  stuckLangs: {seen.get("stuckLangs") if seen else None}', flush=True)
         print('  stuckHead>>>', (seen or {}).get('stuckHead', '')[:1400], flush=True)
+        print('  aroundRaw>>>', (seen or {}).get('aroundRaw', '')[:1600], flush=True)
         s = seen or {}
         if s.get('cards') and s.get('cardCopy'):
             ok = True
