@@ -238,14 +238,21 @@ const MarkdownCode = memo(
     // react-markdown gives untagged fenced blocks no language-xxx className,
     // so they look like inline code here. Block-level content always ends with
     // a trailing newline, which inline code spans can never contain.
-    const isBlockLevelCode = !inline && codeContent.endsWith('\n');
+    // A body with no newline at all is an inline mention of the shape, not a fence - that is the only thing
+    // this test has to keep out. Requiring a trailing newline specifically lost Fast's block on the box
+    // (20 Dec: Deep rendered cards, Fast left the same contract as a code block).
+    const isBlockLevelCode = !inline && (codeContent.endsWith('\n') || codeContent.includes('\n'));
 
     // The command-steps contract (see commandSteps.ts): a fenced ```json block that is unmistakably
     // {steps:[{command,...}]} becomes numbered, individually copyable command cards. Anything that is not
     // the shape falls through to the ordinary code block, so a model that half-follows still shows its
     // text - and the browser control can tell 'the model ignored the contract' from 'the UI did not
     // render it' by looking for [data-testid=command-steps].
-    if (isBlockLevelCode && match && match[1].toLowerCase() === COMMAND_STEPS_LANGUAGE) {
+    // Accept the tags a model plausibly picks when told to emit a json fence. Widening the TAG is safe
+    // because parseCommandSteps is fail-closed: no cards unless the body parses AND every step has a command.
+    const claimsStepsLang =
+      !!match && [COMMAND_STEPS_LANGUAGE, 'jsonc'].includes((match[1] || '').toLowerCase());
+    if (isBlockLevelCode && claimsStepsLang) {
       const steps = parseCommandSteps(codeContent);
       if (steps) return <CommandSteps steps={steps} />;
     }

@@ -82,6 +82,25 @@ describe('MarkdownContent wired to the contract', () => {
     expect(screen.getAllByTestId('command-step-copy').length).toBe(2);
   });
 
+  it('accepts the jsonc tag too (a model following the rule should not lose the cards)', () => {
+    // Widening the TAG is safe because the parser is fail-closed: no cards unless the body parses AND every
+    // step carries a command. Measured on the box: Deep rendered cards, Fast left the same contract as a
+    // code block, and the fence tag is one of the two ways that happens.
+    render(<MarkdownContent content={`Here you go:\n\n\`\`\`jsonc\n${CONTRACT}\n\`\`\`\n`} />,
+      { wrapper: IntlTestWrapper });
+    expect(screen.getByTestId('command-steps')).toBeTruthy();
+    expect(screen.getAllByTestId('command-step-copy').length).toBe(2);
+  });
+
+  it('still leaves an INLINE mention of the shape as code (the guard we widened around)', () => {
+    // This is the only thing the block-level test exists to keep out - a single-line `inline` code span must
+    // not turn into cards, so the widening (accepting a body that merely CONTAINS a newline) cannot be a
+    // licence to cardify anything that mentions steps.
+    render(<MarkdownContent content={'Try `{"steps":[{"command":"whoami"}]}` in your shell'} />,
+      { wrapper: IntlTestWrapper });
+    expect(screen.queryByTestId('command-steps')).toBeNull();
+  });
+
   it('leaves ordinary json as a code block (the model is allowed to show other json)', () => {
     render(<MarkdownContent content={'```json\n{"a":1}\n```\n'} />, { wrapper: IntlTestWrapper });
     expect(screen.queryByTestId('command-steps')).toBeNull();
