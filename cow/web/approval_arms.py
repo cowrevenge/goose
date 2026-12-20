@@ -120,6 +120,27 @@ class ApprovalArms:
             mode_state = str(self.perm_mode_state(sid) if sid else '')[:220]
         except Exception as e:
             mode_state = f'modeState unreadable {type(e).__name__}'
+        # Its OWN note, because note() truncates detail to 200 chars and this string IS the evidence.
+        # The gate is real: the chat that just ran must be one the page TOLD the worker about. If the
+        # ACP call blew up (suspicion: getAcpClient is not ready for a brand-new session), this FAILS
+        # and says so instead of leaving 'no card' as one word for three bugs.
+        self.note('page-told-the-worker-the-chats-approval-mode',
+                  bool(sid) and ('"applied":"approve"' in mode_state
+                                 or 'already approve' in mode_state),
+                  f'sid={sid} {mode_state[:180]}')
+        # The worker's own answer, not our hope. server/tools.rs gives every unruled tool AskBefore when the
+        # SESSION's goose_mode is approve, so '1 of 50' means the session is still auto and 'most of 50'
+        # means set_mode arrived. This is the discriminator the gateway journal cannot give (WS is a pipe).
+        worker_view = ''
+        try:
+            raw = str(self.perm_list(sid) if sid else '')
+            rows = json.loads(raw) if raw.strip().startswith('[') else []
+            ask = sum(1 for r in rows if isinstance(r, dict) and r.get('permission') == 'ask_before')
+            worker_view = f'{ask}/{len(rows)} tools ask_before'
+            self.note('worker-session-reports-approve-mode', bool(rows) and ask > 3,
+                      f'sid={sid} {worker_view} raw={raw[:120]}')
+        except Exception as e:
+            worker_view = f'worker view unreadable {type(e).__name__}'
         opened = bool(self.open_chat(sid, f'permission {marker}')) if sid else False
         card = self.wait_approval() if opened else {}
         body = self.body()
@@ -145,7 +166,7 @@ class ApprovalArms:
               f'gateway_methods={methods} mode={m1[:24]} arm={m2[:34]} :: {blame}', flush=True)
         return {'sid': sid, 'card': card, 'opened': opened, 'picked': picked, 'seam': seam,
                 'ran_unasked': ran_unasked, 'blame': blame, 'mode': m1, 'arm': m2,
-        'mode_state': mode_state}
+        'mode_state': mode_state, 'worker_view': worker_view}
 
     # ---------------------------------------------------------------------------- the whole permission set
     def run_permission_arms(self):
@@ -186,7 +207,8 @@ class ApprovalArms:
                   f"chat={a1['sid']} card={a1['card'].get('card')} tool={a1['card'].get('tool')!r} "
                   f"click={clicked} decision={after.get('decision')!r} output_seen={ran} "
                   f"line={str(after.get('shown'))[:60]!r} {a1['blame']} picks={a1['picked']} "
-                  f"mode_state={a1.get('mode_state','')[:180]!r}")
+                  f"mode_state={a1.get('mode_state','')[:150]!r} "
+                  f"worker={a1.get('worker_view','')[:60]!r}")
 
         a2 = self.approval_attempt(f'echo PERMDENY-{stamp}-$((8*8))', f'PERMDENY-{stamp}-64')
         clicked_dn = self.click_approval('tool-approval-deny') if a2['card'].get('card') else 'no card'

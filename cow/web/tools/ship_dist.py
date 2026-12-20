@@ -47,6 +47,25 @@ def main():
     run(['ssh', '-o', 'BatchMode=yes', BOX,
          f'cd ~/{DEST_TREE} && tar -xf desktop-dist.tar && rm desktop-dist.tar && '
          'ls desktop-dist | head -5 && echo COUNT=$(find desktop-dist -type f | wc -l)'])
+    # The staging tree is not what the browser loads. Copy it into the served location and then compare the
+    # SERVED index against the local build - a 'VERDICT OK' that only proves the upload is how a stale deploy
+    # masquerades as a shipped one (measured: two probe runs lost to exactly that).
+    run(['ssh', '-o', 'BatchMode=yes', BOX,
+         f'sudo mkdir -p /opt/goose-web/ui && sudo cp -a ~/{DEST_TREE}/desktop-dist /opt/goose-web/ui/'])
+    served = run(['ssh', '-o', 'BatchMode=yes', BOX,
+                  'grep -oE "(index-web|App)-[A-Za-z0-9_-]+\\.js" /opt/goose-web/ui/desktop-dist/index-web.html '
+                  '| sort | uniq']).stdout
+    local_index = os.path.join(DIST, 'index-web.html')
+    with io.open(local_index, encoding='utf-8', errors='replace') as fh:
+        local = sorted(set(re.findall(r'(?:index-web|App)-[A-Za-z0-9_-]+\.js', fh.read())))
+    served_names = sorted({ln.strip() for ln in served.splitlines() if ln.strip()})
+    if not local:
+        sys.exit('FATAL: the LOCAL index-web.html references no built assets - nothing to compare')
+    if served_names != local:
+        print('served: %s' % served_names)
+        print('local : %s' % local)
+        sys.exit('VERDICT DIST BROKEN: the browser is still loading the previous bundle')
+    print('served bundle matches the build: %s' % ', '.join(served_names))
     print('VERDICT DIST ON BOX OK')
 
 
