@@ -294,31 +294,32 @@ AGENTS_RULES_MARKER = '# written by cow/web/gateway.py'
 AGENTS_RULES_TEXT = AGENTS_RULES_MARKER + ' - the team rule for how to give a person a command.\n' + '''
 ## Commands for the user to run
 
-- Put every command the user should run in its own fenced code block, with a
-  language tag (powershell, bash).
-- One step per block. Never put two steps in one block.
-- Number the steps. Above each block, write one short line saying what it does.
-- The block holds only the runnable command: no prompt characters, comments,
-  output or placeholders.
+A person copies a command; they do not retype one. Prose they have to retype is how a small fleet
+gets a bad afternoon, so when you tell someone to run something, finish the answer with ONE fenced
+```json block in exactly this shape:
+
+```json
+{"steps":[
+  {"title":"Extract the kit","lang":"powershell","command":"Expand-Archive $HOME\\Downloads\\kit.zip"},
+  {"title":"Dry run","lang":"powershell","command":"pwsh $HOME\\Downloads\\kit\\kit.ps1"},
+  {"title":"Apply, only if the dry run ends clean","lang":"powershell","command":"pwsh $HOME\\Downloads\\kit\\kit.ps1 -Apply"}
+]}
+```
+
+Rules for that block:
+- One step per entry. Never put two steps in one `command`.
+- `command` holds ONLY the runnable line: no prompt characters (`PS>`, `$`), no comments, no output,
+  no trailing explanation.
 - Write every command out in full. Never say "same as above with -Apply".
-- Order: extract, dry run, apply. Apply is always its own step and says
-  "only if the dry run ends clean".
-- Use inline `code` for file names and flags in a sentence, never for a
-  command the user should run.
-
-Example:
-
-1. Dry run:
-
-```powershell
-pwsh "$HOME\\Downloads\\<kit>\\<kit>.ps1"
-```
-
-2. Apply, only if the dry run ends clean:
-
-```powershell
-pwsh "$HOME\\Downloads\\<kit>\\<kit>.ps1" -Apply
-```
+- `lang` is the shell (`powershell`, `bash`) so the card can say which one it is.
+- `title` is one short line saying what the step does. Put the safety note there, not in the command
+  ("Apply, only if the dry run ends clean").
+- Order: extract, dry run, apply. Apply is always its own step.
+- The UI turns this block into numbered cards with a copy button, so do NOT also paste the same
+  commands as prose or as extra code blocks - say the reasoning in prose, put the commands once, in
+  the json block.
+- Use inline `code` for file names and flags in a sentence, never for a command to run.
+- If you have nothing for the person to run, leave the block out. Never invent a step to fill it.
 '''
 
 

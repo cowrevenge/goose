@@ -17,11 +17,15 @@ import { currentLocale, currentMessageLocale, loadMessages } from '../i18n';
 import { installElectronShim } from './preloadShim';
 import { installWebChatScope } from './webChatScope';
 import { installWebSubmit } from './webSubmit';
+import { installWebPermissions } from './webPermissions';
 
 // Before anything reads window.electron (theme tokens call getSetting).
 installElectronShim();
 // One documented entry point for automation and deep links (see webSubmit.ts).
 installWebSubmit();
+// the permission-card control (cow/web/prove_desktop.py) sets ask_before through the PRODUCT's own ACP
+// calls, so it needs this installed before anything mounts.
+installWebPermissions();
 // A chat carries its model, and chats are routed by hash: tell the per-chat surfaces when that changes
 // (webChatScope.ts), or the bar keeps describing the chat the person left.
 installWebChatScope();

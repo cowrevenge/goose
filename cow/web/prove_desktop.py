@@ -2840,111 +2840,122 @@ def main():
                     break
         note('per-run-file-card-lives-in-the-transcript', card_ok, card_detail)
 
-        # ---- the reference behaviour he called an ALL requirement: commands the user runs arrive as fenced
-        # code blocks with a copy button. This is the end-to-end half - the harness rule (gateway
-        # AGENTS.md) plus MarkdownContent drawing the box and the button, in the browser, from a real model.
-        # It can say NO in either direction: no block (the model ignored the rule) or a block without the
-        # button (the UI is not drawing it), and the detail prints which.
-        fence_prompt = ('I have a kit at $HOME\\Downloads\\kit-999.zip and the script is '
-                        '$HOME\\Downloads\\kit-999\\kit-999.ps1. Tell me exactly what to run: three '
-                        'numbered steps, one command per step, each command in its own fenced code block '
-                        'with a language tag.')
-        # A fleet model is stochastic about a harness rule, and one missed sample is not a product failure
-        # - but neither is an unconditional retry that hides it. Two samples, and the arm prints BOTH with
-        # the profile that answered, so 'the model ignored the rule' stays a claim we can point at (his own
-        # note: if it has to be right every time, ask for the steps as JSON - that is the fallback once the
-        # evidence says a model keeps ignoring it).
-        fence_tries = []
-        # Grade a KNOWN profile. Leaving it to the ambient default meant this arm silently graded Deep (the
-        # thinking model the fold check loads first) and reported 'MODEL IGNORED THE RULE' twice - a true
-        # fact about Deep, but not the claim the arm makes about the default staff model. Set it through the
-        # API rather than pick_profile: that helper is defined further down main() and calling it from here
-        # would be the same UnboundLocalError the file already warns about.
-        try:
-            api_json(a.url, '/api/profile', user='staff01', method='POST', body={'profile': 'Fast'})
-        except Exception as e:
-            print(f'  .. could not pin the graded profile: {e!r}', flush=True)
-        # Reload so the tab re-dials: the socket URL is asked at page load, so a default we just moved on
-        # the server would not reach a page that is already open (measured: both attempts still graded on
-        # Deep until the page was asked to pick the change up).
-        try:
-            cdp.send('Page.navigate', {'url': a.base})
-            time.sleep(5)
-        except Exception as e:
-            print(f'  .. could not reload after pinning the profile: {e!r}', flush=True)
-        fence_picked = 'Fast'
-        for fence_try in range(2):
-            go_hub(f'the fenced command blocks (attempt {fence_try + 1})')
-            fence_sent = cdp.eval(r"""(async () => {
+        # ---- the contract version of the reference behaviour (20 Dec) --------------------------------
+        # 'Commands the user runs arrive as fenced blocks with a copy button' was an ALL requirement, and it
+        # held on Fast but not on Deep: two attempts, both numbered prose, with the UI provably fine. A rule a
+        # model can quietly ignore is not a rule, so the harness rule (each home's config/AGENTS.md) now asks
+        # for ONE machine-checkable shape - a fenced ```json block {"steps":[{"title","lang","command"}]} -
+        # which ui/desktop/src/components/commandContract.ts parses and CommandSteps.tsx renders as numbered
+        # cards with a copy button each. Both ends are asserted here, per profile, and the attribution says
+        # WHO failed: cards missing but the json visible in a <pre> is the UI; no json at all is the model.
+        # Fast AND Deep are graded on purpose - an arm that inherits the ambient profile can pass on the easy
+        # model and never look at the hard one (measured: that is exactly what the old arm did).
+        contract_prompt = ('I have a kit at $HOME\\Downloads\\kit-999.zip and the script is '
+                           '$HOME\\Downloads\\kit-999\\kit-999.ps1. Tell me exactly what to run: extract, '
+                           'dry run, then apply. Follow the team rule for commands, including the json '
+                           'steps block at the end.')
+
+        def contract_probe(profile, seconds):
+            """Ask one profile for commands and report what the page actually shows."""
+            try:
+                api_json(a.url, '/api/profile', user='staff01', method='POST', body={'profile': profile})
+            except Exception as e:
+                print(f'  .. could not pin {profile}: {e!r}', flush=True)
+            # Reload so the tab re-dials: the socket URL is asked at page load, so a default we just moved on
+            # the server would not reach a page that is already open (measured: both attempts kept using the
+            # previous profile until the page was asked to pick the change up).
+            try:
+                cdp.send('Page.navigate', {'url': a.base})
+                time.sleep(5)
+            except Exception as e:
+                print(f'  .. reload failed before grading {profile}: {e!r}', flush=True)
+            go_hub(f'the command-steps contract on {profile}')
+            sent = cdp.eval(r"""(async () => {
               if (typeof window.__gooseWebSend !== 'function') return 'no hook';
               try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [])); }
               catch (e) { return 'failed: ' + String(e).slice(0, 120); }
-            })()""".replace('%TXT%', json.dumps(fence_prompt)))
-            m_fence = re.search(r'started=([A-Za-z0-9_:.-]+)', str(fence_sent or ''))
-            if m_fence:
+            })()""".replace('%TXT%', json.dumps(contract_prompt)))
+            m_send = re.search(r'started=([A-Za-z0-9_:.-]+)', str(sent or ''))
+            sid = m_send.group(1) if m_send else ''
+            if sid:
                 try:
                     cdp.send('Page.navigate',
-                             {'url': f'{a.url.rstrip("/")}/#/pair?resumeSessionId={m_fence.group(1)}'})
+                             {'url': f'{a.url.rstrip("/")}/#/pair?resumeSessionId={urllib.parse.quote(sid)}'})
                     time.sleep(4)
                 except Exception:
                     pass
-            blocks = {}
-            deadline_fence = time.time() + 200
-            while time.time() < deadline_fence:
+            seen = {}
+            deadline = time.time() + seconds
+            while time.time() < deadline:
                 time.sleep(4)
-                raw_blocks = cdp.eval(r"""(() => {
+                raw = cdp.eval(r"""(() => {
                   const zone = document.querySelector('[data-drop-zone]') || document.body;
+                  const cards = zone.querySelectorAll('[data-testid=command-step]');
+                  const cardCopy = zone.querySelectorAll('[data-testid=command-step-copy]');
                   const pres = Array.from(zone.querySelectorAll('pre'));
-                  const copy = zone.querySelectorAll('[data-testid=markdown-copy-code]');
-                  const txt = (zone.innerText || '');
-                  return JSON.stringify({ pres: pres.length,
-                                          copy: copy.length,
-                                          // the attribution fields: no fences at all is the MODEL ignoring the
-                                          // AGENTS.md rule; raw backticks with no <pre> is the UI not rendering
-                                          // markdown; a <pre> with no button is a UI regression.
-                                          backticks: (txt.match(/```/g) || []).length,
-                                          numbered: /[0-9]+\./.test(txt),
-                                          hash_shown: txt.includes('#'),
-                                          hash_line: (txt.split('\n').find((l) => l.trim().startsWith('#')) || '').slice(0, 80)
-                                        }); })()""")
-                if raw_blocks is None:
-                    blocks = {'why': 'CDP connection died while polling'}
+                  // the contract emitted but not rendered: a <pre> whose text is our json
+                  const rawJson = pres.filter((p) => (p.innerText || '').includes('"steps"')).length;
+                  const fenced = pres.filter((p) => {
+                    const t = (p.innerText || '');
+                    return /[A-Za-z]:\\|pwsh |bash |Get-|Expand-Archive|\.ps1/.test(t);
+                  }).length;
+                  const txt = zone.innerText || '';
+                  return JSON.stringify({
+                    cards: cards.length, cardCopy: cardCopy.length, rawJson, fenced,
+                    stepsWord: /steps/i.test(txt), numbered: /[0-9]+\./.test(txt),
+                    // attribution only: a card title that mentions the apply condition proves the model
+                    // used the shape we asked for rather than a lucky json blob
+                    applyLine: (txt.split('\n').find((l) => /dry run/i.test(l)) || '').slice(0, 80),
+                  }); })()""")
+                if raw is None:
+                    seen = {'why': 'CDP connection died while polling'}
                     break
-                blocks = json.loads(raw_blocks or '{}')
-                if int(blocks.get('pres') or 0) > 0:
+                seen = json.loads(raw or '{}')
+                if int(seen.get('cards') or 0) > 0 or int(seen.get('rawJson') or 0) > 0 \
+                        or int(seen.get('fenced') or 0) > 0:
                     break
             profile_said = '?'
-            if m_fence:
+            if sid:
                 try:
                     rpc_f = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
                     mine_f = [r for r in rpc_f if r.get('user') == 'staff01'
                               and str(r.get('method', '')).endswith('session/prompt')
-                              and r.get('session_id') == m_fence.group(1)]
+                              and r.get('session_id') == sid]
                     profile_said = mine_f[-1].get('profile') if mine_f else '?'
                 except Exception:
                     pass
-            got_block = int(blocks.get('pres') or 0) > 0 and int(blocks.get('copy') or 0) >= 1
-            fence_tries.append({'attempt': fence_try + 1, 'profile': profile_said,
-                                'ok': got_block, 'blocks': blocks})
-            print(f'  .. fenced-command attempt {fence_try + 1}: profile={profile_said} ok={got_block} '
-                  f'{str(blocks)[:160]}', flush=True)
-            if got_block:
-                break
-        fence_ok = any(t['ok'] for t in fence_tries)
-        if not fence_ok:
-            # say WHO failed, per attempt, instead of leaving me to guess
-            def _blame(t):
-                b = t.get('blocks') or {}
-                if int(b.get('backticks') or 0) > 0:
-                    return f"attempt {t['attempt']} (profile {t['profile']}): UI NOT RENDERING MARKDOWN (raw fences visible)"
-                if b.get('numbered'):
-                    return f"attempt {t['attempt']} (profile {t['profile']}): MODEL IGNORED THE RULE (numbered prose, no fences)"
-                return f"attempt {t['attempt']} (profile {t['profile']}): NO ANSWER YET {b}"
-            fence_detail = ' | '.join(_blame(t) for t in fence_tries)
-        else:
-            fence_detail = str(fence_tries)
-        note('commands-render-as-fenced-blocks-with-a-copy-button', fence_ok,
-             f'graded_on={fence_picked} ' + (fence_detail if not fence_ok else str(fence_tries)))
+            cards = int(seen.get('cards') or 0)
+            card_copy = int(seen.get('cardCopy') or 0)
+            ok = cards >= 1 and card_copy >= cards
+            if ok:
+                blame = 'CARDS RENDERED'
+            elif int(seen.get('rawJson') or 0) > 0:
+                blame = 'UI DID NOT RENDER THE CONTRACT (the json is on the page as a code block)'
+            elif int(seen.get('fenced') or 0) > 0:
+                blame = 'MODEL USED THE OLD FENCED RULE (commands in code blocks, no json contract)'
+            elif seen.get('numbered'):
+                blame = 'MODEL IGNORED THE CONTRACT (numbered prose, nothing to copy)'
+            else:
+                blame = f'NO ANSWER YET {seen}'
+            out = {'profile': profile, 'served_by': profile_said, 'ok': ok, 'blame': blame, 'seen': seen,
+                   'chat': sid}
+            print(f'  .. command-steps contract [{profile}] served_by={profile_said} ok={ok} :: {blame} '
+                  f'{str(seen)[:170]}', flush=True)
+            return out
+
+        fast_contract = contract_probe('Fast', 240)
+        deep_contract = contract_probe('Deep', 480)
+        note('command-steps-contract-renders-on-fast', fast_contract['ok'],
+             f"profile={fast_contract['profile']} served_by={fast_contract['served_by']} "
+             f"{fast_contract['blame']} {str(fast_contract['seen'])[:220]}")
+        note('command-steps-contract-renders-on-deep', deep_contract['ok'],
+             f"profile={deep_contract['profile']} served_by={deep_contract['served_by']} "
+             f"{deep_contract['blame']} {str(deep_contract['seen'])[:220]}")
+        # the copy button has to be the real one (it writes the clipboard); the unit tests cover the
+        # component, this proves the SHIPPED bundle wires it up
+        note('command-cards-are-copyable-in-the-shipped-bundle',
+             fast_contract['ok'] and int(fast_contract['seen'].get('cardCopy') or 0) >= 1,
+             f"cardCopy={fast_contract['seen'].get('cardCopy')} cards={fast_contract['seen'].get('cards')}")
 
         cdp.eval(r"""(() => { const i = document.querySelector('[data-testid=attach-file-input]');
                               if (i) i.value = ''; return 'cleared'; })()""")
@@ -3402,6 +3413,208 @@ def main():
              f'max_elapsed={max([int(s.get("elapsed") or 0) for s in ind_snaps] or [0])}s '
              f'last={ind_snaps[-1] if ind_snaps else None} '
              f'(the sentence itself is asserted in src/components/LoadingGoose.test.tsx with fake timers)')
+
+        # ---- the permission card, pressed against a REAL model ------------------------------------
+        # ToolApprovalButtons.test.tsx proves the component's three decisions. What only the box can prove is
+        # the loop a person lives with: the WORKER asks (ask_before, set through the product's own ACP call -
+        # src/web/webPermissions.ts, not by editing permission.yaml behind the app), the tool DOES NOT run
+        # until a button is pressed, and each of the three buttons does the different thing it claims.
+        # The command prints a value the prompt never contains (`echo ok-$((6*7))` -> ok-42), so 'it ran' is
+        # a fact about the worker and not about text on the page.
+        def perm_call(js_method, args_js):
+            return cdp.eval(r"""(async () => {
+              const h = window.__gooseWebPermissions;
+              if (!h) return 'no hook';
+              try { return String(await h.JSM(...ARGS)); } catch (e) { return 'failed: ' + String(e).slice(0, 150); }
+            })()""".replace('JSM', js_method).replace('ARGS', args_js))
+
+        def perm_set(tool, level):
+            return perm_call('set', f'[{json.dumps(tool)}, {json.dumps(level)}]')
+
+        def perm_list(session_id):
+            return perm_call('list', f'[{json.dumps(session_id)}, "developer"]')
+
+        def approval_state():
+            try:
+                raw = cdp.eval(r"""(() => {
+                  const b = document.querySelector('[data-testid=tool-approval-buttons]');
+                  const d = document.querySelector('[data-testid=tool-approval-decision]');
+                  const body = (document.body.innerText || '').replace(/\s+/g, ' ');
+                  return JSON.stringify({ card: !!b,
+                                          tool: b ? b.getAttribute('data-tool') : null,
+                                          decision: d ? d.getAttribute('data-decision') : null,
+                                          shown: d ? (d.innerText || '').slice(0, 80) : null,
+                                          len: body.length });
+                })()""")
+                return json.loads(raw or '{}')
+            except Exception:
+                return {}
+
+        def wait_approval(seconds=150):
+            deadline = time.time() + seconds
+            last = {}
+            while time.time() < deadline:
+                snap_the_wait()
+                last = approval_state()
+                if last.get('card') or last.get('decision'):
+                    return last
+                time.sleep(2)
+            return last
+
+        def click_approval(testid):
+            return cdp_click(cdp, f'[data-testid={testid}]', testid)
+
+        def body_has(token, tries=45, gap=2.0):
+            for _ in range(tries):
+                body = cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
+                if token in body:
+                    return True
+                snap_the_wait()
+                time.sleep(gap)
+            return False
+
+        def start_tool_turn(prompt_text, profile='Fast'):
+            """Hub -> choose the profile -> send ONE turn. Returns (sid, what_the_pick_said, seam_said)."""
+            picked = pick_profile(profile)
+            sid, seam = '', ''
+            for _try in range(3):
+                seam = cdp.eval(r"""(async () => {
+                  if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+                  try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [])); }
+                  catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+                })()""".replace('%TXT%', json.dumps(prompt_text)))
+                m_send = re.search(r'started=([A-Za-z0-9_:.-]+)', str(seam or ''))
+                if m_send:
+                    sid = m_send.group(1)
+                    break
+                time.sleep(4)
+            return sid, picked, str(seam)[:120]
+
+        SHELL_TOOL = 'developer__shell'
+        stamp_p = int(time.time())
+        # (0) the hook must exist in the SHIPPED bundle, and it must be able to say NO - a level goose does
+        # not know is rejected on the page rather than dropped by the worker, which is the difference
+        # between 'the card never appeared' meaning a bug and meaning our own typo.
+        refused = perm_set(SHELL_TOOL, 'sometimes')
+        note('permission-hook-refuses-an-unknown-level', 'rejected' in str(refused),
+             f'set(bogus)={str(refused)[:120]!r}')
+        armed = str(perm_set(SHELL_TOOL, 'ask_before'))
+        note('permission-hook-can-arm-a-tool', 'ok' in armed, f'set(ask_before)={armed[:120]!r}')
+
+        # (1) ALLOW ONCE: the card must block the tool, and pressing it must let exactly that call through.
+        sid_po, picked_po, seam_po = start_tool_turn(
+            'Use the shell tool exactly once to run this command, then tell me what it printed: '
+            f'echo PERMOK-{stamp_p}-$((6*7))')
+        opened_po = open_chat_page(sid_po, 'permission allow-once') if sid_po else False
+        card_po = wait_approval() if opened_po else {}
+        clicked_po = click_approval('tool-approval-allow-once') if card_po.get('card') else 'no card'
+        ran_po = body_has(f'PERMOK-{stamp_p}-42') if clicked_po == 'clicked' else False
+        after_po = approval_state()
+        note('permission-card-allow-once-runs-the-tool',
+             bool(card_po.get('card')) and after_po.get('decision') == 'allow_once' and ran_po,
+             f'chat={sid_po} card={card_po.get("card")} tool={card_po.get("tool")!r} '
+             f'click={clicked_po} decision={after_po.get("decision")!r} output_seen={ran_po} '
+             f'line={str(after_po.get("shown"))[:60]!r} picks={picked_po} seam={seam_po[:60]}')
+
+        # (2) DENY: the tool must NOT run. The token is only ever produced by the command, so its absence is
+        # evidence about the worker, not about wording we control.
+        # Arm BEFORE sending: a tool that is not in ask_before when the model calls it runs immediately and
+        # the arm would then be reporting 'no card' about our own timing, not about the app.
+        armed_dn = str(perm_set(SHELL_TOOL, 'ask_before'))
+        sid_dn, picked_dn, seam_dn = start_tool_turn(
+            'Use the shell tool exactly once to run this command, then tell me what it printed: '
+            f'echo PERMDENY-{stamp_p}-$((8*8))')
+        opened_dn = open_chat_page(sid_dn, 'permission deny') if sid_dn else False
+        card_dn = wait_approval() if opened_dn else {}
+        clicked_dn = click_approval('tool-approval-deny') if card_dn.get('card') else 'no card'
+        time.sleep(6)
+        ran_dn = body_has(f'PERMDENY-{stamp_p}-64', tries=6, gap=2.0)
+        after_dn = approval_state()
+        note('permission-card-deny-stops-the-tool',
+             bool(card_dn.get('card')) and after_dn.get('decision') == 'deny_once' and not ran_dn,
+             f'chat={sid_dn} card={card_dn.get("card")} tool={card_dn.get("tool")!r} click={clicked_dn} '
+             f'decision={after_dn.get("decision")!r} output_seen={ran_dn} (must be False) '
+             f'line={str(after_dn.get("shown"))[:60]!r} arm={armed_dn[:40]}')
+
+        # (3) ALWAYS ALLOW: the whole point of the second button is that it is NOT the first one. Prove the
+        # difference by asking the same kind of question again in the SAME chat: no card may appear, and the
+        # second command must still run. An arm that only checks the recorded decision cannot tell the two
+        # allow buttons apart, which is precisely the bug this card has had before.
+        armed_aa = str(perm_set(SHELL_TOOL, 'ask_before'))
+        sid_aa, picked_aa, seam_aa = start_tool_turn(
+            'Use the shell tool exactly once to run this command, then tell me what it printed: '
+            f'echo PERMALWAYS-{stamp_p}-$((9*9))')
+        opened_aa = open_chat_page(sid_aa, 'permission always allow') if sid_aa else False
+        card_aa = wait_approval() if opened_aa else {}
+        clicked_aa = click_approval('tool-approval-always-allow') if card_aa.get('card') else 'no card'
+        ran_aa = body_has(f'PERMALWAYS-{stamp_p}-81') if clicked_aa == 'clicked' else False
+        after_aa = approval_state()
+        # second turn, same chat, same tool: the ask must be gone
+        second = cdp.eval(r"""(async () => {
+          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+          try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [], %SID%)); }
+          catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+        })()""".replace('%TXT%', json.dumps(
+            'Use the shell tool exactly once to run this command, then tell me what it printed: '
+            f'echo PERMSECOND-{stamp_p}-$((10*10))')).replace('%SID%', json.dumps(sid_aa)))
+        ran_second = body_has(f'PERMSECOND-{stamp_p}-100', tries=30, gap=2.0)
+        card_second = approval_state()
+        note('permission-card-always-allow-stops-asking',
+             bool(card_aa.get('card')) and after_aa.get('decision') == 'always_allow' and ran_aa
+             and ran_second and not card_second.get('card'),
+             f'chat={sid_aa} first_card={card_aa.get("card")} decision={after_aa.get("decision")!r} '
+             f'first_ran={ran_aa} second_ran={ran_second} second_card={card_second.get("card")} '
+             f'(False is the claim) send2={str(second)[:60]} arm={armed_aa[:40]}')
+
+        # controls leave the box as they found it: goose's web posture is no prompt per shell call, and we
+        # deliberately put it into ask_before three times, so put it back and SAY what is left.
+        left = str(perm_set(SHELL_TOOL, 'always_allow'))
+        listed = str(perm_list(sid_aa or sid_po or ''))
+        note('permission-control-leaves-the-tool-unblocked', 'ok' in left,
+             f'restore={left[:80]!r} worker_says={listed[:120]!r}')
+
+        # ---- mid-turn F5: reload while the model still owes an answer -------------------------------
+        # The staff habit is F5. The turn must survive it: the client re-attaches to the in-flight stream
+        # (it does not restart it, and it does not sit there spinning forever) and the answer still lands.
+        stamp_r = int(time.time())
+        marker_r = f'RELOAD-{stamp_r}-PINEAPPLE'
+        sid_r, picked_r, seam_r = start_tool_turn(
+            'Count out loud from 1 to 120, one number per line, then on the last line write only the word '
+            f'{marker_r}.')
+        # the reload happens MID-TURN on purpose: no wait for the answer first
+        reloaded = 'unknown'
+        try:
+            cdp.send('Page.navigate', {'url': a.base})
+            time.sleep(3)
+            reloaded = 'navigated'
+        except Exception as e:
+            reloaded = f'{type(e).__name__}: {e!r}'[:80]
+        opened_r = open_chat_page(sid_r, 'after an F5 during the turn') if sid_r else False
+        # sample IMMEDIATELY: the claim is that the page is WAITING again, which is only observable while it
+        # still is. An arm that polls for the answer alone cannot tell a re-attached stream from a chat that
+        # was re-read from disk after the run finished.
+        waiting_after_reload = False
+        waits = []
+        for _ in range(10):
+            snap = (json.loads(cdp.eval(js_page_facts()) or '{}') or {})
+            ind = cdp.eval(r"""(() => {
+                  const n = document.querySelector('[data-testid=loading-indicator]');
+                  if (!n) return null;
+                  return JSON.stringify({ stalled: n.getAttribute('data-stalled'),
+                                          elapsed: Number(n.getAttribute('data-elapsed-seconds')) });
+                })()""")
+            waits.append(ind)
+            if ind:
+                waiting_after_reload = True
+                break
+            time.sleep(1.5)
+        landed_r = body_has(marker_r, tries=60, gap=2.0)
+        note('mid-turn-reload-reattaches-and-answers',
+             opened_r and waiting_after_reload and landed_r,
+             f'chat={sid_r} reload={reloaded} reopened={opened_r} '
+             f'waited_again={waiting_after_reload} answer_landed={landed_r} '
+             f'seams={seam_r[:50]} first_ind={str(waits[0] if waits else None)[:70]} '
+             f'snaps={len(waits)} picks={picked_r}')
 
         shot = cdp.send('Page.captureScreenshot', {'format': 'png'})
         with open(a.out, 'wb') as fh:

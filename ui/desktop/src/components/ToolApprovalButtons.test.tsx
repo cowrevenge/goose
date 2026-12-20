@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveAcpPermissionRequest } from '../acp/permissionRequests';
 import { IntlTestWrapper } from '../i18n/test-utils';
-import ToolApprovalButtons from './ToolApprovalButtons';
+import ToolApprovalButtons, { type ToolApprovalData } from './ToolApprovalButtons';
 
 vi.mock('../acp/permissionRequests', () => ({
   resolveAcpPermissionRequest: vi.fn(),
@@ -103,5 +103,94 @@ describe('ToolApprovalButtons', () => {
       'permission-generation-b',
       'allow_once'
     );
+  });
+
+  // The three buttons a browser control has to press on a REAL model. Asserted by data-testid rather than
+  // by role+name because this card is on Desktop (Windows/Linux) and the web bundle, the labels are
+  // translated, and 'which of the two allow buttons was honoured' is the whole claim (a card that says
+  // 'Allowed once' after clicking Always Allow is a permissions bug that reads like a typo).
+  describe('the three decisions, by testid', () => {
+    // Every arm gets its OWN generation key. The component remembers a resolved decision in a
+    // module-level map keyed by generation (so a re-mounted card does not offer a button again), and
+    // that cache survives between it() blocks - reuse one key and the second arm is handed the first
+    // arm's 'allow_once' with the buttons already gone (same failure mode as the preload acp-info
+    // cache in src/web/__tests__/preloadShimAcpInfo.test.ts). A test that inherits state is a test
+    // that passes without asking the component anything.
+    let seq = 0;
+    const freshData = (extra: Partial<ToolApprovalData> = {}): ToolApprovalData => {
+      seq += 1;
+      return {
+        id: `tool-call-decision-${seq}`,
+        generation: `permission-generation-decision-${seq}`,
+        toolName: 'developer__shell',
+        sessionId: 'session-1',
+        ...extra,
+      };
+    };
+
+    it('exposes Allow Once, Always Allow and Deny as separate testids', () => {
+      renderWithIntl(<ToolApprovalButtons data={freshData()} />);
+      expect(screen.getByTestId('tool-approval-buttons')).toBeInTheDocument();
+      expect(screen.getByTestId('tool-approval-allow-once')).toBeInTheDocument();
+      expect(screen.getByTestId('tool-approval-always-allow')).toBeInTheDocument();
+      expect(screen.getByTestId('tool-approval-deny')).toBeInTheDocument();
+    });
+
+    it('Allow Once records allow_once, not always_allow', async () => {
+      resolveAcpPermissionRequestMock.mockReturnValue(true);
+      const data = freshData();
+      renderWithIntl(<ToolApprovalButtons data={data} />);
+      await userEvent.click(screen.getByTestId('tool-approval-allow-once'));
+      expect(resolveAcpPermissionRequestMock).toHaveBeenCalledWith(
+        'session-1', data.id, data.generation, 'allow_once'
+      );
+      const card = screen.getByTestId('tool-approval-decision');
+      expect(card.getAttribute('data-decision')).toBe('allow_once');
+    });
+
+    it('Always Allow records always_allow', async () => {
+      resolveAcpPermissionRequestMock.mockReturnValue(true);
+      const data = freshData();
+      renderWithIntl(<ToolApprovalButtons data={data} />);
+      await userEvent.click(screen.getByTestId('tool-approval-always-allow'));
+      expect(resolveAcpPermissionRequestMock).toHaveBeenCalledWith(
+        'session-1', data.id, data.generation, 'always_allow'
+      );
+      const card = screen.getByTestId('tool-approval-decision');
+      expect(card.getAttribute('data-decision')).toBe('always_allow');
+      expect(card.textContent).toContain('Always allowed');
+    });
+
+    it('Deny records deny_once and the tool did not run', async () => {
+      resolveAcpPermissionRequestMock.mockReturnValue(true);
+      const data = freshData();
+      renderWithIntl(<ToolApprovalButtons data={data} />);
+      await userEvent.click(screen.getByTestId('tool-approval-deny'));
+      expect(resolveAcpPermissionRequestMock).toHaveBeenCalledWith(
+        'session-1', data.id, data.generation, 'deny_once'
+      );
+      expect(screen.getByTestId('tool-approval-decision').getAttribute('data-decision'))
+        .toBe('deny_once');
+    });
+
+    it('a prompt-driven approval offers no Always Allow (you cannot whitelist a question)', () => {
+      renderWithIntl(
+        <ToolApprovalButtons data={freshData({ prompt: 'Run this command?' })} />
+      );
+      expect(screen.getByTestId('tool-approval-allow-once')).toBeInTheDocument();
+      expect(screen.queryByTestId('tool-approval-always-allow')).toBeNull();
+      expect(screen.getByTestId('tool-approval-deny')).toBeInTheDocument();
+    });
+
+    it('a resolved card never offers the buttons again (the map is the point)', async () => {
+      resolveAcpPermissionRequestMock.mockReturnValue(true);
+      const data = freshData();
+      const { rerender } = renderWithIntl(<ToolApprovalButtons data={data} />);
+      await userEvent.click(screen.getByTestId('tool-approval-deny'));
+      rerender(<ToolApprovalButtons data={data} />);
+      expect(screen.queryByTestId('tool-approval-buttons')).toBeNull();
+      expect(screen.getByTestId('tool-approval-decision').getAttribute('data-decision'))
+        .toBe('deny_once');
+    });
   });
 });

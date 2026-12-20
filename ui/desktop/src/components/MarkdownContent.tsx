@@ -27,6 +27,8 @@ const customOneDarkTheme = {
 };
 
 import { Check, Copy } from './icons';
+import { CommandSteps } from './CommandSteps';
+import { COMMAND_STEPS_LANGUAGE, parseCommandSteps } from './commandContract';
 import { wrapHTMLInCodeBlock } from '../utils/htmlSecurity';
 import { BLOCKED_PROTOCOLS } from '../utils/urlSecurity';
 import { getTextDirection } from '../utils/textDirection';
@@ -237,6 +239,16 @@ const MarkdownCode = memo(
     // so they look like inline code here. Block-level content always ends with
     // a trailing newline, which inline code spans can never contain.
     const isBlockLevelCode = !inline && codeContent.endsWith('\n');
+
+    // The command-steps contract (see commandSteps.ts): a fenced ```json block that is unmistakably
+    // {steps:[{command,...}]} becomes numbered, individually copyable command cards. Anything that is not
+    // the shape falls through to the ordinary code block, so a model that half-follows still shows its
+    // text - and the browser control can tell 'the model ignored the contract' from 'the UI did not
+    // render it' by looking for [data-testid=command-steps].
+    if (isBlockLevelCode && match && match[1].toLowerCase() === COMMAND_STEPS_LANGUAGE) {
+      const steps = parseCommandSteps(codeContent);
+      if (steps) return <CommandSteps steps={steps} />;
+    }
 
     return isBlockLevelCode ? (
       <CodeBlock language={match ? match[1] : 'text'}>{codeContent.replace(/\n$/, '')}</CodeBlock>

@@ -113,7 +113,12 @@ export default function ToolApprovalButtons({ data }: { data: ToolApprovalData }
       cancel: intl.formatMessage(i18n.cancelled),
     };
     return (
-      <p className="text-sm text-muted-foreground mt-2">
+      // the recorded decision is asserted by its testid + data-decision, not by matching the English:
+      // a browser control must be able to prove WHICH button was honoured even after the strings are
+      // translated (this card is on all three surfaces, and 'allowed' vs 'allowed once' is not a
+      // difference a person notices but it is the whole difference for Allow once vs Always allow).
+      <p className="text-sm text-muted-foreground mt-2"
+         data-testid="tool-approval-decision" data-decision={decision} data-tool={toolName}>
         {toolName} - {statusMessages[decision]}
       </p>
     );
@@ -121,10 +126,12 @@ export default function ToolApprovalButtons({ data }: { data: ToolApprovalData }
 
   return (
     <>
-      <div className="flex items-center gap-2 mt-2">
+      <div className="flex items-center gap-2 mt-2"
+           data-testid="tool-approval-buttons" data-tool={toolName}>
         <Button
           className="rounded-full"
           variant="secondary"
+          data-testid="tool-approval-allow-once"
           onClick={() => handleAction('allow_once')}
         >
           {intl.formatMessage(i18n.allowOnce)}
@@ -133,17 +140,20 @@ export default function ToolApprovalButtons({ data }: { data: ToolApprovalData }
           <Button
             className="rounded-full"
             variant="secondary"
+            data-testid="tool-approval-always-allow"
             onClick={() => handleAction('always_allow')}
           >
             {intl.formatMessage(i18n.alwaysAllow)}
           </Button>
         )}
-        <Button className="rounded-full" variant="outline" onClick={() => handleAction('deny_once')}>
+        <Button className="rounded-full" variant="outline"
+                data-testid="tool-approval-deny"
+                onClick={() => handleAction('deny_once')}>
           {intl.formatMessage(i18n.deny)}
         </Button>
       </div>
       {approvalError && (
-        <p className="text-sm text-red-500 mt-2" role="alert">
+        <p className="text-sm text-red-500 mt-2" role="alert" data-testid="tool-approval-error">
           {approvalError}
         </p>
       )}
