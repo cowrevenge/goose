@@ -14,6 +14,7 @@
  */
 import { currentChatSessionId } from './preloadShim';
 import { invalidateWebProfileContext } from './webContextLimit';
+import { syncWebOpenTurns } from './webOpenTurns';
 
 export const WEB_CHAT_CHANGED_EVENT = 'cowweb:chat-changed';
 
@@ -37,6 +38,10 @@ export function syncWebChatScope(): boolean {
   // The profile context is per chat: the context window and the thinking defaults must belong to the
   // model this chat is talking to, not to the last one the person opened.
   invalidateWebProfileContext();
+  // A reload mid-turn leaves the page looking idle while the worker is still answering (the chat store is
+  // per page load, so its Streaming state died with the old page). Ask the gateway - it is the one thing
+  // that knows a prompt is still outstanding - and re-paint the waiting state from that.
+  void syncWebOpenTurns(now || undefined);
   try {
     window.dispatchEvent(new CustomEvent(WEB_CHAT_CHANGED_EVENT, { detail: { session: now } }));
     // The composer (provider details, context counter) and the thinking chip already refresh on this one
@@ -55,6 +60,9 @@ export function installWebChatScope(): void {
   if (installed) return;
   installed = true;
   lastSession = snapshot();
+  // An F5 fires NO hashchange, and the reload mid-turn is exactly the case this exists for - so the first
+  // check has to happen here, not only on a change.
+  void syncWebOpenTurns(lastSession || undefined);
   try {
     window.addEventListener('hashchange', syncWebChatScope);
   } catch {

@@ -28,8 +28,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../components/ui/dropdown-menu';
-import { acpSetSessionThinkingEffort } from '../acp/providers';
-import type { ThinkingEffort } from '../types/providers';
+
 import { defineMessages, useIntl } from '../i18n';
 import { cn } from '../utils';
 import { webActiveProfile } from './webContextLimit';
@@ -50,27 +49,10 @@ const LABELS: Record<Level, keyof typeof i18n> = {
   medium: 'medium',
   high: 'high',
 };
-const STORE_KEY = '***';
-/** sessions we have already pushed a level to, so a re-render does not spam set_config_option */
-const applied = new Set<string>();
-
-function remembered(): Record<string, string> {
-  try {
-    return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') as Record<string, string>;
-  } catch {
-    return {};
-  }
-}
-
-function remember(profile: string, level: Level): void {
-  try {
-    const all = remembered();
-    all[profile] = level;
-    localStorage.setItem(STORE_KEY, JSON.stringify(all));
-  } catch {
-    /* no storage: the chip still works for this chat */
-  }
-}
+// The per-profile memory and the push live in ONE module now (webThinkingLevel.ts). They used to be here,
+// which is how the chip could show 'Off' while the gateway forwarded high - the browser remembered one
+// thing, the gateway another, and the chip's own push swallowed its failures.
+import { ensureWebSessionThinking, remember, remembered } from './webThinkingLevel';
 
 export function WebThinkingChip({
   sessionId,
@@ -95,13 +77,8 @@ export function WebThinkingChip({
       : active.effortDefault) as Level;
     setLevel(next as Level);
     // A chat opened before the profile was known (or before this component mounted) still needs the
-    // level the human chose; Desktop does the same for a new session it builds.
-    if (sessionId && !applied.has(sessionId)) {
-      applied.add(sessionId);
-      void acpSetSessionThinkingEffort(sessionId, next as ThinkingEffort).catch(() => {
-        applied.delete(sessionId);
-      });
-    }
+    // level the human chose. One call, one memory, and a failure that is not eaten.
+    if (sessionId) void ensureWebSessionThinking(sessionId);
   }, [sessionId]);
 
   useEffect(() => {
@@ -123,8 +100,10 @@ export function WebThinkingChip({
     if (profile) remember(profile, next);
     try {
       if (sessionId) {
-        await acpSetSessionThinkingEffort(sessionId, next as ThinkingEffort);
-        applied.add(sessionId);
+        // go through the shared push so the dedupe map and the reported failure are the same ones the
+        // pre-send path uses; revert the chip if the worker did not take it.
+        const res = await ensureWebSessionThinking(sessionId);
+        if (res.startsWith('thinking push failed')) throw new Error(res.slice(0, 120));
       }
     } catch (e) {
       setLevel(previous);                       // never leave the chip lying about what the worker has

@@ -14,6 +14,7 @@
  */
 import { createSession } from '../sessions';
 import { ensureWebSessionMode } from './webPermissions';
+import { ensureWebSessionThinking } from './webThinkingLevel';
 import { acpChatSessionController } from '../acp/chatSessionController';
 import { acpChatSessionStore } from '../acp/chatSessionStore';
 import { AppEvents } from '../constants/events';
@@ -61,6 +62,7 @@ export async function webSendPrompt(
     // The worker honours the mode the SESSION carries (server/tools.rs reads session.goose_mode), and a
     // web session is born 'auto', which answers its own permission request. Tell it before the prompt.
     await ensureWebSessionMode(target);
+    await ensureWebSessionThinking(target);
     const snapshot = acpChatSessionStore.getSnapshot(target);
     if (!snapshot) throw new Error(`chat ${target} is not open in this tab`);
     await acpChatSessionController.submitMessage(

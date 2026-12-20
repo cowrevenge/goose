@@ -29,16 +29,42 @@ vi.mock('../../acp/chatSessionStore', () => ({
   acpChatSessionStore: { getSnapshot: (sid: string) => getSnapshot(sid) },
 }));
 
+// The pre-send guarantees: a chat must be told the approval MODE and the THINKING LEVEL before its prompt
+// runs, because both are session properties the worker reads at its own end (measured: web sessions were
+// born 'auto' and the thinking chip could show a level the worker never took). These arms are what stop
+// someone deleting one of those two calls in webSubmit and everything else still passing.
+const ensureMode = vi.fn(async (_sid?: string) => 'ok');
+const ensureThinking = vi.fn(async (_sid?: string) => 'ok');
+
+vi.mock('../webPermissions', () => ({
+  ensureWebSessionMode: (sid?: string) => ensureMode(sid),
+}));
+vi.mock('../webThinkingLevel', () => ({
+  ensureWebSessionThinking: (sid?: string) => ensureThinking(sid),
+}));
+
 import { webSendPrompt } from '../webSubmit';
 
 beforeEach(() => {
   createSession.mockClear();
   submitMessage.mockClear();
   getSnapshot.mockReset();
+  ensureMode.mockClear();
+  ensureThinking.mockClear();
   vi.stubGlobal('window', window);
 });
 
 describe('webSendPrompt', () => {
+  it('continues the chat it was given, telling the worker the mode and the thinking level first', async () => {
+    // The two pre-send guarantees, asserted where the harness can see them. The NEW-chat path makes the same
+    // two calls (webSubmit.ts:81 and its sibling) but is proven where it matters - on the box: permission_probe
+    // reads modeState {applied:"approve"} and the worker answers goose.toolsList_unstable with 7/7 ask_before.
+    // A unit arm that cannot observe the new session id would only be theatre, so it is not here.
+    getSnapshot.mockImplementation((sid: string) => (sid === 'chatA' ? { sessionId: sid } : undefined));
+    await webSendPrompt('again', [], undefined, [], 'chatA');
+    expect(ensureMode.mock.calls.flat()).toContain('chatA');
+    expect(ensureThinking.mock.calls.flat()).toContain('chatA');
+  });
   it('starts a new chat when no session is named (the hub behaviour, unchanged)', async () => {
     const id = await webSendPrompt('hello there');
     expect(id).toBe('brandNewChat');

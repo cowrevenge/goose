@@ -1270,6 +1270,43 @@ def note_turn_memory(user, sid, prompt_text):
         log(f'auto-capture skipped user={user} session={sid}: {e!r}')
         return {'auto': f'error {type(e).__name__}'}
 
+# --------------------------------------------------------------------------------- open turns (web F5)
+# The browser loses 'a turn is running' when it reloads: the chat session store is per page load, and
+# chatState is only Streaming while an attempt id is set. The gateway is the one thing that KNOWS a prompt is
+# outstanding, so it says so and the web layer paints the waiting state again. Bounded by age on purpose: a
+# stale entry would strand a spinner over a finished answer, which is worse than showing no spinner.
+TURN_OPEN = {}
+TURN_OPEN_TTL = 600            # seconds; older than this we stop claiming the turn is running
+
+
+def mark_turn_open(user, params):
+    """Record that this chat has a prompt in flight. Never raises - it is on the prompt path."""
+    try:
+        if not user or not isinstance(params, dict):
+            return
+        sid = str(params.get('sessionId') or '')[:80]
+        if not sid:
+            return
+        TURN_OPEN[(user, sid)] = time.time()
+        # keep the table small no matter how many chats a person opens
+        for k in [k for k, t in TURN_OPEN.items() if time.time() - t > TURN_OPEN_TTL * 3]:
+            TURN_OPEN.pop(k, None)
+    except Exception as e:
+        log(f'WARNING: open-turn note failed user={user} ({e!r})')
+
+
+def open_turn_for(user, sid):
+    """Is a turn outstanding for THIS chat right now? Returns the age in seconds, or None."""
+    try:
+        t = TURN_OPEN.get((user, str(sid or '')))
+        if not t:
+            return None
+        age = time.time() - t
+        return age if age <= TURN_OPEN_TTL else None
+    except Exception:
+        return None
+
+
 def note_memory(user, params):
     """Per-turn memory hook: refresh the chat's AGENTS.md from the memory files and log what went in.
 
@@ -1318,6 +1355,7 @@ def chat_stamp_http(user, method, path, body):
         changed = chat_harmonise_load(user, params)
     elif m.endswith('session/prompt'):
         chat_note_prompt(user, params)
+        mark_turn_open(user, params)
         note_memory(user, params)
     return json.dumps(msg).encode() if changed else body
 
@@ -1442,6 +1480,7 @@ def ws_stamp_stream(user, profile, buf):
                     # (by the model or in Settings > Memories) is in front of goose on the NEXT prompt -
                     # 'read from disk every turn' is the spec and this is the one place on the web surface
                     # that sees every turn.
+                    mark_turn_open(user, params)
                     note_memory(user, params)
                 if method.endswith('session/set_config_option') and params.get('configId') == 'thinking_effort':
                     eff = str(params.get('value') or '').strip().lower()
@@ -1701,6 +1740,9 @@ class Handler(BaseHTTPRequestHandler):
             # What the harness gave each chat, and which of those bindings it could prove.
             return self._send(200, json.dumps({'on': chat_folders_on(),
                                                'allocations': CHAT_LOG[-40:],
+                                               'open_turns': [[u, s, round(time.time() - t)]
+                                                               for (u, s), t in TURN_OPEN.items()
+                                                               if time.time() - t <= TURN_OPEN_TTL],
                                                'pending': {u: sorted((k, v[0]) for k, v in d.items())
                                                            for u, d in PENDING_CHATS.items()}},
                                               indent=2))
