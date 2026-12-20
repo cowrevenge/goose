@@ -292,11 +292,25 @@ class ApprovalArms:
                 first_ind = ind
                 break
             time.sleep(1.5)
+        # Ask the PAGE what it decided, after the DOM sample so my own question cannot manufacture a
+        # PASS. Three failures look identical in the DOM (no spinner): the gateway never listed the turn,
+        # the lookup failed, or the store was not Idle so the claim was refused. This says which.
+        decision = ''
+        try:
+            decision = str(self.cdp.eval(r"""(async () => {
+              try {
+                if (typeof window.__gooseWebOpenTurns !== 'function') return 'no seam (old bundle)';
+                return await window.__gooseWebOpenTurns(%SID%);
+              } catch (e) { return 'seam threw: ' + String(e).slice(0, 140); }
+            })()""".replace('%SID%', json.dumps(sid or ''))))
+        except Exception as e:
+            decision = f'seam unreadable {type(e).__name__}: {e!r}'[:140]
         landed = self.body_has(marker, tries=60, gap=2.0)
         self.note('mid-turn-reload-reattaches-and-answers',
                   opened and waiting and landed,
                   f'chat={sid} reload={reloaded} reopened={opened} waited_again={waiting} '
-                  f'answer_landed={landed} seam={seam[:50]} first_ind={str(first_ind)[:70]} picks={picked}')
+                  f'answer_landed={landed} seam={seam[:50]} first_ind={str(first_ind)[:70]} '
+                  f'page_says={decision[:170]!r} picks={picked}')
 
     def run_all(self, home):
         self.home = home

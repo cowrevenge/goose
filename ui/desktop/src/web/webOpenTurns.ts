@@ -129,6 +129,20 @@ function scheduleWatch(sid: string): void {
   setTimeout(tick, WATCH_MS);
 }
 
+/**
+ * Diagnostic seam, the same shape as window.__gooseWebPermissions and window.__gooseWebSend: a control can
+ * ask the page WHAT IT DECIDED about the waiting state instead of inferring it from the DOM. Read-only with
+ * respect to app state - it just calls the sync that already runs on install and on a chat change.
+ */
+export function installWebOpenTurns(): void {
+  try {
+    (globalThis as Record<string, any>).__gooseWebOpenTurns = (sessionId?: string) =>
+      syncWebOpenTurns(sessionId);
+  } catch {
+    /* no globalThis (unit contexts) */
+  }
+}
+
 /** test seam */
 export function resetWebOpenTurnsForTests(): void {
   running.clear();

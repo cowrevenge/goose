@@ -16,6 +16,7 @@ import { applyThemeTokens } from '../theme/theme-tokens';
 import { currentLocale, currentMessageLocale, loadMessages } from '../i18n';
 import { installElectronShim } from './preloadShim';
 import { installWebChatScope } from './webChatScope';
+import { installWebOpenTurns } from './webOpenTurns';
 import { installWebSubmit } from './webSubmit';
 import { installWebPermissions } from './webPermissions';
 
@@ -29,6 +30,8 @@ installWebPermissions();
 // A chat carries its model, and chats are routed by hash: tell the per-chat surfaces when that changes
 // (webChatScope.ts), or the bar keeps describing the chat the person left.
 installWebChatScope();
+// The F5-during-a-turn claim has to be observable from a control, not inferred from the DOM
+installWebOpenTurns();
 
 // Force dark: the team box is a dark tool and Desktop's own tokens drive the palette.
 try {

@@ -41,6 +41,8 @@ def main():
     ap.add_argument('--user', default='staff01')
     ap.add_argument('--profile', default='Fast')
     ap.add_argument('--permission-only', action='store_true')
+    ap.add_argument('--reload-only', action='store_true',
+                    help='run just the mid-turn F5 arm (the fast loop while fixing it)')
     a = ap.parse_args()
     base = a.url.rstrip('/')
 
@@ -144,6 +146,8 @@ def main():
                                 if r.get('user') == a.user and r.get('session_id') == sid])
         if a.permission_only:
             arms.run_permission_arms()
+        elif a.reload_only:
+            arms.run_reload_arm()
         else:
             arms.run_all(base)
     finally:
