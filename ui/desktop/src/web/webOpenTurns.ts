@@ -121,6 +121,11 @@ function watch(sid: string): void {
       if (!caring) return;
       const state = (snap as { chatState?: ChatState } | undefined)?.chatState;
       if (running.has(sid)) {
+        if (humanOwnsTheChat(state)) {
+          // the card is the truth right now; stop painting over it
+          drop(sid);
+          return;
+        }
         if (state === undefined || state === ChatState.Idle) {
           try {
             acpChatSessionActions.setChatState(sid, ChatState.Thinking);
@@ -135,6 +140,18 @@ function watch(sid: string): void {
   } catch {
     /* never let the convenience break the chat */
   }
+}
+
+/**
+ * A state the PERSON owns, not us. While the store says it is waiting for the user (an approval card is up),
+ * a spinner we painted is the wrong thing on screen - the person owes an answer, not the model. Measured on
+ * the box: the approval buttons sat in the DOM with a ZERO-SIZED BOX, which is what happens when `live` is
+ * true (BaseChat gates isWaitingForUser on chatState === WaitingForUserInput, and MessageList turns that into
+ * TurnRun's live). Our own timer is the one thing on this surface that writes Thinking every 3s, so it must
+ * not be the thing that overwrites a question.
+ */
+function humanOwnsTheChat(state: ChatState | undefined): boolean {
+  return state === ChatState.WaitingForUserInput;
 }
 
 /** Re-ask on a timer while we care, with a hard budget: a stranded spinner is the bad direction. */
@@ -196,6 +213,12 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
         // control saw no waiting state at all). Text appearing is not a reason to say 'nothing is running'.
         drop(sid);
         return remember(sid, 'a live attempt owns it, stood down');
+      }
+      if (humanOwnsTheChat(state)) {
+        // The store says a card is up and the human owes an answer. Our claim is a spinner for a model that is
+        // not working - hand the screen over, and stop the timer that would otherwise paint over it.
+        drop(sid);
+        return remember(sid, 'the person owes an answer, stood down');
       }
       if (state === undefined || state === ChatState.Idle) {
         // RE-ASSERT. This is the second half of the bug: finishSessionLoad (acp/chatSessionStore.ts:239)

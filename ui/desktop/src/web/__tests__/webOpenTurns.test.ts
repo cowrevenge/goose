@@ -248,4 +248,45 @@ describe('web open turns (the F5 mid-turn state)', () => {
     const out = await syncWebOpenTurns('');
     expect(out).toContain('no session');
   });
+
+  /**
+   * THE APPROVAL CARD MUST WIN. On the box the approval buttons were in the DOM with a ZERO-SIZED BOX: the
+   * card is only drawn outside the collapsed run while BaseChat's chatState is WaitingForUserInput (that is
+   * what MessageList turns into TurnRun's `live`), and our own timer writes Thinking every 3s while the
+   * gateway says a turn is open. A spinner that overwrites a question leaves staff staring at 'still waiting
+   * on the model' while the agent waits for a click. These arms are the guard on that.
+   */
+  it('never stamps Thinking over a chat that is waiting for the person', async () => {
+    getSnapshot.mockReturnValue({ chatState: ChatState.WaitingForUserInput, messages: [] });
+    route({ openTurns: [['staff01', 'chatA', 5]] });
+    setChatState.mockClear();
+    const out = await syncWebOpenTurns('chatA');
+    expect(out).toContain('will retry');            // refused, not answered - we do not own this moment
+    expect(setChatState).not.toHaveBeenCalled();    // and we did not paint over the card
+  });
+
+  it('gives the screen up when the store starts waiting for the user', async () => {
+    route({ openTurns: [['staff01', 'chatA', 5]] });
+    await syncWebOpenTurns('chatA');                // we claim it: Idle -> Thinking
+    getSnapshot.mockReturnValue({ chatState: ChatState.WaitingForUserInput, messages: [] });
+    setChatState.mockClear();
+    const out = await syncWebOpenTurns('chatA');
+    expect(out).toContain('stood down');
+    expect(setChatState).not.toHaveBeenCalled();    // not Thinking, and not Idle over the card either
+  });
+
+  it('the store listener stops re-asserting once the person owes an answer', async () => {
+    route({ openTurns: [['staff01', 'chatA', 5]] });
+    await syncWebOpenTurns('chatA');                // claim
+    setChatState.mockClear();
+    // the store now says the card is up; a notification must not stamp Thinking back over it
+    for (const l of [...claimListeners]) l({ chatState: ChatState.WaitingForUserInput, messages: [] });
+    expect(setChatState).not.toHaveBeenCalled();
+    // AND the claim is gone: the next time the store is genuinely Idle we must be able to claim it again as
+    // NEW ('marked streaming'), not inherit the old one ('still open'). Without the drop in the listener this
+    // second call reads 'still open' - so this line is what makes the arm able to fail.
+    getSnapshot.mockReturnValue({ chatState: ChatState.Idle, messages: [] });
+    const again = await syncWebOpenTurns('chatA');
+    expect(again).toContain('marked streaming');
+  });
 });
