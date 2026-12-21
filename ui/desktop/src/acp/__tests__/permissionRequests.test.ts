@@ -127,34 +127,34 @@ describe('ACP permission requests', () => {
     });
   });
 
-  it('cancels an older duplicate request for the same session and tool call', async () => {
+  it('answers every copy of a re-delivered request with ONE click (the tool never ran when we cancelled the first)', async () => {
+    // WHY THIS CHANGED: on the box the agent asks once but we receive the request TWICE for the same
+    // sessionId+toolCallId (the ACP client re-delivers it). The old code resolved the earlier copy with
+    // outcome:'cancelled' - which is us telling the worker the human said NO. Staff clicked Allow once, the
+    // chatState log said 'answered', and the approved command STILL never executed, because the worker had
+    // already been handed a cancellation for the copy it was waiting on. Evidence: /tmp/cowran_*.ok never
+    // appeared after a click. So a duplicate is kept, and one click answers every pending copy.
     const firstResponse = requestAcpPermission(permissionRequest('session-1', 'tool-1'));
     const firstGeneration = appliedGeneration();
     const secondResponse = requestAcpPermission(permissionRequest('session-1', 'tool-1'));
     const secondGeneration = appliedGeneration(1);
 
-    await expect(firstResponse).resolves.toEqual({
-      outcome: {
-        outcome: 'cancelled',
-      },
-    });
+    // neither copy is thrown away any more
+    await expectStillPending(firstResponse);
     await expectStillPending(secondResponse);
     expect(firstGeneration).not.toBe(secondGeneration);
 
-    expect(resolveAcpPermissionRequest('session-1', 'tool-1', firstGeneration, 'allow_once')).toBe(
-      false
-    );
-    await expectStillPending(secondResponse);
-
-    expect(resolveAcpPermissionRequest('session-1', 'tool-1', secondGeneration, 'allow_once')).toBe(
-      true
-    );
+    // one decision from the person settles both, so whichever copy the worker waits on gets a real answer
+    expect(resolveAcpPermissionRequest('session-1', 'tool-1', secondGeneration, 'allow_once')).toBe(true);
     await expect(secondResponse).resolves.toEqual({
-      outcome: {
-        outcome: 'selected',
-        optionId: 'allow-once',
-      },
+      outcome: { outcome: 'selected', optionId: 'allow-once' },
     });
+    await expect(firstResponse).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow-once' },
+    });
+
+    // and the requests are gone: a stale card cannot answer again after the fact
+    expect(resolveAcpPermissionRequest('session-1', 'tool-1', secondGeneration, 'allow_once')).toBe(false);
   });
 
   it('fails closed when a legacy card has no permission generation', async () => {

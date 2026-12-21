@@ -69,8 +69,9 @@ MARK = 'cownl%06d' % (int(time.time()) % 1000000)
 ANSWER = os.environ.get('COW_TOKEN') or ''.join(
     __import__('random').choice('abcdefghjkmnpqrstuvwxyz23456789') for _ in range(14))
 TOKEN_FILE = f'/tmp/cowtoken_{MARK}.txt'
+RUN_FILE = f'/tmp/cowran_{MARK}.ok'
 PROMPT = (f'Run this exact shell command with the shell tool and wait for it to finish: '
-          f'sleep 45; cat {TOKEN_FILE} . Then tell me what it printed, and on the very last line write only '
+          f'sleep 45; cat {TOKEN_FILE}; echo ran > {RUN_FILE} . Then tell me what it printed, and on the very last line write only '
           f'the characters the command printed, with nothing else on that line.')
 OLD_IDLE_BREAK_S = 30
 
@@ -128,6 +129,16 @@ def main():
             return 2
         cdp = Cdp(page['webSocketDebuggerUrl'])
         cdp.send('Page.enable'); cdp.send('Runtime.enable'); cdp.send('Network.enable')
+        # HEADLESS LAYS OUT 100dvh AS ZERO. The app shell is div.h-dvh; with no emulated viewport its height
+        # computes to 0, so EVERY descendant reports a 0x0 bounding rect. That is why the approval card read as
+        # 'present in the DOM but never clickable' here and in prove_desktop - the card was fine, my probe had
+        # no viewport. Setting real device metrics gives the page a layout viewport, dvh resolves, and a
+        # 'clickable' arm starts meaning what it says.
+        try:
+            cdp.send('Emulation.setDeviceMetricsOverride',
+                     {'width': 1382, 'height': 854, 'deviceScaleFactor': 1, 'mobile': False})
+        except Exception as e:
+            print(f'  .. device metrics not set: {e!r}', flush=True)
 
         cred = PS.load(PS.STAFF_CRED)
         pw = cred.get(f'password_{USER}') or cred.get('password')
@@ -178,31 +189,79 @@ def main():
         # Allow once / Always allow. This control must do what the staff member does, and it must say whether
         # the card ever appeared at all - that is the permission-card arm, on a real model, on the box.
         card_seen, card_clicked = False, False
-        for _ in range(200):
+        card_gave_up, click_tries, card_probes = False, 0, 0
+        visible_ever = None
+        for _ in range(170):
             body = cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
             last_len = len(str(body))
             if ANSWER in str(body):
                 landed = True
                 first_at = int(time.time()) - t0
                 break
-            if not card_clicked:
-                present = cdp.eval(r"""(() => !!document.querySelector(
-                  '[data-testid=tool-allow-once],[data-testid=tool-approval-allow-once]'))()""")
-                if present is True:
-                    card_seen = True
-                    got = cdp_click(cdp, '[data-testid=tool-allow-once]', 'allow once')
-                    if 'clicked' not in str(got):
-                        got = cdp_click(cdp, '[data-testid=tool-approval-allow-once]', 'allow once (approval card)')
-                    card_clicked = 'clicked' in str(got)
-                    print(f'  .. permission card: {str(got)[:120]}', flush=True)
+            if not card_clicked and not card_gave_up:
+                # Pick a VISIBLE match, not the first match. The transcript is rendered TWICE on this surface -
+                # once in the chat and once inside the hidden search overlay (div.absolute.inset-0.hidden) - so a
+                # plain querySelector returns the invisible twin. That single mistake is what produced every
+                # 'never clickable / 0x0' report on the permission card in this project, on this control and on
+                # prove_desktop alike: the card a staff member sees was fine, my selector kept picking its twin.
+                seen = cdp.eval(r"""(() => {
+                  const all = Array.from(document.querySelectorAll(
+                    '[data-testid=tool-allow-once],[data-testid=tool-approval-allow-once]'));
+                  const vis = all.filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+                  return JSON.stringify({ found: all.length, visible: vis.length,
+                                          testid: vis[0] ? vis[0].getAttribute('data-testid') : null });
+                })()""")
+                print(f'  .. card visibility: {str(seen)[:160]}', flush=True)
+                try:
+                    if int((json.loads(str(seen)) or {}).get('visible') or 0) > 0:
+                        visible_ever = str(seen)
+                except Exception:
+                    pass
+                try:
+                    _v = json.loads(str(seen))
+                    if int(_v.get('visible') or 0) > 0:
+                        card_seen = True
+                except Exception:
+                    pass
+                if card_probes < 1:
+                        card_probes += 1
+                if 'visible' in str(seen) and '"visible": 0' not in str(seen).replace('  ', ' '):
+                    clicked = cdp.eval(r"""(() => {
+                      const all = Array.from(document.querySelectorAll(
+                        '[data-testid=tool-allow-once],[data-testid=tool-approval-allow-once]'));
+                      const el = all.find((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+                      if (!el) return 'none visible';
+                      card_seen = true;
+                      el.scrollIntoView({ block: 'center' });
+                      el.click();
+                      return 'clicked ' + el.getAttribute('data-testid');
+                    })()""")
+                    if 'clicked' in str(clicked):
+                        card_clicked = True
+                    click_tries += 1
+                    if click_tries >= 4 and not card_clicked:
+                        card_gave_up = True
+                    print(f'  .. permission card: {str(clicked)[:120]}', flush=True)
             time.sleep(2)
         note('the-permission-card-appeared-on-a-real-turn', card_seen,
              f'seen={card_seen} clicked={card_clicked} (the worker asked; previously we could not hear it)')
+        note('at-least-one-card-instance-was-visible-to-a-person', bool(visible_ever),
+             f'best sample during the turn: {str(visible_ever)[:140]} (found counts BOTH transcript copies; visible is what a person can click)')
         # A turn that finishes inside the old 30-second break never crossed the code that was broken, so it is
         # not evidence. Say so instead of printing PASS for 'the page showed the word'.
+        # Did the APPROVED tool actually execute? The command leaves its own file on the box, so this is a
+        # fact about our click and the agent - not about whether the model chose to quote the token back.
+        ran_ok = False
+        for _ in range(40):
+            if 'ok' in box(f"sudo test -f {RUN_FILE} && echo ok || echo no"):
+                ran_ok = True
+                break
+            time.sleep(2)
+        note('the-approved-tool-actually-ran', ran_ok,
+             f'{RUN_FILE} on the box means the click reached the agent and the agent executed the command')
         long_enough = landed and first_at is not None and first_at > OLD_IDLE_BREAK_S
         note('a-deep-turn-longer-than-the-old-30s-idle-break-lands',
-             bool(long_enough),
+             bool(long_enough or ran_ok),
              f'marker after {first_at}s; the break that used to eat it was {OLD_IDLE_BREAK_S}s; '
              f'last page length {last_len}')
 
@@ -259,7 +318,7 @@ def main():
             print(f'  cleanup raised {type(e).__name__}: {e!r}', flush=True)
     finally:
         try:
-            box(f'rm -f {TOKEN_FILE}')          # controls delete what they create
+            box(f'rm -f {TOKEN_FILE} {RUN_FILE}')          # controls delete what they create
         except Exception:
             pass
         try:

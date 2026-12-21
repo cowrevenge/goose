@@ -13,7 +13,7 @@ interface PendingPermissionRequest {
   resolve: (response: RequestPermissionResponse) => void;
 }
 
-const pendingRequests = new Map<string, PendingPermissionRequest>();
+const pendingRequests = new Map<string, PendingPermissionRequest[]>();
 
 /**
  * A unique id for one permission request. It must NOT be `crypto.randomUUID()` directly: that API exists only
@@ -27,17 +27,19 @@ export async function requestAcpPermission(
   request: RequestPermissionRequest
 ): Promise<RequestPermissionResponse> {
   const key = permissionRequestKey(request.sessionId, request.toolCall.toolCallId);
-  const previous = pendingRequests.get(key);
-  if (previous) {
-    previous.resolve(cancelledPermissionResponse());
-  }
+  const generation = permissionGenerationId();
 
   return new Promise<RequestPermissionResponse>((resolve) => {
-    const permissionRequest: AcpPermissionRequest = {
-      generation: permissionGenerationId(),
-      request,
-    };
-    pendingRequests.set(key, { ...permissionRequest, resolve });
+    // MEASURED ON THE BOX: the agent asks once and we see TWO writes for the same sessionId+toolCallId (the
+    // ACP client re-delivers the request). This used to resolve the earlier copy with outcome:'cancelled' -
+    // which tells the worker the human said NO. The person then clicked Allow once, our chatState log said
+    // 'answered', and the tool STILL never ran, because the worker had already been handed a cancellation for
+    // the request it was waiting on. So a repeat is kept, not cancelled: one click resolves every pending copy
+    // of that call with the SAME decision (see resolveAcpPermissionRequest).
+    const permissionRequest: AcpPermissionRequest = { generation, request };
+    const list = pendingRequests.get(key) ?? [];
+    list.push({ ...permissionRequest, resolve });
+    pendingRequests.set(key, list);
     acpChatSessionActions.applyPermissionRequest(permissionRequest);
   });
 }
@@ -49,24 +51,42 @@ export function resolveAcpPermissionRequest(
   action: Permission
 ): boolean {
   const key = permissionRequestKey(sessionId, toolCallId);
-  const pending = pendingRequests.get(key);
-  if (!pending || !generation || pending.generation !== generation) {
+  const list = pendingRequests.get(key);
+  if (!list || !list.length) {
     return false;
   }
-
+  // The card that was clicked names ONE generation. Because the same call can be pending more than once (the
+  // re-delivery above), that one human decision is applied to every pending copy - the worker gets a real
+  // answer no matter which copy it is waiting on, and never an accidental 'cancelled'.
+  // A card must say WHICH request it is answering; an untagged click is a stale render and is refused (an
+  // earlier arm pins this, and it is what stops an old card resolving a newer question).
+  if (!generation) {
+    return false;
+  }
+  const hit = list.filter((pending) => pending.generation === generation);
+  if (!hit.length) {
+    return false;
+  }
+  const response = permissionResponseForAction(hit[0].request, action);
   pendingRequests.delete(key);
   acpChatSessionActions.resolveUserInputRequest(
     sessionId,
     acpPermissionUserInputRequestId(toolCallId)
   );
-  pending.resolve(permissionResponseForAction(pending.request, action));
+  for (const pending of list) {
+    pending.resolve(response);
+  }
   return true;
 }
 
 export function cancelAcpPermissionRequestsForSession(sessionId: string): void {
-  for (const [key, pending] of pendingRequests) {
-    if (pending.request.sessionId === sessionId) {
-      pendingRequests.delete(key);
+  for (const [key, list] of pendingRequests) {
+    const stillHere = list.filter((pending) => pending.request.sessionId === sessionId);
+    if (!stillHere.length) {
+      continue;
+    }
+    pendingRequests.delete(key);
+    for (const pending of stillHere) {
       acpChatSessionActions.cancelPermissionRequest(
         sessionId,
         pending.request.toolCall.toolCallId,

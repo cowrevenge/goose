@@ -64,8 +64,14 @@ class ApprovalArms:
     def approval_state(self):
         try:
             raw = self.cdp.eval(r"""(() => {
-              const b = document.querySelector('[data-testid=tool-approval-buttons]');
-              const d = document.querySelector('[data-testid=tool-approval-decision]');
+              // Visible instances only. The transcript is rendered TWICE on this surface - once in the chat
+              // and once inside the hidden search overlay (an ancestor with Tailwind 'hidden', display:none) -
+              // so querySelector used to return the invisible twin and every card arm here reported
+              // 'never clickable / 0x0' while the card a person sees was fine. Measured on the box:
+              // {found: 2, visible: 1}. Counting hidden copies made the arm fail a working product.
+              const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+              const b = Array.from(document.querySelectorAll('[data-testid=tool-approval-buttons]')).filter(vis)[0] || null;
+              const d = Array.from(document.querySelectorAll('[data-testid=tool-approval-decision]')).filter(vis)[0] || null;
               const body = (document.body.innerText || '').replace(/\s+/g, ' ');
               return JSON.stringify({ card: !!b,
                                       tool: b ? b.getAttribute('data-tool') : null,
@@ -89,6 +95,18 @@ class ApprovalArms:
         return last
 
     def click_approval(self, testid):
+        # Click a VISIBLE instance (same hidden-twin reason as approval_state). Falls back to the plain
+        # selector so an older bundle without two copies still works.
+        out = self.cdp.eval(r"""(() => {
+          const all = Array.from(document.querySelectorAll('[data-testid=%T%]'));
+          const el = all.find((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+          if (!el) return 'none visible (found ' + all.length + ')';
+          el.scrollIntoView({ block: 'center' });
+          el.click();
+          return 'clicked visible ' + %T%;
+        })()""".replace('%T%', json.dumps(testid)))
+        if 'clicked' in str(out):
+            return out
         return self.click(f'[data-testid={testid}]', testid)
 
     def body(self):
