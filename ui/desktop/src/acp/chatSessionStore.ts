@@ -223,7 +223,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     resetReplayState(entry);
     entry.sessionLoadError = undefined;
     entry.progressMessage = undefined;
-    entry.chatState = ChatState.LoadingConversation;
+    noteChatState(entry, ChatState.LoadingConversation, "beginSessionLoad");
     return notify(sessionId, entry);
   };
 
@@ -282,7 +282,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     if (chatState === ChatState.Idle) {
       entry.progressMessage = undefined;
     }
-    entry.chatState = chatState;
+    noteChatState(entry, chatState, "setChatState(action)");
     return notify(sessionId, entry);
   };
 
@@ -302,7 +302,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
       entry.chatState === ChatState.WaitingForUserInput &&
       entry.pendingUserInputRequestIds.size === 0
     ) {
-      entry.chatState = ChatState.Streaming;
+      noteChatState(entry, ChatState.Streaming, 'resolveUserInputRequest: answered, the model owes the rest');
       return notify(sessionId, entry);
     }
 
@@ -329,7 +329,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     entry.pendingCancelPromptAttemptId = null;
     entry.promptCancellationRestoreState = null;
     entry.pendingUserInputRequestIds.clear();
-    entry.chatState = ChatState.Streaming;
+    noteChatState(entry, ChatState.Streaming, 'startPromptAttempt: we sent the prompt');
     entry.sessionLoadError = undefined;
     entry.notifications = [];
     entry.progressMessage = undefined;
@@ -505,7 +505,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     entry.pendingUserInputRequestIds.add(
       acpPermissionUserInputRequestId(request.request.toolCall.toolCallId)
     );
-    entry.chatState = ChatState.WaitingForUserInput;
+    noteChatState(entry, ChatState.WaitingForUserInput, 'applyPermissionRequest: the agent asked for approval');
     return notify(request.request.sessionId, entry);
   };
 
@@ -530,7 +530,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     const changes = entry.adapter.applyElicitationRequest(request);
     applyChatStateChanges(entry, changes);
     entry.pendingUserInputRequestIds.add(acpElicitationUserInputRequestId(request.id));
-    entry.chatState = ChatState.WaitingForUserInput;
+    noteChatState(entry, ChatState.WaitingForUserInput, 'applyElicitationRequest: the agent asked a question');
     return notify(request.sessionId, entry);
   };
 
@@ -711,6 +711,59 @@ function actionsFromStore(store: AcpChatSessionStoreInternal): AcpChatSessionAct
     clearActivePromptAttempt: store.clearActivePromptAttempt,
     isCurrentPromptAttempt: store.isCurrentPromptAttempt,
   };
+}
+
+/**
+ * Every chatState write goes through here with a CAUSE, so a control (or a person debugging a stuck chat) can
+ * ask the store what it did and when instead of guessing which of these writes stomped the state they care
+ * about. Measured need: the approval card is present but 0x0 while BaseChat needs
+ * chatState === WaitingForUserInput to stop calling the run 'live' - applyPermissionRequest sets it, and
+ * something later overwrote it. Read it with window.__gooseChatStateLog(sessionId).
+ */
+const CHAT_STATE_LOG_LIMIT = 60;
+const chatStateLogBySession = new Map<string, Array<{ at: number; state: string; why: string }>>();
+
+function noteChatState(entry: StoreEntry, chatState: ChatState, why: string): void {
+  entry.chatState = chatState;
+  try {
+    const key = entryKeyOf(entry);
+    const list = chatStateLogBySession.get(key) ?? [];
+    list.push({ at: Date.now(), state: chatState as string, why });
+    if (list.length > CHAT_STATE_LOG_LIMIT) {
+      list.splice(0, list.length - CHAT_STATE_LOG_LIMIT);
+    }
+    chatStateLogBySession.set(key, list);
+  } catch {
+    /* diagnostics must never break a chat */
+  }
+}
+
+/** StoreEntry is keyed by session id in the map, not on the object, so read what it does carry. */
+function entryKeyOf(entry: StoreEntry): string {
+  const s = (entry as unknown as { session?: { id?: string } }).session;
+  return s?.id ?? 'unknown';
+}
+
+export function acpChatStateLog(sessionId?: string): Array<{ at: number; state: string; why: string }> {
+  try {
+    if (sessionId) {
+      return (chatStateLogBySession.get(sessionId) ?? []).slice();
+    }
+    const all: Array<{ at: number; state: string; why: string }> = [];
+    for (const list of chatStateLogBySession.values()) {
+      all.push(...list);
+    }
+    all.sort((a, b) => a.at - b.at);
+    return all.slice(-200);
+  } catch {
+    return [];
+  }
+}
+
+try {
+  (globalThis as Record<string, unknown>).__gooseChatStateLog = acpChatStateLog;
+} catch {
+  /* no globalThis (unit contexts) */
 }
 
 function applyChatStateChanges(entry: StoreEntry, changes: AcpChatStateChange[]): void {

@@ -215,6 +215,18 @@ def main():
         jrn = box(f"sudo journalctl -u goose-web-gateway --since '{since}' --no-pager "
                   f"| grep -E 'ws relay idle|session/prompt' | tail -40")
         closed = [l for l in jrn.splitlines() if 'ws relay idle' in l and USER in l]
+        # WHY THE CARD IS NOT CLICKABLE, asked of the page instead of guessed: the store now tags every
+        # chatState write with a cause (acp/chatSessionStore.ts noteChatState) and exposes
+        # window.__gooseChatStateLog(). BaseChat only stops calling the run 'live' while chatState is
+        # WaitingForUserInput, so the sequence of writes is the answer.
+        state_log = cdp.eval(r"""(() => (typeof window.__gooseChatStateLog === 'function'
+          ? JSON.stringify((window.__gooseChatStateLog() || []).slice(-14))
+          : 'no seam'))()""")
+        print(f'  .. chatState writes: {str(state_log)[:900]}', flush=True)
+        wrote_waiting = 'applyPermissionRequest' in str(state_log)
+        note('the-store-recorded-that-the-agent-asked', wrote_waiting,
+             'the log must show applyPermissionRequest setting WaitingForUserInput'
+             if not wrote_waiting else f'saw the ask; later writes are above (stomp?)')
         note('the-relay-did-not-hang-up-mid-turn', not closed,
              ' | '.join(l.strip()[-110:] for l in closed) or 'no ws relay idle line for this user')
         # THE GATE THIS FILE WAS MISSING. 'the marker appeared' says a turn completed; it does not say whose.
