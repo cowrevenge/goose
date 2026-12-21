@@ -216,7 +216,9 @@ describe('TurnRun', () => {
     const { runs, rowContexts } = runsOf(running);
     draw(runs[0], rowContexts, { live: true, startedAt: Date.now() / 1000 - 75 });
 
-    expect(row()).toHaveTextContent('Running a command…');
+    // The ask is ANSWERED here, so nothing is 'going on' and the row says what it did. (Before the fix this
+    // fixture had no result for t2, so the arm was really asserting 'a pending ask shows no card' - the bug.)
+    expect(row()).toHaveTextContent(/running a command/i);
     expect(row()).toHaveTextContent('cargo build');
     expect(row()).toHaveTextContent(/1m 1\ds/);
     expect(row()).not.toHaveTextContent('Read a file');
@@ -287,18 +289,24 @@ describe('TurnRun', () => {
   });
 
   it('takes the call into the row once the user has answered and the turn works again', () => {
-    const { runs, rowContexts } = runsOf(asking);
+    // THE SCENARIO MUST MATCH ITS NAME. This drew `asking`, which still carries confirm('t2') and has
+    // no result for t2 - the call was in fact STILL awaiting approval while the arm demanded 'Running a
+    // command.' and no card. It was pinning the bug (a pending ask hidden because live=true). Answer it for
+    // real: the user clicked, the call ran, and only then is the row all there is to say.
+    const answered: Message[] = [...asking, msg('r2', 'user', [result('t2')])];
+    const { runs, rowContexts } = runsOf(answered);
     draw(runs[0], rowContexts, { live: true, startedAt: Date.now() / 1000 - 5 });
 
-    expect(row()).toHaveTextContent('Running a command…');
-    expect(row()).toHaveTextContent('rm -rf build');
+    expect(row()).toHaveTextContent(/ran a command/i);
+        // (no target assertion on the row: a multi-step row names the KINDS it did - 'Read a
+    // file, ran a command' - and the concrete command is asserted in the fold below.)
     expect(row()).not.toHaveTextContent('Waiting for you');
     expect(screen.queryByText('approval card t2')).toBeNull();
     fireEvent.click(row());
     const steps = screen.getByTestId('turn-run').querySelector('.turn-run-steps') as HTMLElement;
     expect(Array.from(steps.children).map((step) => step.textContent)).toEqual([
       'Read a filea.rs',
-      'Running a command…rm -rf build',
+      'Ran a commandrm -rf build',
     ]);
   });
 
@@ -366,5 +374,101 @@ describe('TurnRun', () => {
       })
     );
     expect(cardRenders.get('t2')).toBe(1);
+  });
+});
+/**
+ * THE APPROVAL CARD, ON A LIVE TURN (the team-webui bug this block exists for).
+ *
+ * Measured on the box with CDP after the crypto.randomUUID crash was fixed: the worker's
+ * session/request_permission reached us, the agent sat on the tool call - and the page had NO card. The
+ * approval buttons were in the DOM with a ZERO-SIZED BOX, because a run whose call is awaiting approval is
+ * still `live` (the turn has not finished), and an asking step is only drawn outside the collapsed run when it
+ * is NOT live. Nobody could see the question, so nobody could answer it: 'still waiting on the model' forever.
+ *
+ * These arms draw the real thing: a live run with a call awaiting a decision. Before the fix, the card is not
+ * in the document at all; after it, the card is in the document AND outside the fold. The last two arms are the
+ * NO it must be able to say, so the fix cannot just fling every step out of the fold.
+ */
+describe('TurnRun: a call awaiting approval on a LIVE turn', () => {
+  const confirm = (id: string, toolName = 'developer__shell'): MessageContent =>
+    ({
+      type: 'actionRequired',
+      data: {
+        actionType: 'toolConfirmation',
+        generation: `gen-${id}`,
+        id,
+        toolName,
+        arguments: { command: 'sleep 45; cat /tmp/secret.txt' },
+      },
+    }) as MessageContent;
+
+  const askingMessages: Message[] = [
+    msg('u1', 'user', [text('do the thing')]),
+    msg('a1', 'assistant', [call('t1', 'developer__shell', { command: 'sleep 45' })]),
+    msg('perm1', 'assistant', [confirm('t1')]),
+  ];
+
+  beforeEach(() => {
+    cardRenders.clear();
+  });
+
+  it('shows the approval card while the turn is still live (the bug: it was in the DOM at 0x0)', () => {
+    const { runs, rowContexts } = runsOf(askingMessages);
+    draw(runs[0], rowContexts, { live: true });
+    expect(screen.queryByText('approval card t1')).toBeInTheDocument();
+  });
+
+  it('draws it OUTSIDE the collapsed run, where a person can actually click it', () => {
+    const { runs, rowContexts } = runsOf(askingMessages);
+    const { container } = draw(runs[0], rowContexts, { live: true });
+    const card = screen.queryByText('approval card t1');
+    expect(card).toBeInTheDocument();
+    // inside .turn-run-steps means hidden unless the row is clicked, which is the failure we are fixing
+    expect(card?.closest('.turn-run-steps')).toBeNull();
+    expect(container.querySelector('.turn-run-steps [data-testid=tool-approval-buttons]')).toBeNull();
+  });
+
+  it('says the run is waiting for approval on the row', () => {
+    // Needs a run with something ALREADY done plus the call that asks: a run whose only step is asking
+    // has no row at all by design (the card says it) - asserted by 'has no row when all it has is a call that asks'.
+      // Its own fixture: `asking` is scoped to the other describe. A run with a FINISHED call plus one that
+      // asks still has a row (a run whose only step asks has none by design), and that row must say it is
+      // waiting for the person - which is what the live=true path used to hide.
+      const withWork: Message[] = [
+        msg('u1', 'user', [text('clean up')]),
+        msg('a0', 'assistant', [call('t0', 'developer__read', { path: 'a.rs' })]),
+        msg('r0', 'user', [result('t0')]),
+        msg('a1', 'assistant', [call('t1', 'developer__shell', { command: 'sleep 45' })]),
+        msg('perm1', 'assistant', [confirm('t1')]),
+      ];
+      const { runs, rowContexts } = runsOf(withWork);
+      draw(runs[0], rowContexts, { live: true });
+      expect(screen.getByTestId('turn-run')).toHaveTextContent(/waiting/i);
+  });
+
+  it('is still answerable in the errors-only view', () => {
+    const { runs, rowContexts } = runsOf(askingMessages);
+    draw(runs[0], rowContexts, { live: true, onlyFailed: true });
+    expect(screen.queryByText('approval card t1')).toBeInTheDocument();
+  });
+
+  // THE NO: the fold must still fold. A call that already ran is not a question, so it stays inside the run
+  // (not in the document until the row is opened) - and the run stays live.
+  it('a call that already ran is NOT pulled out of the fold', () => {
+    const done: Message[] = [
+      msg('u1', 'user', [text('do the thing')]),
+      msg('a1', 'assistant', [call('t1', 'developer__shell', { command: 'ls' })]),
+      msg('r1', 'user', [result('t1')]),
+    ];
+    const { runs, rowContexts } = runsOf(done);
+    draw(runs[0], rowContexts, { live: true });
+    expect(screen.queryByText('full card t1')).toBeNull();
+  });
+
+  it('a run awaiting approval does not pretend the model is still working', () => {
+    const { runs, rowContexts } = runsOf(askingMessages);
+    const { container } = draw(runs[0], rowContexts, { live: true });
+    // 'turn-shimmer' is the working-on-it animation; a run stopped on a human must not shimmer
+    expect(container.querySelector('.turn-shimmer')).toBeNull();
   });
 });

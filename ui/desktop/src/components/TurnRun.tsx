@@ -162,7 +162,7 @@ interface TurnRunProps {
  */
 function TurnRun({
   run,
-  live,
+  live: turnLive,
   startedAt,
   forceOpen = false,
   onlyFailed = false,
@@ -179,12 +179,21 @@ function TurnRun({
   // The steps are drawn once the row has been opened, and kept after that so a step that was
   // opened (a card, its output) is still open when the row is shut and opened again.
   const [drawn, setDrawn] = useState(false);
+  // A call that is asking for approval is NOT the model at work: the turn is stopped on a human, which is
+  // exactly what TurnRunProps.live is documented to exclude ('not waiting for the user'). Get this wrong and
+  // the card that unblocks the turn is mounted inside the collapsed run - measured on the team webui as
+  // approval buttons present in the DOM with a ZERO-SIZED BOX: the staff member sees 'still waiting on the
+  // model' while the agent waits for a click that can never come. isAsking requires !live, so deriving this
+  // first is also what makes it do what its name says.
+  const awaitingApproval = run.steps.some((step) => step.kind === 'tool' && step.pending);
+  const live = turnLive && !awaitingApproval;
+
   const elapsed = useSecondsSince(startedAt, live);
 
   const row = runLabel(run, live);
   const open = row !== null && (forceOpen || clicked);
   const lastStep = run.steps[run.steps.length - 1];
-  const asking = run.steps.some((step) => step.kind === 'tool' && isAsking(step, live));
+  const asking = awaitingApproval;
   // The calls the turn is waiting on right now: those of the last message that made any, for
   // as long as they have no result.
   const lastCall = run.steps.filter((step): step is ToolStep => step.kind === 'tool').at(-1);
@@ -304,14 +313,15 @@ function TurnRun({
         </div>
       )}
 
-      {!onlyFailed &&
-        run.steps.map((step, at) =>
-          step.kind === 'tool' && isAsking(step, live) ? (
-            <div className="goose-message-tool my-2" key={step.key}>
-              {toolCard(step, at)}
-            </div>
-          ) : null
-        )}
+      {/* Not gated on onlyFailed, unlike the fold: the one card that unblocks the turn must be answerable
+          in EVERY view, or 'Show only errors' turns a question into an eternal spinner. */}
+      {run.steps.map((step, at) =>
+        step.kind === 'tool' && isAsking(step, live) ? (
+          <div className="goose-message-tool my-2" key={step.key}>
+            {toolCard(step, at)}
+          </div>
+        ) : null
+      )}
 
       {/* What the run drew stays in view, outside the fold: it is what was asked for. */}
       {!onlyFailed &&
