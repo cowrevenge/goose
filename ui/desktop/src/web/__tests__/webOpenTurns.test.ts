@@ -215,8 +215,7 @@ describe('web open turns (the F5 mid-turn state)', () => {
     expect(setChatState).not.toHaveBeenCalledWith('chatA', ChatState.Idle);
   });
 
-  it('a LIVE prompt attempt in this page owns the waiting state, so we stand down', async () => {
-    route({ openTurns: [['staff01', 'chatA', 3]] });
+  it('a LIVE prompt attempt in this page owns the waiting state, so we stand down', async () => {    route({ openTurns: [['staff01', 'chatA', 3]] });
     await syncWebOpenTurns('chatA');
     expect(claimListeners.length).toBe(1);
     getSnapshot.mockReturnValue({

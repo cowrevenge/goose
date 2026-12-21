@@ -127,7 +127,24 @@ function permissionOptionIdForAction(
     return undefined;
   }
 
-  return request.options.find((candidate) => candidate.kind === kind)?.optionId;
+  const exact = request.options.find((candidate) => candidate.kind === kind);
+  if (exact) {
+    return exact.optionId;
+  }
+
+  // The human CLICKED this button. If the agent offered options without the kind we expect (an older agent,
+  // or a tool that only offers one choice), answering 'cancelled' is strictly worse than answering with the
+  // option it did offer: we would be telling the worker 'no' on a click that meant 'yes'. Measured on the
+  // box: Allow once was clicked, the chat state said answered, and the approved command still never executed
+  // - which is the signature of a cancellation going back where a selection should have.
+  // Order matters: prefer an option whose id/name reads as the allow we were asked for, then the first one.
+  const wantsAllow = kind === 'allow_once' || kind === 'allow_always';
+  const words = wantsAllow ? ['allow', 'yes', 'once', 'always'] : ['deny', 'reject', 'no'];
+  const byWord = request.options.find((candidate) => {
+    const hay = `${candidate.optionId ?? ''} ${candidate.name ?? ''}`.toLowerCase();
+    return words.some((w) => hay.includes(w));
+  });
+  return byWord?.optionId ?? request.options[0]?.optionId;
 }
 
 function permissionOptionKindForAction(action: Permission) {

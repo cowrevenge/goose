@@ -262,3 +262,56 @@ describe('permissionGenerationId in an insecure context (plain http team webui)'
     await expect(p).resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow-once' } });
   });
 });
+/**
+ * An ALLOW click must never travel back as a CANCELLATION.
+ *
+ * Box evidence: Allow once was clicked, the chatState log said 'resolveUserInputRequest: answered', and the
+ * approved command STILL did not execute (/tmp/cowran_*.ok never appeared). The remaining path that produces
+ * exactly that is our option mapping: we select an option by its `kind`, and when the agent offers options
+ * without a kind we used to fall through to cancelledPermissionResponse() - a 'no' sent for a 'yes'.
+ */
+describe('permission answers when the agent offers options without a kind', () => {
+  function kindlessRequest(sessionId: string, toolCallId: string, ids: string[]) {
+    return {
+      sessionId,
+      options: ids.map((optionId) => ({ optionId, name: optionId })),
+      toolCall: { toolCallId, title: 'developer__shell', rawInput: { command: 'sleep 45' } },
+    } as unknown as RequestPermissionRequest;
+  }
+
+  it('sends a selection, not a cancellation, when Allow once is clicked', async () => {
+    const p = requestAcpPermission(kindlessRequest('session-k1', 'tool-k1', ['allow', 'reject']));
+    const gen = appliedGeneration();
+    expect(resolveAcpPermissionRequest('session-k1', 'tool-k1', gen, 'allow_once')).toBe(true);
+    const response = await p;
+    expect(response.outcome.outcome).toBe('selected');
+    expect((response.outcome as { optionId?: string }).optionId).toBe('allow');
+    expect(response.outcome.outcome).not.toBe('cancelled');
+  });
+
+  it('picks the reject-looking option when Deny is clicked', async () => {
+    const p = requestAcpPermission(kindlessRequest('session-k2', 'tool-k2', ['approve', 'reject']));
+    const gen = appliedGeneration();
+    expect(resolveAcpPermissionRequest('session-k2', 'tool-k2', gen, 'deny_once')).toBe(true);
+    const response = await p;
+    expect(response.outcome.outcome).toBe('selected');
+    expect((response.outcome as { optionId?: string }).optionId).toBe('reject');
+  });
+
+  it('still falls back to the first offered option rather than a cancellation', async () => {
+    const p = requestAcpPermission(kindlessRequest('session-k3', 'tool-k3', ['only_choice']));
+    const gen = appliedGeneration();
+    expect(resolveAcpPermissionRequest('session-k3', 'tool-k3', gen, 'allow_once')).toBe(true);
+    const response = await p;
+    expect(response.outcome.outcome).toBe('selected');
+    expect((response.outcome as { optionId?: string }).optionId).toBe('only_choice');
+  });
+
+  it('a cancel action is still a cancellation (we did not widen the wrong answer)', async () => {
+    const p = requestAcpPermission(kindlessRequest('session-k4', 'tool-k4', ['allow', 'reject']));
+    const gen = appliedGeneration();
+    expect(resolveAcpPermissionRequest('session-k4', 'tool-k4', gen, 'cancel')).toBe(true);
+    const response = await p;
+    expect(response.outcome.outcome).toBe('cancelled');
+  });
+});
