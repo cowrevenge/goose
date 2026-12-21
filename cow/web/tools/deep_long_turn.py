@@ -68,8 +68,9 @@ FAILS = []
 MARK = 'cownl%06d' % (int(time.time()) % 1000000)
 ANSWER = os.environ.get('COW_TOKEN') or ''.join(
     __import__('random').choice('abcdefghjkmnpqrstuvwxyz23456789') for _ in range(14))
-TOKEN_FILE = f'/tmp/cowtoken_{MARK}.txt'
-RUN_FILE = f'/tmp/cowran_{MARK}.ok'
+COW_TMP = '/srv/goose-web/cowtmp'   # PrivateTmp=yes on the gateway: host /tmp is not the agent's /tmp
+TOKEN_FILE = f'{COW_TMP}/cowtoken_{MARK}.txt'
+RUN_FILE = f'{COW_TMP}/cowran_{MARK}.ok'
 PROMPT = (f'Run this exact shell command with the shell tool and wait for it to finish: '
           f'sleep 45; cat {TOKEN_FILE}; echo ran > {RUN_FILE} . Then tell me what it printed, and on the very last line write only '
           f'the characters the command printed, with nothing else on that line.')
@@ -161,7 +162,8 @@ def main():
 
         # The nonce must live where ONLY the worker's tool can read it, so the model cannot guess it into the
         # page (that is what made the `rev` version lie).
-        wr = box(f"echo {ANSWER} > {TOKEN_FILE} && cat {TOKEN_FILE}")
+        box(f'sudo mkdir -p {COW_TMP} && sudo chmod 777 {COW_TMP}')
+        wr = box(f"sudo sh -c 'umask 000; echo {ANSWER} > {TOKEN_FILE}' && sudo cat {TOKEN_FILE}")
         note('the-token-was-put-on-the-box-not-in-the-prompt',
              ANSWER in (wr or '') and ANSWER not in PROMPT,
              f'file={TOKEN_FILE} answer_in_prompt={ANSWER in PROMPT} read_back={(wr or "").strip()[:40]}')
@@ -318,7 +320,7 @@ def main():
             print(f'  cleanup raised {type(e).__name__}: {e!r}', flush=True)
     finally:
         try:
-            box(f'rm -f {TOKEN_FILE} {RUN_FILE}')          # controls delete what they create
+            box(f'sudo rm -f {TOKEN_FILE} {RUN_FILE}')          # controls delete what they create
         except Exception:
             pass
         try:
