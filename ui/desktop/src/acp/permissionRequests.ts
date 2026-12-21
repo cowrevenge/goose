@@ -144,7 +144,19 @@ function permissionOptionIdForAction(
     const hay = `${candidate.optionId ?? ''} ${candidate.name ?? ''}`.toLowerCase();
     return words.some((w) => hay.includes(w));
   });
-  return byWord?.optionId ?? request.options[0]?.optionId;
+  if (byWord) {
+    return byWord.optionId;
+  }
+  // Asymmetric on purpose, and this is the safety-critical half. An ALLOW click with nothing to match may fall
+  // back to the first offered option: a person said yes, so 'no' is the worse mistake. A DENY click may NOT:
+  // measured on the box, the agent's options were allow-shaped, our fallback chose options[0], and the tool we
+  // had just DENIED ran anyway (permission-card-deny-stops-the-tool: click='clicked visible
+  // tool-approval-deny', output_seen=True). For a denial with nothing to match, say cancelled - which the
+  // agent treats as no-outcome and does not run the tool.
+  if (wantsAllow) {
+    return request.options[0]?.optionId;
+  }
+  return undefined;
 }
 
 function permissionOptionKindForAction(action: Permission) {

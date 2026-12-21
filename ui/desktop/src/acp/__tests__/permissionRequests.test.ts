@@ -315,3 +315,53 @@ describe('permission answers when the agent offers options without a kind', () =
     expect(response.outcome.outcome).toBe('cancelled');
   });
 });
+/**
+ * THE DENY SIDE IS THE DANGEROUS ONE. Measured on the box: the agent's options were allow-shaped, our fallback
+ * picked options[0], and the tool we had just DENIED ran anyway (permission-card-deny-stops-the-tool reported
+ * click='clicked visible tool-approval-deny' with output_seen=True). An allow click may fall back to the first
+ * option (a person said yes); a deny click may not.
+ */
+describe('a deny must not fall through to an allow option', () => {
+  function allowShapedOnly(sessionId: string, toolCallId: string) {
+    return {
+      sessionId,
+      options: [{ optionId: 'allow_once', name: 'Allow once' }, { optionId: 'allow_always', name: 'Always allow' }],
+      toolCall: { toolCallId, title: 'developer__shell', rawInput: { command: 'touch /tmp/oops' } },
+    } as unknown as RequestPermissionRequest;
+  }
+
+  it('answers a deny with no matching option by NOT selecting an allow', async () => {
+    const p = requestAcpPermission(allowShapedOnly('session-d1', 'tool-d1'));
+    const gen = appliedGeneration();
+    expect(resolveAcpPermissionRequest('session-d1', 'tool-d1', gen, 'deny_once')).toBe(true);
+    const response = await p;
+    // 'cancelled' is the safe answer for a denial we cannot map; 'selected: allow_once' is the bug.
+    expect(response.outcome.outcome).toBe('cancelled');
+    expect((response.outcome as { optionId?: string }).optionId).not.toBe('allow_once');
+  });
+
+  it('still selects the reject option when the agent does offer one', async () => {
+    const req = {
+      sessionId: 'session-d2',
+      options: [
+        { optionId: 'allow_once', name: 'Allow once' },
+        { optionId: 'reject_once', name: 'Deny once' },
+      ],
+      toolCall: { toolCallId: 'tool-d2', title: 'developer__shell', rawInput: {} },
+    } as unknown as RequestPermissionRequest;
+    const p = requestAcpPermission(req);
+    const gen = appliedGeneration();
+    expect(resolveAcpPermissionRequest('session-d2', 'tool-d2', gen, 'deny_once')).toBe(true);
+    const response = await p;
+    expect(response.outcome.outcome).toBe('selected');
+    expect((response.outcome as { optionId?: string }).optionId).toBe('reject_once');
+  });
+
+  it('and allow keeps its fallback (a yes must not become a no)', async () => {
+    const p = requestAcpPermission(allowShapedOnly('session-d3', 'tool-d3'));
+    const gen = appliedGeneration();
+    expect(resolveAcpPermissionRequest('session-d3', 'tool-d3', gen, 'allow_once')).toBe(true);
+    const response = await p;
+    expect(response.outcome.outcome).toBe('selected');
+  });
+});
