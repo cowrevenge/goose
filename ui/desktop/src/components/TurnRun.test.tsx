@@ -427,4 +427,35 @@ describe('TurnRun: a call awaiting approval is answerable in every view', () => 
     expect(card?.closest('.turn-run-steps')).toBeNull();
     expect(container.querySelector('.turn-run-steps')).toBeNull();
   });
+
+  it('shows no card at all while the turn is live - the gap, pinned so it cannot be mistaken for done', () => {
+    // TRUE TODAY (and this is the bug, not a requirement): while live is true a pending step is drawn only
+    // inside .turn-run-steps, which is not rendered until the row is opened, so there is no card to click.
+    // prove_desktop sees card=True because by then something had opened the fold, and the buttons measured
+    // 0x0. The arm below states the behaviour we want; keep these two together when fixing it.
+    const { runs, rowContexts } = runsOf(askingCall);
+    draw(runs[0], rowContexts, { live: true });
+    expect(screen.queryByText('approval card t1')).toBeNull();
+  });
+
+  it.skip('pulls a pending call out of the fold even while the turn is LIVE (THE OPEN GAP)', () => {
+    // BOX EVIDENCE (prove_desktop, 21 Dec): permission-card-allow-once-runs-the-tool / -deny-stops-the-tool /
+    // -always-allow-stops-asking all report card=True but the buttons have a ZERO-SIZED BOX, so no one can
+    // answer and the agent waits forever on a click.
+    // WHY: the card is only drawn OUTSIDE the collapsed .turn-run-steps when isAsking(step, live), and isAsking
+    // requires !live - but the turn is still live while the agent waits on a human. Making the draw depend on
+    // step.pending alone breaks MessageList.test.tsx ('stops saying it is at work while it waits...'), which
+    // pins that the PARENT owns that decision: on the web it never says so, because BaseChat gates on
+    // chatState === WaitingForUserInput.
+    // NAMED NEXT STEP (do this first, it is the real bug): put a seam on the web page that logs every
+    // setChatState with its cause, reproduce one tool approval, and find who leaves chatState out of
+    // WaitingForUserInput while a confirmation is pending (chatSessionStore.ts:508 sets it on
+    // applyPermissionRequest). Fix THAT, then unskip this arm and assert closest('.turn-run-steps') is null.
+    const { runs, rowContexts } = runsOf(askingCall);
+    const { container } = draw(runs[0], rowContexts, { live: true });
+    const card = screen.queryByText('approval card t1');
+    expect(card?.closest('.turn-run-steps')).toBeNull();
+    const fold = container.querySelector('.turn-run-steps');
+    expect(fold?.textContent ?? '').not.toContain('approval card t1');
+  });
 });
