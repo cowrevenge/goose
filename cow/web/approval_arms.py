@@ -268,6 +268,10 @@ class ApprovalArms:
         asked = [r for r in wide
                  if r.get('dir') == 'in' and 'request_permission' in str(r.get('method'))]
         last = ours[-1] if ours else None
+        # The frame the worker was actually handed. goose parses our reply's option id string into a decision,
+        # so a well-formed JSON-RPC response with the wrong inner shape is silently 'no decision' - the one
+        # remaining explanation for 'the page answered twice, two replies crossed, the agent never resumed'.
+        bodies = [str(r.get('body'))[:300] for r in ours if r.get('body')][-2:]
         # The timeline is the decisive part: if the worker resumed after our answer, its own notifications
         # (dir='in'/'in-note', usually session/update) come back AFTER the reply. A reply that crossed with
         # nothing following it is a reply the agent did not accept - a different claim, and a different file.
@@ -281,6 +285,7 @@ class ApprovalArms:
                 f'my_asked_ids={[r.get("id") for r in mine_asked][-4:]} '
                 f'reply_ids={[r.get("id") for r in out][-4:]} '
                 f'methods={sorted({str(r.get("method")) for r in ours})} last={last} '
+                f'bodies={bodies} '
                 f'timeline={timeline}')
 
     def install_error_collector(self):

@@ -1289,6 +1289,10 @@ def note_inbound(user, profile, obj):
         with LOCK:
             RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
                                'method': str(method), 'dir': direction,
+                               # the id the browser MUST answer with. Without it, 'the reply crossed' and
+                               # 'the reply the worker will accept' are different claims and the journal
+                               # cannot tell them apart.
+                               'id': obj.get('id'),
                                'session_id': (obj.get('params') or {}).get('sessionId')
                                if isinstance(obj.get('params'), dict) else None})
             del RPC_STAMPS[:-RPC_STAMPS_KEEP]
@@ -1736,7 +1740,10 @@ def ws_stamp_stream(user, profile, buf):
                                        'dir': 'out-reply',
                                        'id': msg.get('id'),
                                        'session_id': asked[1] if asked else None,
-                                       'errored': 'error' in msg})
+                                       'errored': 'error' in msg,
+                                       # only for a reply that PAIRED: an unpaired reply is an ordinary RPC answer and would
+                                       # flood the 400-row window, and this line exists to answer one question about permission.
+                                       'body': json.dumps(msg)[:700] if asked else None})
                     del RPC_STAMPS[:-RPC_STAMPS_KEEP]
                 log('rpc reply out user=%s id=%s answers=%s session=%s errored=%s'
                     % (user, msg.get('id'), asked[0] if asked else '?',
