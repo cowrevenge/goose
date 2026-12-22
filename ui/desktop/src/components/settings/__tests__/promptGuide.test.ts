@@ -11,8 +11,15 @@ import { templateProblems, usedWhenFor } from '../promptGuide';
 
 describe('prompt guide: used when', () => {
   it('explains the templates goose actually ships', () => {
-    for (const name of ['system', 'session_name', 'permission_judge', 'subagent_system',
-                        'apps_create', 'apps_iterate', 'tiny_model_system']) {
+    for (const name of [
+      'system',
+      'session_name',
+      'permission_judge',
+      'subagent_system',
+      'apps_create',
+      'apps_iterate',
+      'tiny_model_system',
+    ]) {
       expect(usedWhenFor(name), name).toBeTruthy();
     }
   });
@@ -36,7 +43,9 @@ describe('prompt guide: used when', () => {
 
 describe('prompt guide: validate before save', () => {
   it('accepts a normal template', () => {
-    expect(templateProblems('You are goose.\n{% for e in extensions %}{{ e }}{% endfor %}')).toEqual([]);
+    expect(
+      templateProblems('You are goose.\n{% for e in extensions %}{{ e }}{% endfor %}')
+    ).toEqual([]);
   });
 
   it('refuses an empty template instead of leaving the agent with no instructions', () => {
@@ -49,16 +58,20 @@ describe('prompt guide: validate before save', () => {
   it('catches an unbalanced variable brace', () => {
     const p = templateProblems('hello {{ extensions');
     expect(p.map((x) => x.kind)).toContain('braces');
-    expect(p[0].message).toMatch(/chat/i);           // says WHEN it would break, not just that it is wrong
+    expect(p[0].message).toMatch(/chat/i); // says WHEN it would break, not just that it is wrong
   });
 
   it('catches an unbalanced block tag', () => {
     // '{%' opened, '%}' never closed - the braces themselves are fine so this isolates the block rule
-    expect(templateProblems('{% for x in y {{ x }}').map((k) => k.kind)).toContain('unclosed-block');
+    expect(templateProblems('{% for x in y {{ x }}').map((k) => k.kind)).toContain(
+      'unclosed-block'
+    );
   });
 
   it('does NOT invent variable-name errors (a false refusal teaches people to stop using the page)', () => {
-    expect(templateProblems('{{ anything_goes_here }} and a name like {{ session_id }}')).toEqual([]);
+    expect(templateProblems('{{ anything_goes_here }} and a name like {{ session_id }}')).toEqual(
+      []
+    );
   });
 
   it('treats null and undefined as empty rather than throwing', () => {

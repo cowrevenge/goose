@@ -301,10 +301,7 @@ async function updateMessage(
   }
 
   if (promptToCancel != null) {
-    const cancellation = acpChatSessionActions.startPromptCancellation(
-      sessionId,
-      promptToCancel
-    );
+    const cancellation = acpChatSessionActions.startPromptCancellation(sessionId, promptToCancel);
     if (!cancellation) {
       throw new Error('Cannot update message while prompt is active');
     }

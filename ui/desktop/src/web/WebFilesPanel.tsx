@@ -19,7 +19,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { defineMessages, useIntl } from '../i18n';
 import { WEB } from './webFlags';
 import { Button } from '../components/ui/button';
-import { X, Download, FileText, Image as ImageIcon, File as FileIcon, FolderOpen } from 'lucide-react';
+import {
+  X,
+  Download,
+  FileText,
+  Image as ImageIcon,
+  File as FileIcon,
+  FolderOpen,
+} from 'lucide-react';
 
 const i18n = defineMessages({
   title: { id: 'webFilesPanel.title', defaultMessage: 'Files from this chat' },
@@ -109,7 +116,8 @@ export function WebFilesPanel({ sessionId }: { sessionId?: string }) {
 
   const wantChat = scope === 'chat' && !!sessionId;
   const url = useMemo(
-    () => (wantChat ? `/api/files?session=${encodeURIComponent(sessionId as string)}` : '/api/files'),
+    () =>
+      wantChat ? `/api/files?session=${encodeURIComponent(sessionId as string)}` : '/api/files',
     [wantChat, sessionId]
   );
 
@@ -170,8 +178,12 @@ export function WebFilesPanel({ sessionId }: { sessionId?: string }) {
         {files.length === 0 ? (
           <div className="px-2 py-6 text-center text-xs text-muted-foreground">
             <p>{intl.formatMessage(wantChat ? i18n.empty : i18n.titleAll)}</p>
-            {wantChat ? <p className="mt-1 opacity-70">{intl.formatMessage(i18n.emptyHint)}</p> : null}
-            {failed ? <p className="mt-2 opacity-70">the list did not load; it will retry</p> : null}
+            {wantChat ? (
+              <p className="mt-1 opacity-70">{intl.formatMessage(i18n.emptyHint)}</p>
+            ) : null}
+            {failed ? (
+              <p className="mt-2 opacity-70">the list did not load; it will retry</p>
+            ) : null}
           </div>
         ) : (
           <ul className="flex flex-col gap-1">

@@ -16,7 +16,11 @@ describe('parseCommandSteps', () => {
     const raw = JSON.stringify({
       steps: [
         { title: 'Extract', lang: 'powershell', command: 'Expand-Archive kit.zip' },
-        { title: 'Apply, only if the dry run ends clean', lang: 'powershell', command: 'pwsh kit.ps1 -Apply' },
+        {
+          title: 'Apply, only if the dry run ends clean',
+          lang: 'powershell',
+          command: 'pwsh kit.ps1 -Apply',
+        },
       ],
     });
     const steps = parseCommandSteps(raw);
@@ -38,7 +42,7 @@ describe('parseCommandSteps', () => {
 
   it('is not fooled by prose that merely mentions steps', () => {
     expect(parseCommandSteps('1. Extract the kit\n2. Run the dry run')).toBeNull();
-    expect(parseCommandSteps('"steps": [{"command":"x"}]')).toBeNull();  // not an object
+    expect(parseCommandSteps('"steps": [{"command":"x"}]')).toBeNull(); // not an object
   });
 
   it('refuses an empty steps array rather than rendering an empty card list', () => {
@@ -52,7 +56,7 @@ describe('parseCommandSteps', () => {
   it('refuses other json the model may emit (a config blob, an array of strings)', () => {
     expect(parseCommandSteps('{"a":1,"b":2}')).toBeNull();
     expect(parseCommandSteps('["pwsh a.ps1","pwsh a.ps1 -Apply"]')).toBeNull();
-    expect(parseCommandSteps('{"steps":["pwsh a.ps1"]}')).toBeNull();   // strings, not step objects
+    expect(parseCommandSteps('{"steps":["pwsh a.ps1"]}')).toBeNull(); // strings, not step objects
   });
 
   it('refuses half-written JSON instead of throwing at render time', () => {
@@ -112,7 +116,7 @@ describe('parseCommandSteps', () => {
   });
 
   it('an object that is not our shape is still refused (tolerance is only about punctuation)', () => {
-    expect(parseCommandSteps('prefix {"a":1} suffix')).toBeNull();          // no steps array
+    expect(parseCommandSteps('prefix {"a":1} suffix')).toBeNull(); // no steps array
     expect(parseCommandSteps('prefix {"steps":[{"title":"no cmd"}]}')).toBeNull(); // entry without command
   });
 
@@ -125,12 +129,28 @@ describe('parseCommandSteps', () => {
   /** Fast's block, as the board logged it: single backslashes, which JSON.parse rejects. */
   const FAST_BLOCK = [
     '{"steps":[',
-    '  {"title":"Extract the kit into Downloads","lang":"powershell","command":"Expand-Archive '
-      + '$HOME' + B + 'Downloads' + B + 'kit-999.zip -DestinationPath $HOME' + B + 'Downloads"},',
-    '  {"title":"Dry run","lang":"powershell","command":"pwsh $HOME' + B + 'Downloads' + B
-      + 'kit-999' + B + 'kit-999.ps1"},',
-    '  {"title":"Apply, only if the dry run ends clean","lang":"powershell","command":"pwsh $HOME' + B
-      + 'Downloads' + B + 'kit-999' + B + 'kit-999.ps1 -Apply"}',
+    '  {"title":"Extract the kit into Downloads","lang":"powershell","command":"Expand-Archive ' +
+      '$HOME' +
+      B +
+      'Downloads' +
+      B +
+      'kit-999.zip -DestinationPath $HOME' +
+      B +
+      'Downloads"},',
+    '  {"title":"Dry run","lang":"powershell","command":"pwsh $HOME' +
+      B +
+      'Downloads' +
+      B +
+      'kit-999' +
+      B +
+      'kit-999.ps1"},',
+    '  {"title":"Apply, only if the dry run ends clean","lang":"powershell","command":"pwsh $HOME' +
+      B +
+      'Downloads' +
+      B +
+      'kit-999' +
+      B +
+      'kit-999.ps1 -Apply"}',
     ']}',
   ].join('\n');
 
@@ -141,7 +161,9 @@ describe('parseCommandSteps', () => {
     expect(steps).not.toBeNull();
     expect(steps!.length).toBe(3);
     expect(steps![0].command).toContain('$HOME' + B + 'Downloads' + B + 'kit-999.zip');
-    expect(steps![2].command).toBe('pwsh $HOME' + B + 'Downloads' + B + 'kit-999' + B + 'kit-999.ps1 -Apply');
+    expect(steps![2].command).toBe(
+      'pwsh $HOME' + B + 'Downloads' + B + 'kit-999' + B + 'kit-999.ps1 -Apply'
+    );
     expect(steps![2].title).toContain('dry run');
   });
 
@@ -152,18 +174,43 @@ describe('parseCommandSteps', () => {
   });
 
   it('does not disturb an escape that was legal to begin with', () => {
-    const src = '{"steps":[{"command":"printf ' + B + 'n' + B + 't' + B + '"' + B + '"' + B + '/ok'
-      + B + 'u00e9"}]}';
+    const src =
+      '{"steps":[{"command":"printf ' +
+      B +
+      'n' +
+      B +
+      't' +
+      B +
+      '"' +
+      B +
+      '"' +
+      B +
+      '/ok' +
+      B +
+      'u00e9"}]}';
     const steps = parseCommandSteps(src);
     expect(steps).not.toBeNull();
     // what the model wrote decodes to, escape by escape: newline, tab, two quotes, a solidus, and e-acute
-    expect(steps![0].command).toBe('printf ' + String.fromCharCode(10) + String.fromCharCode(9)
-      + '"' + '"' + '/' + 'ok' + String.fromCharCode(0xe9));
+    expect(steps![0].command).toBe(
+      'printf ' +
+        String.fromCharCode(10) +
+        String.fromCharCode(9) +
+        '"' +
+        '"' +
+        '/' +
+        'ok' +
+        String.fromCharCode(0xe9)
+    );
   });
 
   it('still refuses half-written json even though it can now repair backslashes', () => {
-    expect(parseCommandSteps('{"steps":[{"command":"pwsh ' + B + 'kit' + B + 'run.ps1"')).toBeNull();
-    expect(parseCommandSteps('{"steps":[{"command":"x"},{'), 'the second entry never closes').toBeNull();
+    expect(
+      parseCommandSteps('{"steps":[{"command":"pwsh ' + B + 'kit' + B + 'run.ps1"')
+    ).toBeNull();
+    expect(
+      parseCommandSteps('{"steps":[{"command":"x"},{'),
+      'the second entry never closes'
+    ).toBeNull();
   });
 
   it('still refuses an object with no steps, repaired text or not', () => {
@@ -175,12 +222,12 @@ describe('parseCommandSteps', () => {
   // because the function was right and the expectation was not.
   const str = (s: string) => '"' + s + '"';
   it('repairJsonEscapes doubles only the backslashes that are not escapes', () => {
-    expect(repairJsonEscapes(str('a' + B + 'b'))).toBe(str('a' + B + 'b'));         // \b legal  -> untouched
-    expect(repairJsonEscapes(str('a' + B + 't'))).toBe(str('a' + B + 't'));         // \t legal  -> untouched
-    expect(repairJsonEscapes(str('a' + B + 'z'))).toBe(str('a' + B + B + 'z'));     // \z illegal-> doubled
-    expect(repairJsonEscapes(str('a' + B + 'uzzz'))).toBe(str('a' + B + B + 'uzzz'));  // \u needs 4 hex
+    expect(repairJsonEscapes(str('a' + B + 'b'))).toBe(str('a' + B + 'b')); // \b legal  -> untouched
+    expect(repairJsonEscapes(str('a' + B + 't'))).toBe(str('a' + B + 't')); // \t legal  -> untouched
+    expect(repairJsonEscapes(str('a' + B + 'z'))).toBe(str('a' + B + B + 'z')); // \z illegal-> doubled
+    expect(repairJsonEscapes(str('a' + B + 'uzzz'))).toBe(str('a' + B + B + 'uzzz')); // \u needs 4 hex
     expect(repairJsonEscapes(str('a' + B + 'u00e9'))).toBe(str('a' + B + 'u00e9')); // real unicode escape kept
     expect(repairJsonEscapes(str('a' + B + '"' + B + '"'))).toBe(str('a' + B + '"' + B + '"'));
-    expect(repairJsonEscapes('not a string ' + B)).toBe('not a string ' + B);       // outside: left alone
+    expect(repairJsonEscapes('not a string ' + B)).toBe('not a string ' + B); // outside: left alone
   });
 });

@@ -86,7 +86,8 @@ const i18n = defineMessages({
     defaultMessage: 'Used when:',
   },
   customized: {
-    id: 'promptsSettings.customized',    defaultMessage: 'Customized',
+    id: 'promptsSettings.customized',
+    defaultMessage: 'Customized',
   },
   templateTip: {
     id: 'promptsSettings.templateTip',
@@ -321,7 +322,11 @@ export default function PromptsSettingsSection() {
               </p>
               {/* the reasons a Save was refused, still on screen after the toast is gone */}
               {saveProblems.length > 0 && (
-                <ul className="mt-2 text-red-500 space-y-1" data-testid="prompt-problems" role="alert">
+                <ul
+                  className="mt-2 text-red-500 space-y-1"
+                  data-testid="prompt-problems"
+                  role="alert"
+                >
                   {saveProblems.map((p) => (
                     <li key={p.kind} data-testid={`prompt-problem-${p.kind}`}>
                       {p.message}
@@ -350,7 +355,10 @@ export default function PromptsSettingsSection() {
               <textarea
                 value={content}
                 className="w-full flex-1 min-h-[500px] border rounded-md p-3 text-sm font-mono resize-y bg-background-primary text-text-primary border-border-primary focus:outline-none focus:ring-2 focus:ring-blue-500"
-                onChange={(e) => { setContent(e.target.value); setSaveProblems([]); }}
+                onChange={(e) => {
+                  setContent(e.target.value);
+                  setSaveProblems([]);
+                }}
                 placeholder={intl.formatMessage(i18n.enterPromptContent)}
                 spellCheck={false}
               />

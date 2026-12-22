@@ -26,9 +26,9 @@ import { ChatState } from '../types/chatState';
 
 const WATCH_MS = 3000;
 const MAX_WATCH_MS = 180000;
-const running = new Map<string, number>();   // session id -> we claimed the waiting state at this time
-const pending = new Map<string, number>();   // session id -> refused at this time, retrying while open
-const unwatch = new Map<string, () => void>();  // session id -> store unsubscribe
+const running = new Map<string, number>(); // session id -> we claimed the waiting state at this time
+const pending = new Map<string, number>(); // session id -> refused at this time, retrying while open
+const unwatch = new Map<string, () => void>(); // session id -> store unsubscribe
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 // Every decision our OWN callers made, newest last. A control that calls syncWebOpenTurns to find out what
@@ -47,9 +47,19 @@ export function webOpenTurnsLog(): Array<{ sid: string; at: number; decision: st
   return decisions.slice();
 }
 
+interface WebOpenTurnsGlobal {
+  __GOOSE_WEB_CONFIG__?: { apiBase?: string };
+  __gooseWebOpenTurns?: (sessionId?: string) => unknown;
+  __gooseWebOpenTurnsLog?: () => ReturnType<typeof webOpenTurnsLog>;
+}
+
+function webRuntimeGlobal(): WebOpenTurnsGlobal {
+  return globalThis as unknown as WebOpenTurnsGlobal;
+}
+
 function apiBase(): string {
   try {
-    return ((globalThis as Record<string, any>).__GOOSE_WEB_CONFIG__?.apiBase as string) || '';
+    return webRuntimeGlobal().__GOOSE_WEB_CONFIG__?.apiBase || '';
   } catch {
     return '';
   }
@@ -90,7 +100,9 @@ function drop(sid: string): void {
   unwatch.delete(sid);
   try {
     off?.();
-  } catch { /* already gone */ }
+  } catch {
+    /* already gone */
+  }
   const t = timers.get(sid);
   if (t !== undefined) {
     clearTimeout(t);
@@ -112,10 +124,12 @@ function drop(sid: string): void {
 function watch(sid: string): void {
   if (unwatch.has(sid)) return;
   try {
-    const subscribe = (acpChatSessionStore as unknown as {
-      subscribe?: (id: string, listener: (snap: unknown) => void) => () => void;
-    }).subscribe;
-    if (typeof subscribe !== 'function') return;      // a store stub in a unit context
+    const subscribe = (
+      acpChatSessionStore as unknown as {
+        subscribe?: (id: string, listener: (snap: unknown) => void) => () => void;
+      }
+    ).subscribe;
+    if (typeof subscribe !== 'function') return; // a store stub in a unit context
     const off = subscribe.call(acpChatSessionStore, sid, (snap) => {
       const caring = running.has(sid) || pending.has(sid);
       if (!caring) return;
@@ -129,7 +143,9 @@ function watch(sid: string): void {
         if (state === undefined || state === ChatState.Idle) {
           try {
             acpChatSessionActions.setChatState(sid, ChatState.Thinking);
-          } catch { /* the store owns its own state; we only helped */ }
+          } catch {
+            /* the store owns its own state; we only helped */
+          }
         }
         return;
       }
@@ -168,7 +184,9 @@ function keepAlive(sid: string): void {
       if (wasRunning) {
         try {
           acpChatSessionActions.setChatState(sid, ChatState.Idle);
-        } catch { /* as above */ }
+        } catch {
+          /* as above */
+        }
       }
       return;
     }
@@ -197,14 +215,19 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
         drop(sid);
         try {
           acpChatSessionActions.setChatState(sid, ChatState.Idle);
-        } catch { /* the store owns its own state; we only helped */ }
+        } catch {
+          /* the store owns its own state; we only helped */
+        }
         return remember(sid, 'cleared');
       }
       let attempt: unknown = null;
       try {
-        attempt = (acpChatSessionStore.getSnapshot(sid) as { activePromptAttemptId?: unknown } | undefined)
-          ?.activePromptAttemptId;
-      } catch { /* the store owns its own state */ }
+        attempt = (
+          acpChatSessionStore.getSnapshot(sid) as { activePromptAttemptId?: unknown } | undefined
+        )?.activePromptAttemptId;
+      } catch {
+        /* the store owns its own state */
+      }
       if (attempt) {
         // a LIVE prompt attempt in this page owns the waiting state and paints it properly, so stand down.
         // This - NOT 'the transcript grew' - is the honest hand-back: after an F5 there is no attempt here,
@@ -229,7 +252,9 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
         // that race. If the gateway still owes an answer and the store has gone Idle under us, claim again.
         try {
           acpChatSessionActions.setChatState(sid, ChatState.Thinking);
-        } catch { /* as above */ }
+        } catch {
+          /* as above */
+        }
       }
       return remember(sid, `still open (age ${mine[0][2]}s)`);
     }
@@ -257,7 +282,7 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
     return remember(sid, `marked streaming (age ${mine[0][2]}s)`);
   } catch (e) {
     // Never let a lookup break a chat view: this is a convenience on top of a stream that already works.
-    if (pending.has(sid)) keepAlive(sid);       // a transient failure must not end the retry
+    if (pending.has(sid)) keepAlive(sid); // a transient failure must not end the retry
     return remember(sid, `open-turn lookup failed: ${String(e).slice(0, 120)}`);
   }
 }
@@ -268,11 +293,11 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
  */
 export function installWebOpenTurns(): void {
   try {
-    (globalThis as Record<string, any>).__gooseWebOpenTurns = (sessionId?: string) =>
-      syncWebOpenTurns(sessionId);
+    const g = webRuntimeGlobal();
+    g.__gooseWebOpenTurns = (sessionId?: string) => syncWebOpenTurns(sessionId);
     // Read-only: what our own callers decided. The arm needs this because asking the sync to find out what
     // the sync did would make it happen.
-    (globalThis as Record<string, any>).__gooseWebOpenTurnsLog = () => webOpenTurnsLog();
+    g.__gooseWebOpenTurnsLog = () => webOpenTurnsLog();
   } catch {
     /* no globalThis (unit contexts) */
   }
@@ -285,13 +310,17 @@ export function resetWebOpenTurnsForTests(): void {
   for (const off of unwatch.values()) {
     try {
       off();
-    } catch { /* stub */ }
+    } catch {
+      /* stub */
+    }
   }
   unwatch.clear();
   for (const t of timers.values()) {
     try {
       clearTimeout(t);
-    } catch { /* stub */ }
+    } catch {
+      /* stub */
+    }
   }
   timers.clear();
   decisions.length = 0;

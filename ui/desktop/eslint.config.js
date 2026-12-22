@@ -77,6 +77,7 @@ module.exports = [
         HTMLSelectElement: 'readonly',
         HTMLTextAreaElement: 'readonly',
         HTMLButtonElement: 'readonly',
+        HTMLAnchorElement: 'readonly',
         HTMLDivElement: 'readonly',
         HTMLCanvasElement: 'readonly',
         HTMLIFrameElement: 'readonly',
@@ -95,6 +96,7 @@ module.exports = [
         AbortController: 'readonly',
         AbortSignal: 'readonly',
         RequestCredentials: 'readonly',
+        RequestInit: 'readonly',
         HeadersInit: 'readonly',
         KeyboardEvent: 'readonly',
         MouseEvent: 'readonly', // Add MouseEvent
@@ -121,6 +123,7 @@ module.exports = [
         RTCTrackEvent: 'readonly',
         AudioWorkletNode: 'readonly',
         DOMException: 'readonly',
+        Crypto: 'readonly',
         MediaDeviceInfo: 'readonly',
         MediaTrackConstraints: 'readonly',
         Blob: 'readonly',

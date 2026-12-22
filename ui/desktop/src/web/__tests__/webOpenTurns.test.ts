@@ -37,11 +37,7 @@ vi.mock('../../acp/chatSessionStore', () => ({
 }));
 
 import { ChatState } from '../../types/chatState';
-import {
-  fetchOpenTurns,
-  resetWebOpenTurnsForTests,
-  syncWebOpenTurns,
-} from '../webOpenTurns';
+import { fetchOpenTurns, resetWebOpenTurnsForTests, syncWebOpenTurns } from '../webOpenTurns';
 
 /**
  * One call, one origin: the page asks ITS OWN backend, which asks the gateway over loopback.
@@ -51,14 +47,21 @@ import {
  */
 const OPEN_CALL = '/api/open-turns';
 
-function route({ openTurns, failOpen = false, missing = false }:
-  { openTurns?: Array<[string, string, number]>; failOpen?: boolean; missing?: boolean } = {}) {
+function route({
+  openTurns,
+  failOpen = false,
+  missing = false,
+}: { openTurns?: Array<[string, string, number]>; failOpen?: boolean; missing?: boolean } = {}) {
   const fetchMock = vi.fn(async (url: string) => {
     const u = String(url);
     if (u.includes(OPEN_CALL)) {
       if (missing) return { ok: false, status: 404 } as Response;
       if (failOpen) return { ok: false, status: 500 } as Response;
-      return { ok: true, status: 200, json: async () => ({ open_turns: openTurns ?? [] }) } as Response;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ open_turns: openTurns ?? [] }),
+      } as Response;
     }
     return { ok: false, status: 404 } as Response;
   });
@@ -102,7 +105,7 @@ describe('web open turns (the F5 mid-turn state)', () => {
     route({ openTurns: [['staff01', 'chatA', 4]] });
     const first = await syncWebOpenTurns('chatA');
     expect(first).toContain('will retry');
-    expect(setChatState).not.toHaveBeenCalled();     // we never stamp over a replaying store
+    expect(setChatState).not.toHaveBeenCalled(); // we never stamp over a replaying store
     // the replay finishes: the store goes Idle and tells us so
     getSnapshot.mockReturnValue({ chatState: ChatState.Idle, messages: [] });
     for (const l of [...claimListeners]) l({ chatState: ChatState.Idle, messages: [] });
@@ -115,22 +118,21 @@ describe('web open turns (the F5 mid-turn state)', () => {
     getSnapshot.mockReturnValue({ chatState: ChatState.LoadingConversation, messages: [] });
     route({ openTurns: [['staff01', 'chatA', 4]] });
     await syncWebOpenTurns('chatA');
-    route({ openTurns: [] });                        // the gateway says it is done
+    route({ openTurns: [] }); // the gateway says it is done
     setChatState.mockClear();
     const out = await syncWebOpenTurns('chatA');
     expect(out).toContain('no open turn');
-    expect(setChatState).not.toHaveBeenCalled();     // a pending chat owns no state to give back
-    expect(claimListeners.length).toBe(0);           // and it stopped listening
+    expect(setChatState).not.toHaveBeenCalled(); // a pending chat owns no state to give back
+    expect(claimListeners.length).toBe(0); // and it stopped listening
   });
 
   it('releasing the claim unsubscribes, so a later Idle is the store-s own business', async () => {
-
     route({ openTurns: [['staff01', 'chatA', 2]] });
     await syncWebOpenTurns('chatA');
     expect(claimListeners.length).toBe(1);
     route({ openTurns: [] });
-    await syncWebOpenTurns('chatA');           // the gateway says finished -> we give it back
-    expect(claimListeners.length).toBe(0);     // unsubscribed, or we would strand the spinner
+    await syncWebOpenTurns('chatA'); // the gateway says finished -> we give it back
+    expect(claimListeners.length).toBe(0); // unsubscribed, or we would strand the spinner
     setChatState.mockClear();
     for (const l of [...claimListeners]) l({ chatState: ChatState.Idle, messages: [] });
     expect(setChatState).not.toHaveBeenCalled();
@@ -186,8 +188,8 @@ describe('web open turns (the F5 mid-turn state)', () => {
 
   it('when the gateway stops reporting the turn, the borrowed state is given back', async () => {
     route({ openTurns: [['staff01', 'chatA', 3]] });
-    await syncWebOpenTurns('chatA');                     // marks it running
-    route({ openTurns: [] });  // worker finished
+    await syncWebOpenTurns('chatA'); // marks it running
+    route({ openTurns: [] }); // worker finished
     const out = await syncWebOpenTurns('chatA');
     expect(out).toContain('cleared');
     expect(setChatState).toHaveBeenLastCalledWith('chatA', ChatState.Idle);
@@ -215,7 +217,8 @@ describe('web open turns (the F5 mid-turn state)', () => {
     expect(setChatState).not.toHaveBeenCalledWith('chatA', ChatState.Idle);
   });
 
-  it('a LIVE prompt attempt in this page owns the waiting state, so we stand down', async () => {    route({ openTurns: [['staff01', 'chatA', 3]] });
+  it('a LIVE prompt attempt in this page owns the waiting state, so we stand down', async () => {
+    route({ openTurns: [['staff01', 'chatA', 3]] });
     await syncWebOpenTurns('chatA');
     expect(claimListeners.length).toBe(1);
     getSnapshot.mockReturnValue({
@@ -225,7 +228,7 @@ describe('web open turns (the F5 mid-turn state)', () => {
     });
     const out = await syncWebOpenTurns('chatA');
     expect(out).toContain('stood down');
-    expect(claimListeners.length).toBe(0);            // we stopped listening, the store owns it now
+    expect(claimListeners.length).toBe(0); // we stopped listening, the store owns it now
     expect(setChatState).not.toHaveBeenCalledWith('chatA', ChatState.Idle);
   });
 
@@ -260,26 +263,27 @@ describe('web open turns (the F5 mid-turn state)', () => {
     route({ openTurns: [['staff01', 'chatA', 5]] });
     setChatState.mockClear();
     const out = await syncWebOpenTurns('chatA');
-    expect(out).toContain('will retry');            // refused, not answered - we do not own this moment
-    expect(setChatState).not.toHaveBeenCalled();    // and we did not paint over the card
+    expect(out).toContain('will retry'); // refused, not answered - we do not own this moment
+    expect(setChatState).not.toHaveBeenCalled(); // and we did not paint over the card
   });
 
   it('gives the screen up when the store starts waiting for the user', async () => {
     route({ openTurns: [['staff01', 'chatA', 5]] });
-    await syncWebOpenTurns('chatA');                // we claim it: Idle -> Thinking
+    await syncWebOpenTurns('chatA'); // we claim it: Idle -> Thinking
     getSnapshot.mockReturnValue({ chatState: ChatState.WaitingForUserInput, messages: [] });
     setChatState.mockClear();
     const out = await syncWebOpenTurns('chatA');
     expect(out).toContain('stood down');
-    expect(setChatState).not.toHaveBeenCalled();    // not Thinking, and not Idle over the card either
+    expect(setChatState).not.toHaveBeenCalled(); // not Thinking, and not Idle over the card either
   });
 
   it('the store listener stops re-asserting once the person owes an answer', async () => {
     route({ openTurns: [['staff01', 'chatA', 5]] });
-    await syncWebOpenTurns('chatA');                // claim
+    await syncWebOpenTurns('chatA'); // claim
     setChatState.mockClear();
     // the store now says the card is up; a notification must not stamp Thinking back over it
-    for (const l of [...claimListeners]) l({ chatState: ChatState.WaitingForUserInput, messages: [] });
+    for (const l of [...claimListeners])
+      l({ chatState: ChatState.WaitingForUserInput, messages: [] });
     expect(setChatState).not.toHaveBeenCalled();
     // AND the claim is gone: the next time the store is genuinely Idle we must be able to claim it again as
     // NEW ('marked streaming'), not inherit the old one ('still open'). Without the drop in the listener this

@@ -97,8 +97,11 @@ export async function webSendPrompt(
     window.location.hash = WEB.singleChatOnSend
       ? `#/pair?resumeSessionId=${encodeURIComponent(session.id)}`
       : '#/pair';
-    const state = { ...((window.history && window.history.state) || {}), initialMessage,
-                    resumeSessionId: session.id };
+    const state = {
+      ...((window.history && window.history.state) || {}),
+      initialMessage,
+      resumeSessionId: session.id,
+    };
     window.history.replaceState(state, '');
     window.dispatchEvent(new window.PopStateEvent('popstate', { state }));
   } catch (e) {

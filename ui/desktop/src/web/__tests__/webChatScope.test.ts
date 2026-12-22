@@ -55,7 +55,7 @@ describe('web chat scope', () => {
 
   it('announces a real chat change and drops the cached profile context', () => {
     setHash('#/pair?resumeSessionId=chatA');
-    syncWebChatScope();                                   // establish the current chat
+    syncWebChatScope(); // establish the current chat
     invalidate.mockClear();
 
     const heard: string[] = [];
@@ -68,8 +68,8 @@ describe('web chat scope', () => {
     const changed = syncWebChatScope();
 
     expect(changed).toBe(true);
-    expect(invalidate).toHaveBeenCalledTimes(1);   // counter + thinking defaults re-read for chat B
-    expect(heard).toEqual(['chat', 'profile']);    // composer and the chips are told
+    expect(invalidate).toHaveBeenCalledTimes(1); // counter + thinking defaults re-read for chat B
+    expect(heard).toEqual(['chat', 'profile']); // composer and the chips are told
 
     window.removeEventListener(WEB_CHAT_CHANGED_EVENT, onChat);
     window.removeEventListener('cowweb:profile-changed', onProfile);
@@ -87,7 +87,7 @@ describe('web chat scope', () => {
   it('is installed once and starts from the chat already on screen', () => {
     setHash('#/pair?resumeSessionId=chatA');
     installWebChatScope();
-    installWebChatScope();                    // idempotent: no double listener
+    installWebChatScope(); // idempotent: no double listener
     expect(syncWebChatScope()).toBe(false);
     setHash('#/pair?resumeSessionId=chatC');
     expect(syncWebChatScope()).toBe(true);

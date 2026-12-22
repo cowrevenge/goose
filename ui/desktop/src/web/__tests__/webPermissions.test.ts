@@ -14,8 +14,7 @@ const upsertConfigMock = vi.fn();
 
 vi.mock('../../acp/permissions', () => ({
   setToolPermissions: (entries: unknown) => setToolPermissionsMock(entries),
-  listTools: (sessionId: string, extensionName?: string) =>
-    listToolsMock(sessionId, extensionName),
+  listTools: (sessionId: string, extensionName?: string) => listToolsMock(sessionId, extensionName),
 }));
 
 // GOOSE_MODE decides whether the worker ASKS at all (auto answers its own permission request), so the hook
@@ -132,7 +131,7 @@ describe('web permission hook', () => {
     expect(await hook.setMode('auto')).toContain('ok');
   });
 
-describe('the mode is put on the SESSION the worker reads', () => {
+  describe('the mode is put on the SESSION the worker reads', () => {
     beforeEach(() => {
       agentRequestMock.mockReset();
       agentRequestMock.mockResolvedValue({});
@@ -184,9 +183,9 @@ describe('the mode is put on the SESSION the worker reads', () => {
       resetWebPermissionsForTests();
       await makePermissionHook().setMode('smart_approve', 'sess-mem');
       expect(globalThis.localStorage?.getItem('cowweb:gooseMode')).toBe('smart_approve');
-      resetWebPermissionsForTests();               // as if the page were reloaded
+      resetWebPermissionsForTests(); // as if the page were reloaded
       currentChat = 'sess-fresh';
-      agentRequestMock.mockClear();                // the arm is about the call AFTER the reload
+      agentRequestMock.mockClear(); // the arm is about the call AFTER the reload
       const { ensureWebSessionMode } = await import('../webPermissions');
       await ensureWebSessionMode();
       const [, params] = agentRequestMock.mock.calls[0] ?? [];
@@ -194,7 +193,8 @@ describe('the mode is put on the SESSION the worker reads', () => {
     });
 
     it('does NOT spend a round trip for the mode the worker already defaults to', async () => {
-      const { resetWebPermissionsForTests, ensureWebSessionMode } = await import('../webPermissions');
+      const { resetWebPermissionsForTests, ensureWebSessionMode } =
+        await import('../webPermissions');
       resetWebPermissionsForTests();
       globalThis.localStorage?.removeItem('cowweb:gooseMode');
       const out = await ensureWebSessionMode('sess-default');
@@ -207,8 +207,8 @@ describe('the mode is put on the SESSION the worker reads', () => {
       resetWebPermissionsForTests();
       agentRequestMock.mockRejectedValue(new Error('mode not offered'));
       const out = await makePermissionHook().setMode('approve', 'sess-bad');
-      expect(out).toContain('ok: GOOSE_MODE=approve');    // the config write did land
-      expect(out).toContain('set_mode failed');           // and the half that failed says so
+      expect(out).toContain('ok: GOOSE_MODE=approve'); // the config write did land
+      expect(out).toContain('set_mode failed'); // and the half that failed says so
       expect(out).toContain('mode not offered');
     });
   });

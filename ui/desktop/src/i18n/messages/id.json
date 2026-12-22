@@ -5086,5 +5086,185 @@
   },
   "userMessage.saveFailed": {
     "defaultMessage": "Could not update the message - it is still here for you to retry"
+  },
+  "commandSteps.copied": {
+    "defaultMessage": "Copied"
+  },
+  "commandSteps.copyAll": {
+    "defaultMessage": "Copy all"
+  },
+  "commandSteps.copyCommand": {
+    "defaultMessage": "Copy this command"
+  },
+  "commandSteps.runTheseSteps": {
+    "defaultMessage": "Run these steps"
+  },
+  "extensionList.allExtensions": {
+    "defaultMessage": "Extensions ({count})"
+  },
+  "imageModelPicker.disabledByAdmin": {
+    "defaultMessage": "Disabled by admin"
+  },
+  "promptsSettings.usedWhenLabel": {
+    "defaultMessage": "Used when:"
+  },
+  "settings.webModels.add": {
+    "defaultMessage": "Add model"
+  },
+  "settings.webModels.concurrency": {
+    "defaultMessage": "Max concurrent"
+  },
+  "settings.webModels.context": {
+    "defaultMessage": "Context (tokens)"
+  },
+  "settings.webModels.denied": {
+    "defaultMessage": "Editing is disabled on this server (GOOSE_WEB_ADMIN_MODELS=0)."
+  },
+  "settings.webModels.description": {
+    "defaultMessage": "The models your team can pick in the composer. Each one runs on our own GPU hosts; a message starts on the profile you choose and stays there until it finishes."
+  },
+  "settings.webModels.effort": {
+    "defaultMessage": "Effort"
+  },
+  "settings.webModels.effortAuto": {
+    "defaultMessage": "Auto"
+  },
+  "settings.webModels.effortHigh": {
+    "defaultMessage": "High"
+  },
+  "settings.webModels.effortLow": {
+    "defaultMessage": "Low"
+  },
+  "settings.webModels.effortMedium": {
+    "defaultMessage": "Medium"
+  },
+  "settings.webModels.effortOff": {
+    "defaultMessage": "Off"
+  },
+  "settings.webModels.empty": {
+    "defaultMessage": "No models yet - add one."
+  },
+  "settings.webModels.hint": {
+    "defaultMessage": "Hint"
+  },
+  "settings.webModels.host": {
+    "defaultMessage": "Server (OpenAI-compatible)"
+  },
+  "settings.webModels.label": {
+    "defaultMessage": "Shown as"
+  },
+  "settings.webModels.loading": {
+    "defaultMessage": "Loading models..."
+  },
+  "settings.webModels.makeDefault": {
+    "defaultMessage": "Default"
+  },
+  "settings.webModels.model": {
+    "defaultMessage": "Model id"
+  },
+  "settings.webModels.name": {
+    "defaultMessage": "Name"
+  },
+  "settings.webModels.offline": {
+    "defaultMessage": "not reachable right now"
+  },
+  "settings.webModels.remove": {
+    "defaultMessage": "Remove"
+  },
+  "settings.webModels.save": {
+    "defaultMessage": "Save changes"
+  },
+  "settings.webModels.saved": {
+    "defaultMessage": "Saved"
+  },
+  "settings.webModels.saving": {
+    "defaultMessage": "Saving..."
+  },
+  "settings.webModels.thinking": {
+    "defaultMessage": "Thinking"
+  },
+  "settings.webModels.thinkingHint": {
+    "defaultMessage": "Send the model reasoning tokens with each message"
+  },
+  "settings.webModels.title": {
+    "defaultMessage": "Models"
+  },
+  "settingsView.tabMemories": {
+    "defaultMessage": "Memories"
+  },
+  "toolApprovalButtons.approvalFailed": {
+    "defaultMessage": "Your answer did not reach the agent. Try again."
+  },
+  "web.outputs.cancel": {
+    "defaultMessage": "Cancel"
+  },
+  "webFilesPanel.all": {
+    "defaultMessage": "All my files on this box"
+  },
+  "webFilesPanel.close": {
+    "defaultMessage": "Close files panel"
+  },
+  "webFilesPanel.download": {
+    "defaultMessage": "Download {name}"
+  },
+  "webFilesPanel.empty": {
+    "defaultMessage": "Nothing written in this chat yet."
+  },
+  "webFilesPanel.emptyHint": {
+    "defaultMessage": "Ask goose to save something and it will appear here."
+  },
+  "webFilesPanel.thisChat": {
+    "defaultMessage": "Only this chat"
+  },
+  "webFilesPanel.title": {
+    "defaultMessage": "Files from this chat"
+  },
+  "webFilesPanel.titleAll": {
+    "defaultMessage": "All my files on this box"
+  },
+  "webMemories.autocaptureOff": {
+    "defaultMessage": "The automatic note is switched off; only what goose decides to write is stored."
+  },
+  "webMemories.autocaptureOn": {
+    "defaultMessage": "goose also keeps a short automatic note of what you asked in this chat (lines starting with - [auto])."
+  },
+  "webMemories.empty": {
+    "defaultMessage": "(nothing stored yet)"
+  },
+  "webMemories.full": {
+    "defaultMessage": "full"
+  },
+  "webMemories.intro": {
+    "defaultMessage": "What goose knows about you and about this chat. These files are sent with every message, so correcting one here changes the next answer."
+  },
+  "webMemories.reload": {
+    "defaultMessage": "Reload"
+  },
+  "webMemories.save": {
+    "defaultMessage": "Save"
+  },
+  "webMemories.saved": {
+    "defaultMessage": "Saved"
+  },
+  "webMemories.saving": {
+    "defaultMessage": "Saving…"
+  },
+  "webMemories.title": {
+    "defaultMessage": "Memories"
+  },
+  "webThinking.high": {
+    "defaultMessage": "High"
+  },
+  "webThinking.low": {
+    "defaultMessage": "Low"
+  },
+  "webThinking.medium": {
+    "defaultMessage": "Medium"
+  },
+  "webThinking.off": {
+    "defaultMessage": "Off"
+  },
+  "webThinking.thinking": {
+    "defaultMessage": "Thinking"
   }
 }

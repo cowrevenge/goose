@@ -146,7 +146,9 @@ describe('ACP permission requests', () => {
     expect(firstGeneration).not.toBe(secondGeneration);
 
     // one decision from the person settles both, so whichever copy the worker waits on gets a real answer
-    expect(resolveAcpPermissionRequest('session-1', 'tool-1', secondGeneration, 'allow_once')).toBe(true);
+    expect(resolveAcpPermissionRequest('session-1', 'tool-1', secondGeneration, 'allow_once')).toBe(
+      true
+    );
     await expect(secondResponse).resolves.toEqual({
       outcome: { outcome: 'selected', optionId: 'allow-once' },
     });
@@ -155,7 +157,9 @@ describe('ACP permission requests', () => {
     });
 
     // and the requests are gone: a stale card cannot answer again after the fact
-    expect(resolveAcpPermissionRequest('session-1', 'tool-1', secondGeneration, 'allow_once')).toBe(false);
+    expect(resolveAcpPermissionRequest('session-1', 'tool-1', secondGeneration, 'allow_once')).toBe(
+      false
+    );
   });
 
   it('fails closed when a legacy card has no permission generation', async () => {
@@ -224,9 +228,14 @@ describe('permissionGenerationId in an insecure context (plain http team webui)'
 
   it('still issues a generation when randomUUID is missing, so the card renders', async () => {
     // This is the team-webui shape: getRandomValues exists, randomUUID does not.
-    withCrypto({ getRandomValues: (a: Uint8Array) => { for (let i = 0; i < a.length; i += 1) a[i] = i; return a; } });
+    withCrypto({
+      getRandomValues: (a: Uint8Array) => {
+        for (let i = 0; i < a.length; i += 1) a[i] = i;
+        return a;
+      },
+    });
     const p = requestAcpPermission(permissionRequest('session-1', 'tool-1'));
-    await expectStillPending(p);                       // did NOT throw, so the agent still has a live request
+    await expectStillPending(p); // did NOT throw, so the agent still has a live request
     const g = appliedGeneration();
     expect(typeof g).toBe('string');
     expect(g).toMatch(UUID_V4);
@@ -256,11 +265,18 @@ describe('permissionGenerationId in an insecure context (plain http team webui)'
   });
 
   it('a permission asked over plain http can still be answered', async () => {
-    withCrypto({ getRandomValues: (a: Uint8Array) => { for (let i = 0; i < a.length; i += 1) a[i] = 7; return a; } });
+    withCrypto({
+      getRandomValues: (a: Uint8Array) => {
+        for (let i = 0; i < a.length; i += 1) a[i] = 7;
+        return a;
+      },
+    });
     const p = requestAcpPermission(permissionRequest('session-1', 'tool-1'));
     const g = appliedGeneration();
     expect(resolveAcpPermissionRequest('session-1', 'tool-1', g, 'allow_once')).toBe(true);
-    await expect(p).resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow-once' } });
+    await expect(p).resolves.toMatchObject({
+      outcome: { outcome: 'selected', optionId: 'allow-once' },
+    });
   });
 });
 /**
@@ -326,7 +342,10 @@ describe('a deny must not fall through to an allow option', () => {
   function allowShapedOnly(sessionId: string, toolCallId: string) {
     return {
       sessionId,
-      options: [{ optionId: 'allow_once', name: 'Allow once' }, { optionId: 'allow_always', name: 'Always allow' }],
+      options: [
+        { optionId: 'allow_once', name: 'Allow once' },
+        { optionId: 'allow_always', name: 'Always allow' },
+      ],
       toolCall: { toolCallId, title: 'developer__shell', rawInput: { command: 'touch /tmp/oops' } },
     } as unknown as RequestPermissionRequest;
   }
@@ -341,8 +360,10 @@ describe('a deny must not fall through to an allow option', () => {
     expect((response.outcome as { optionId?: string }).optionId).not.toBe('allow_once');
     // and the seam says so, because a cancellation is precisely the answer that skips a command while the
     // screen still reads 'answered'.
-    const answered = acpPermissionLog('tool-d1')
-      .map((r) => r.why).find((w) => w.startsWith('answered tool-d1')) || '';
+    const answered =
+      acpPermissionLog('tool-d1')
+        .map((r) => r.why)
+        .find((w) => w.startsWith('answered tool-d1')) || '';
     expect(answered).toContain('sent=CANCELLED');
     expect(answered).toContain('offered=[allow_once/undefined, allow_always/undefined]');
   });

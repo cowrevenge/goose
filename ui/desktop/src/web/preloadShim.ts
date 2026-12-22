@@ -145,7 +145,7 @@ export function buildElectronShim(): Record<string, unknown> {
     // --- settings (Desktop reads these through the preload) ----------------------------
     getSetting: async (key: string) => {
       const s = readStore();
-      return key in s ? s[key] : DEFAULTS[key] ?? null;
+      return key in s ? s[key] : (DEFAULTS[key] ?? null);
     },
     setSetting: async (key: string, value: unknown) => {
       const s = readStore();
@@ -175,7 +175,9 @@ export function buildElectronShim(): Record<string, unknown> {
     emit: (event: string, ...args: unknown[]) => emit(event, ...args),
 
     // --- platform: drives the shortcut labels (Ctrl vs Cmd) ---------------------------
-    platform: /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? 'darwin' : 'linux',
+    platform: /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)
+      ? 'darwin'
+      : 'linux',
 
     // --- machine-local: answer empty, never throw (these UIs are hidden on web anyway) -
     directoryChooser: async () => null,
@@ -291,8 +293,11 @@ export function buildElectronShim(): Record<string, unknown> {
 }
 
 export function installElectronShim() {
-  const g = globalThis as unknown as { electron?: unknown; __GOOSE_WEB__?: boolean;
-                                        appConfig?: Map<string, string> };
+  const g = globalThis as unknown as {
+    electron?: unknown;
+    __GOOSE_WEB__?: boolean;
+    appConfig?: Map<string, string>;
+  };
   g.__GOOSE_WEB__ = true;
   // Electron's main injects `window.appConfig` (a Map of the process env it exposes to the renderer);
   // predefinedModelsUtils.ts calls window.appConfig.get('GOOSE_PREDEFINED_MODELS') and crashes when the

@@ -35,16 +35,13 @@ const DEFAULT_MAX_UPLOAD_MB = 25;
  *  own and ops raise GOOSE_WEB_MAX_UPLOAD_MB, staff would be refused for no reason. */
 function maxUploadBytes(): number {
   const cfg = (globalThis as Record<string, unknown>).__GOOSE_WEB_CONFIG__ as
-    | { maxUploadMb?: number }
-    | undefined;
+    { maxUploadMb?: number } | undefined;
   const mb = Number(cfg?.maxUploadMb);
   return (Number.isFinite(mb) && mb > 0 ? mb : DEFAULT_MAX_UPLOAD_MB) * 1024 * 1024;
 }
 
 function human(n: number): string {
-  return n >= 1048576
-    ? `${Math.ceil(n / 1048576)} MB`
-    : `${Math.max(1, Math.ceil(n / 1024))} KB`;
+  return n >= 1048576 ? `${Math.ceil(n / 1048576)} MB` : `${Math.max(1, Math.ceil(n / 1024))} KB`;
 }
 
 /** The one sentence staff see for a big file, on both sides of the wire. */
@@ -84,16 +81,30 @@ export async function uploadToBox(file: File, sessionId?: string): Promise<BoxUp
       headers: { 'Content-Type': 'application/json' },
       // the session id, not a path: the backend owns homes/<user>/chats/<sid> and decides where the bytes
       // go, so a chat's files cannot be scattered by a browser that does not know the layout
-      body: JSON.stringify({ name: file.name, content_base64, ...(sessionId ? { session: sessionId } : {}) }),
+      body: JSON.stringify({
+        name: file.name,
+        content_base64,
+        ...(sessionId ? { session: sessionId } : {}),
+      }),
     });
     const data = (await res.json().catch(() => ({}))) as BoxUpload & { error?: string };
     if (!res.ok || !data?.path) {
-      return { error: data?.error || `the box refused the file (${res.status})`,
-               path: '', name: file.name, size: file.size, kind: 'file' };
+      return {
+        error: data?.error || `the box refused the file (${res.status})`,
+        path: '',
+        name: file.name,
+        size: file.size,
+        kind: 'file',
+      };
     }
     return data;
   } catch (e) {
-    return { error: `upload failed: ${e instanceof Error ? e.message : String(e)}`,
-             path: '', name: file.name, size: file.size, kind: 'file' };
+    return {
+      error: `upload failed: ${e instanceof Error ? e.message : String(e)}`,
+      path: '',
+      name: file.name,
+      size: file.size,
+      kind: 'file',
+    };
   }
 }

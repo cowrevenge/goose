@@ -223,7 +223,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     resetReplayState(entry);
     entry.sessionLoadError = undefined;
     entry.progressMessage = undefined;
-    noteChatState(entry, ChatState.LoadingConversation, "beginSessionLoad");
+    noteChatState(entry, ChatState.LoadingConversation, 'beginSessionLoad');
     return notify(sessionId, entry);
   };
 
@@ -282,7 +282,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     if (chatState === ChatState.Idle) {
       entry.progressMessage = undefined;
     }
-    noteChatState(entry, chatState, "setChatState(action)");
+    noteChatState(entry, chatState, 'setChatState(action)');
     return notify(sessionId, entry);
   };
 
@@ -302,7 +302,11 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
       entry.chatState === ChatState.WaitingForUserInput &&
       entry.pendingUserInputRequestIds.size === 0
     ) {
-      noteChatState(entry, ChatState.Streaming, 'resolveUserInputRequest: answered, the model owes the rest');
+      noteChatState(
+        entry,
+        ChatState.Streaming,
+        'resolveUserInputRequest: answered, the model owes the rest'
+      );
       return notify(sessionId, entry);
     }
 
@@ -505,7 +509,11 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     entry.pendingUserInputRequestIds.add(
       acpPermissionUserInputRequestId(request.request.toolCall.toolCallId)
     );
-    noteChatState(entry, ChatState.WaitingForUserInput, 'applyPermissionRequest: the agent asked for approval');
+    noteChatState(
+      entry,
+      ChatState.WaitingForUserInput,
+      'applyPermissionRequest: the agent asked for approval'
+    );
     return notify(request.request.sessionId, entry);
   };
 
@@ -530,7 +538,11 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     const changes = entry.adapter.applyElicitationRequest(request);
     applyChatStateChanges(entry, changes);
     entry.pendingUserInputRequestIds.add(acpElicitationUserInputRequestId(request.id));
-    noteChatState(entry, ChatState.WaitingForUserInput, 'applyElicitationRequest: the agent asked a question');
+    noteChatState(
+      entry,
+      ChatState.WaitingForUserInput,
+      'applyElicitationRequest: the agent asked a question'
+    );
     return notify(request.sessionId, entry);
   };
 
@@ -744,7 +756,9 @@ function entryKeyOf(entry: StoreEntry): string {
   return s?.id ?? 'unknown';
 }
 
-export function acpChatStateLog(sessionId?: string): Array<{ at: number; state: string; why: string }> {
+export function acpChatStateLog(
+  sessionId?: string
+): Array<{ at: number; state: string; why: string }> {
   try {
     if (sessionId) {
       return (chatStateLogBySession.get(sessionId) ?? []).slice();

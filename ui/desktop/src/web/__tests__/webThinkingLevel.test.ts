@@ -53,11 +53,13 @@ describe('web thinking level', () => {
     expect(Array.from(LEGACY_STORE_KEY).every((c) => c === String.fromCharCode(42))).toBe(true);
     localStorage.clear();
     localStorage.setItem(LEGACY_STORE_KEY, JSON.stringify({ Flash: 'high' }));
-    expect(remembered()).toEqual({ Flash: 'high' });                       // honoured, not lost
-    expect(localStorage.getItem(LEGACY_STORE_KEY)).toBeNull();             // moved, not copied
+    expect(remembered()).toEqual({ Flash: 'high' }); // honoured, not lost
+    expect(localStorage.getItem(LEGACY_STORE_KEY)).toBeNull(); // moved, not copied
     remember('Deep', 'low');
-    expect(JSON.parse(String(localStorage.getItem(STORE_KEY))))
-      .toEqual({ Flash: 'high', Deep: 'low' });                            // merged, not overwritten
+    expect(JSON.parse(String(localStorage.getItem(STORE_KEY)))).toEqual({
+      Flash: 'high',
+      Deep: 'low',
+    }); // merged, not overwritten
     localStorage.clear();
   });
 
@@ -109,7 +111,7 @@ describe('web thinking level', () => {
   });
 
   it('and force does not invent a level: it sends what the screen shows', async () => {
-    remember('Fast', 'off');                     // the person chose Off; the profile default is high
+    remember('Fast', 'off'); // the person chose Off; the profile default is high
     const out = await ensureWebSessionThinking('sess-force2', { force: true });
     expect(setEffort).toHaveBeenCalledWith('sess-force2', 'off');
     expect(out).toContain('session thinking=off');

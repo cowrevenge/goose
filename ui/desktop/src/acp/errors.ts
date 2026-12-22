@@ -96,7 +96,8 @@ export function isTransportFailure(error: unknown): boolean {
     return false;
   }
   const type = (error as Record<string, unknown>).type;
-  const hasMessage = 'message' in error && typeof (error as Record<string, unknown>).message === 'string';
+  const hasMessage =
+    'message' in error && typeof (error as Record<string, unknown>).message === 'string';
   return (
     typeof type === 'string' &&
     ['error', 'timeout', 'offline'].includes(type) &&

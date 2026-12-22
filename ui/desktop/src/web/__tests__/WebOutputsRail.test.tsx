@@ -31,9 +31,9 @@ const fetchFiles = (files: unknown) =>
 
 const renderRail = (sessionId?: string) =>
   render(
-    <IntlProvider locale='en' messages={{}}>
+    <IntlProvider locale="en" messages={{}}>
       <WebOutputsRail sessionId={sessionId} />
-    </IntlProvider>,
+    </IntlProvider>
   );
 
 afterEach(() => {
@@ -49,7 +49,7 @@ describe('WebOutputsRail', () => {
       fetchFiles([
         { name: 'testymctest.txt', path: '/srv/homes/staff01/chats/c1/testymctest.txt', size: 590 },
         { name: 'notes.md', path: '/srv/homes/staff01/chats/c1/notes.md', size: 40 },
-      ]),
+      ])
     );
     renderRail('c1');
     await waitFor(() => expect(screen.getByText('testymctest.txt')).toBeInTheDocument());
@@ -83,10 +83,16 @@ describe('WebOutputsRail', () => {
 
   it('keeps the last list when a refresh fails, instead of showing an empty rail', async () => {
     let fail = false;
-    vi.stubGlobal('fetch', vi.fn(async () => {
-      if (fail) throw new Error('network');
-      return { ok: true, json: async () => ({ files: [{ name: 'keep.txt', path: '/x/keep.txt', size: 3 }] }) };
-    }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        if (fail) throw new Error('network');
+        return {
+          ok: true,
+          json: async () => ({ files: [{ name: 'keep.txt', path: '/x/keep.txt', size: 3 }] }),
+        };
+      })
+    );
     renderRail('c1');
     await waitFor(() => expect(screen.getByText('keep.txt')).toBeInTheDocument());
     fail = true;
@@ -109,10 +115,15 @@ describe('WebOutputsRail', () => {
     vi.stubGlobal(
       'fetch',
       fetchFiles([
-        { name: 'clean3.txt', path: '/srv/homes/u/chats/c1/20261219-033401-clean3.txt', size: 700, uploaded: true },
+        {
+          name: 'clean3.txt',
+          path: '/srv/homes/u/chats/c1/20261219-033401-clean3.txt',
+          size: 700,
+          uploaded: true,
+        },
         { name: 'ascii_chickens.txt', path: '/srv/homes/u/chats/c1/ascii_chickens.txt', size: 900 },
         { name: 'testymctest.txt', path: '/srv/homes/u/chats/c1/testymctest.txt', size: 590 },
-      ]),
+      ])
     );
     renderRail('c1');
     await waitFor(() => expect(screen.getByText('ascii_chickens.txt')).toBeInTheDocument());
@@ -144,7 +155,7 @@ describe('WebOutputsRail', () => {
           return { ok: true, json: async () => ({ deleted: 'gone.txt', freed: 10 }) };
         }
         return { ok: true, json: async () => ({ files: server }) };
-      }),
+      })
     );
     renderRail('c1');
     await waitFor(() => expect(screen.getByText('gone.txt')).toBeInTheDocument());
@@ -175,7 +186,7 @@ describe('WebOutputsRail', () => {
           ok: true,
           json: async () => ({ files: [{ name: 'keep.txt', path: '/c/keep.txt', size: 2 }] }),
         };
-      }),
+      })
     );
     renderRail('c1');
     await waitFor(() => expect(screen.getByText('keep.txt')).toBeInTheDocument());

@@ -87,12 +87,12 @@ export default function WebTurnOutputs({
 
   return (
     <div
-      data-testid='web-turn-outputs'
+      data-testid="web-turn-outputs"
       data-since={since ?? ''}
       data-until={until ?? ''}
-      className='mx-6 mb-3 mt-1 flex max-w-[900px] flex-wrap items-center gap-2 text-xs'
+      className="mx-6 mb-3 mt-1 flex max-w-[900px] flex-wrap items-center gap-2 text-xs"
     >
-      <span className='text-[11px] font-medium uppercase tracking-wide text-muted-foreground'>
+      <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
         {intl.formatMessage(i18n.produced)}
       </span>
       {shown.map((f) => (
@@ -102,15 +102,17 @@ export default function WebTurnOutputs({
           href={downloadHref(sessionId, f)}
           download={f.name}
           title={f.path || f.name}
-          className='flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/30 px-2 py-1 hover:bg-muted/60'
+          className="flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/30 px-2 py-1 hover:bg-muted/60"
         >
-          <FileText className='h-3.5 w-3.5 text-muted-foreground' />
-          <span className='max-w-[220px] truncate'>{f.name}</span>
-          <span className='text-[10px] uppercase text-muted-foreground'>{extOf(f.name)}</span>
+          <FileText className="h-3.5 w-3.5 text-muted-foreground" />
+          <span className="max-w-[220px] truncate">{f.name}</span>
+          <span className="text-[10px] uppercase text-muted-foreground">{extOf(f.name)}</span>
         </a>
       ))}
       {rows.length > shown.length ? (
-        <span className='text-[11px] text-muted-foreground'>+{rows.length - shown.length} more</span>
+        <span className="text-[11px] text-muted-foreground">
+          +{rows.length - shown.length} more
+        </span>
       ) : null}
     </div>
   );

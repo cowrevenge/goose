@@ -33,7 +33,8 @@ const i18n = defineMessages({
   },
   autocaptureOff: {
     id: 'webMemories.autocaptureOff',
-    defaultMessage: 'The automatic note is switched off; only what goose decides to write is stored.',
+    defaultMessage:
+      'The automatic note is switched off; only what goose decides to write is stored.',
   },
   save: { id: 'webMemories.save', defaultMessage: 'Save' },
   saving: { id: 'webMemories.saving', defaultMessage: 'Saving…' },
@@ -75,7 +76,8 @@ export function sessionFromHash(hash: string = ''): string {
 export function WebMemoriesPanel({ sessionId }: { sessionId?: string }) {
   const intl = useIntl();
   // never blank because a caller forgot to pass it: the chat view is the source of truth for 'which chat'
-  const sid = sessionId || sessionFromHash(typeof window !== 'undefined' ? window.location?.hash || '' : '');
+  const sid =
+    sessionId || sessionFromHash(typeof window !== 'undefined' ? window.location?.hash || '' : '');
   const [rows, setRows] = useState<MemoryRow[]>([]);
   const [autocapture, setAutocapture] = useState<boolean>(true);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -134,7 +136,7 @@ export function WebMemoriesPanel({ sessionId }: { sessionId?: string }) {
       }
       setSavedAt((s) => ({ ...s, [scope]: Date.now() }));
       void load();
-    } catch (e) {
+    } catch {
       setErrors((e) => ({ ...e, [scope]: String(e).slice(0, 140) }));
     } finally {
       setBusy(null);
@@ -147,7 +149,9 @@ export function WebMemoriesPanel({ sessionId }: { sessionId?: string }) {
         {intl.formatMessage(i18n.intro)}
       </p>
       <p className="text-xs text-text-tertiary" data-testid="web-memories-autocapture">
-        {autocapture ? intl.formatMessage(i18n.autocaptureOn) : intl.formatMessage(i18n.autocaptureOff)}
+        {autocapture
+          ? intl.formatMessage(i18n.autocaptureOn)
+          : intl.formatMessage(i18n.autocaptureOff)}
       </p>
       {loadError ? (
         <p className="text-sm text-red-500" role="alert" data-testid="web-memories-load-error">
@@ -166,7 +170,10 @@ export function WebMemoriesPanel({ sessionId }: { sessionId?: string }) {
             <header className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-medium">{SCOPE_LABEL[r.scope] || r.scope}</h3>
-                <p className="text-xs text-text-tertiary" data-testid={`web-memories-path-${r.scope}`}>
+                <p
+                  className="text-xs text-text-tertiary"
+                  data-testid={`web-memories-path-${r.scope}`}
+                >
                   {r.path || 'unknown'}
                 </p>
               </div>
@@ -175,7 +182,8 @@ export function WebMemoriesPanel({ sessionId }: { sessionId?: string }) {
                 data-testid={`web-memories-bytes-${r.scope}`}
                 data-full={r.full ? 'true' : 'false'}
               >
-                {r.bytes} / {r.cap} bytes{r.full ? ` (${intl.formatMessage(i18n.full)})` : ` · ${pct}%`}
+                {r.bytes} / {r.cap} bytes
+                {r.full ? ` (${intl.formatMessage(i18n.full)})` : ` · ${pct}%`}
               </span>
             </header>
             <textarea
@@ -186,7 +194,11 @@ export function WebMemoriesPanel({ sessionId }: { sessionId?: string }) {
               onChange={(e) => setDrafts((d) => ({ ...d, [r.scope]: e.target.value }))}
             />
             {errors[r.scope] ? (
-              <p className="text-sm text-red-500" role="alert" data-testid={`web-memories-error-${r.scope}`}>
+              <p
+                className="text-sm text-red-500"
+                role="alert"
+                data-testid={`web-memories-error-${r.scope}`}
+              >
                 {errors[r.scope]}
               </p>
             ) : null}
@@ -200,11 +212,19 @@ export function WebMemoriesPanel({ sessionId }: { sessionId?: string }) {
                 {busy === r.scope ? intl.formatMessage(i18n.saving) : intl.formatMessage(i18n.save)}
               </Button>
               {savedAt[r.scope] ? (
-                <span className="text-xs text-green-600" data-testid={`web-memories-saved-${r.scope}`}>
+                <span
+                  className="text-xs text-green-600"
+                  data-testid={`web-memories-saved-${r.scope}`}
+                >
                   {intl.formatMessage(i18n.saved)}
                 </span>
               ) : null}
-              <Button variant="ghost" size="sm" onClick={() => void load()} data-testid={`web-memories-reload-${r.scope}`}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void load()}
+                data-testid={`web-memories-reload-${r.scope}`}
+              >
                 {intl.formatMessage(i18n.reload)}
               </Button>
             </div>

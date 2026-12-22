@@ -102,15 +102,17 @@ export function repairJsonEscapes(text: string): string {
     }
     // inside a string, on a backslash: is this a legal escape?
     const next = text[i + 1];
-    const legal = next !== undefined && JSON_ESCAPE_START.indexOf(next) >= 0
-      && (next !== 'u' || /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6)));
+    const legal =
+      next !== undefined &&
+      JSON_ESCAPE_START.indexOf(next) >= 0 &&
+      (next !== 'u' || /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6)));
     if (legal) {
       out += BS;
       out += next;
       i += 1;
       continue;
     }
-    out += BS + BS;            // the model meant one literal backslash; JSON needs two
+    out += BS + BS; // the model meant one literal backslash; JSON needs two
   }
   return out;
 }
@@ -136,7 +138,7 @@ export function parseCommandSteps(raw: string | undefined | null): CommandStep[]
   if (!ok) {
     for (const c of candidates) {
       const candidate = firstJsonObject(c);
-      if (!candidate) continue;                           // no closed object at all: not a contract
+      if (!candidate) continue; // no closed object at all: not a contract
       try {
         parsed = JSON.parse(candidate);
         ok = true;
@@ -152,9 +154,9 @@ export function parseCommandSteps(raw: string | undefined | null): CommandStep[]
   if (!Array.isArray(steps) || steps.length === 0) return null;
   const out: CommandStep[] = [];
   for (const item of steps) {
-    if (!item || typeof item !== 'object') return null;   // one bad entry fails the whole block: it is
+    if (!item || typeof item !== 'object') return null; // one bad entry fails the whole block: it is
     const command = asString((item as { command?: unknown }).command);
-    if (!command) return null;                            // likely a different JSON, not our contract
+    if (!command) return null; // likely a different JSON, not our contract
     const title = asString((item as { title?: unknown }).title);
     const lang = asString((item as { lang?: unknown }).lang) || DEFAULT_LANG;
     out.push({ title, lang, command });

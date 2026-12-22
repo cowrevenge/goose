@@ -96,7 +96,8 @@ const blank = (): Row => ({
  * `false !== 'off'` is true - a wrong toggle on the one control the brief asks staff to trust.
  */
 const thinkingOff = (v: unknown): boolean =>
-  v === false || (typeof v === 'string' && ['off', 'false', 'no', '0'].includes(v.trim().toLowerCase()));
+  v === false ||
+  (typeof v === 'string' && ['off', 'false', 'no', '0'].includes(v.trim().toLowerCase()));
 
 export function TeamModelsPanel() {
   const intl = useIntl();
@@ -187,7 +188,10 @@ export function TeamModelsPanel() {
         default?: string;
       };
       if (!res.ok) {
-        setError([data.error, ...(data.errors || [])].filter(Boolean).join(' · ') || `save failed (${res.status})`);
+        setError(
+          [data.error, ...(data.errors || [])].filter(Boolean).join(' · ') ||
+            `save failed (${res.status})`
+        );
         return;
       }
       // Re-read rather than trust the echo: the server is the authority on what it accepted,
@@ -393,8 +397,9 @@ export function TeamModelsPanel() {
                           : 'border-transparent text-text-secondary hover:bg-background-tertiary/60'
                       )}
                     >
-                      {e ? intl.formatMessage(i18n[`effort_${e}` as 'effort_off'])
-                         : intl.formatMessage(i18n.effortAuto)}
+                      {e
+                        ? intl.formatMessage(i18n[`effort_${e}` as 'effort_off'])
+                        : intl.formatMessage(i18n.effortAuto)}
                     </button>
                   ))}
                 </div>

@@ -69,7 +69,8 @@ describe('ToolApprovalButtons', () => {
     expect(screen.queryByText('developer__shell - Allowed once')).not.toBeInTheDocument();
   });
 
-  it('resets the displayed decision for a new permission generation', async () => {    resolveAcpPermissionRequestMock.mockReturnValue(true);
+  it('resets the displayed decision for a new permission generation', async () => {
+    resolveAcpPermissionRequestMock.mockReturnValue(true);
     const { rerender } = renderWithIntl(
       <ToolApprovalButtons
         data={{
@@ -104,38 +105,37 @@ describe('ToolApprovalButtons', () => {
     );
   });
 
-  it('keeps the receipt when a re-render loses the generation (the box proved the click worked and the card denied it)',
-    async () => {
-      // Measured on the web surface: after a real Allow click the card stayed mounted with decisions_found=0
-      // and no 'Allowed once' text anywhere, because the record was written under `generation` only and the
-      // re-rendered content no longer carried it. The person decided; the screen forgot.
-      resolveAcpPermissionRequestMock.mockReturnValue(true);
-      const { rerender } = renderWithIntl(
-        <ToolApprovalButtons
-          data={{
-            id: 'tool-call-lost-generation',
-            generation: 'permission-generation-keep',
-            toolName: 'developer__shell',
-            sessionId: 'session-1',
-          }}
-        />
-      );
-      await userEvent.click(screen.getByRole('button', { name: 'Allow Once' }));
-      expect(screen.getByText('developer__shell - Allowed once')).toBeInTheDocument();
+  it('keeps the receipt when a re-render loses the generation (the box proved the click worked and the card denied it)', async () => {
+    // Measured on the web surface: after a real Allow click the card stayed mounted with decisions_found=0
+    // and no 'Allowed once' text anywhere, because the record was written under `generation` only and the
+    // re-rendered content no longer carried it. The person decided; the screen forgot.
+    resolveAcpPermissionRequestMock.mockReturnValue(true);
+    const { rerender } = renderWithIntl(
+      <ToolApprovalButtons
+        data={{
+          id: 'tool-call-lost-generation',
+          generation: 'permission-generation-keep',
+          toolName: 'developer__shell',
+          sessionId: 'session-1',
+        }}
+      />
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Allow Once' }));
+    expect(screen.getByText('developer__shell - Allowed once')).toBeInTheDocument();
 
-      // the adapter rebuilds the content and the generation is gone - the same call, the same decision
-      rerender(
-        <ToolApprovalButtons
-          data={{
-            id: 'tool-call-lost-generation',
-            toolName: 'developer__shell',
-            sessionId: 'session-1',
-          }}
-        />
-      );
-      expect(screen.getByText('developer__shell - Allowed once')).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Allow Once' })).not.toBeInTheDocument();
-    });
+    // the adapter rebuilds the content and the generation is gone - the same call, the same decision
+    rerender(
+      <ToolApprovalButtons
+        data={{
+          id: 'tool-call-lost-generation',
+          toolName: 'developer__shell',
+          sessionId: 'session-1',
+        }}
+      />
+    );
+    expect(screen.getByText('developer__shell - Allowed once')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Allow Once' })).not.toBeInTheDocument();
+  });
 
   it('does NOT hand a fresh generation the previous answer just because they share the call id', async () => {
     // The complement to the arm above, and the reason the lookup is 'generation first, else id' rather than
@@ -206,7 +206,10 @@ describe('ToolApprovalButtons', () => {
       renderWithIntl(<ToolApprovalButtons data={data} />);
       await userEvent.click(screen.getByTestId('tool-approval-allow-once'));
       expect(resolveAcpPermissionRequestMock).toHaveBeenCalledWith(
-        'session-1', data.id, data.generation, 'allow_once'
+        'session-1',
+        data.id,
+        data.generation,
+        'allow_once'
       );
       const card = screen.getByTestId('tool-approval-decision');
       expect(card.getAttribute('data-decision')).toBe('allow_once');
@@ -218,7 +221,10 @@ describe('ToolApprovalButtons', () => {
       renderWithIntl(<ToolApprovalButtons data={data} />);
       await userEvent.click(screen.getByTestId('tool-approval-always-allow'));
       expect(resolveAcpPermissionRequestMock).toHaveBeenCalledWith(
-        'session-1', data.id, data.generation, 'always_allow'
+        'session-1',
+        data.id,
+        data.generation,
+        'always_allow'
       );
       const card = screen.getByTestId('tool-approval-decision');
       expect(card.getAttribute('data-decision')).toBe('always_allow');
@@ -231,16 +237,18 @@ describe('ToolApprovalButtons', () => {
       renderWithIntl(<ToolApprovalButtons data={data} />);
       await userEvent.click(screen.getByTestId('tool-approval-deny'));
       expect(resolveAcpPermissionRequestMock).toHaveBeenCalledWith(
-        'session-1', data.id, data.generation, 'deny_once'
+        'session-1',
+        data.id,
+        data.generation,
+        'deny_once'
       );
-      expect(screen.getByTestId('tool-approval-decision').getAttribute('data-decision'))
-        .toBe('deny_once');
+      expect(screen.getByTestId('tool-approval-decision').getAttribute('data-decision')).toBe(
+        'deny_once'
+      );
     });
 
     it('a prompt-driven approval offers no Always Allow (you cannot whitelist a question)', () => {
-      renderWithIntl(
-        <ToolApprovalButtons data={freshData({ prompt: 'Run this command?' })} />
-      );
+      renderWithIntl(<ToolApprovalButtons data={freshData({ prompt: 'Run this command?' })} />);
       expect(screen.getByTestId('tool-approval-allow-once')).toBeInTheDocument();
       expect(screen.queryByTestId('tool-approval-always-allow')).toBeNull();
       expect(screen.getByTestId('tool-approval-deny')).toBeInTheDocument();
@@ -265,8 +273,9 @@ describe('ToolApprovalButtons', () => {
       // say which ask this card is, and the two failure stories collapse into one.
       const data = freshData();
       renderWithIntl(<ToolApprovalButtons data={data} />);
-      expect(screen.getByTestId('tool-approval-buttons').getAttribute('data-tool-call-id'))
-        .toBe(data.id);
+      expect(screen.getByTestId('tool-approval-buttons').getAttribute('data-tool-call-id')).toBe(
+        data.id
+      );
     });
 
     it('a press that blew up says so instead of leaving a dead card', async () => {
@@ -292,7 +301,7 @@ describe('ToolApprovalButtons', () => {
       const data = freshData();
       const card = renderWithIntl(<ToolApprovalButtons data={data} />);
       resolveAcpPermissionRequestMock.mockImplementationOnce(() => {
-        card.unmount();                 // what the store notification does to this instance
+        card.unmount(); // what the store notification does to this instance
         return true;
       });
       await userEvent.click(screen.getByTestId('tool-approval-allow-once'));

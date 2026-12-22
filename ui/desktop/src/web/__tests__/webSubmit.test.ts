@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const createSession = vi.fn(async (_cwd: string, _ext?: unknown) => ({ id: 'brandNewChat' }));
 const submitMessage = vi.fn(
-  async (_sessionId: string, _message: unknown, _options: unknown) => undefined,
+  async (_sessionId: string, _message: unknown, _options: unknown) => undefined
 );
 const getSnapshot = vi.fn();
 
@@ -62,7 +62,9 @@ describe('webSendPrompt', () => {
     // two calls (webSubmit.ts:81 and its sibling) but is proven where it matters - on the box: permission_probe
     // reads modeState {applied:"approve"} and the worker answers goose.toolsList_unstable with 7/7 ask_before.
     // A unit arm that cannot observe the new session id would only be theatre, so it is not here.
-    getSnapshot.mockImplementation((sid: string) => (sid === 'chatA' ? { sessionId: sid } : undefined));
+    getSnapshot.mockImplementation((sid: string) =>
+      sid === 'chatA' ? { sessionId: sid } : undefined
+    );
     await webSendPrompt('again', [], undefined, [], 'chatA');
     expect(ensureMode.mock.calls.flat()).toContain('chatA');
     expect(ensureThinking.mock.calls.flat()).toContain('chatA');
@@ -109,18 +111,21 @@ describe('webSendPrompt', () => {
   });
 
   it('continues the chat it was given, through the composer’s own controller', async () => {
-    getSnapshot.mockImplementation((sid: string) => (sid === 'chatA' ? { sessionId: sid } : undefined));
+    getSnapshot.mockImplementation((sid: string) =>
+      sid === 'chatA' ? { sessionId: sid } : undefined
+    );
     const id = await webSendPrompt('keep going', [], undefined, undefined, 'chatA');
     expect(id).toBe('chatA');
-    expect(createSession).not.toHaveBeenCalled();      // no new chat - this is the fix
+    expect(createSession).not.toHaveBeenCalled(); // no new chat - this is the fix
     expect(submitMessage).toHaveBeenCalledTimes(1);
     expect(submitMessage.mock.calls[0][0]).toBe('chatA');
   });
 
   it('refuses to fake it when that chat is not open in this tab', async () => {
     getSnapshot.mockReturnValue(undefined);
-    await expect(webSendPrompt('hello', [], undefined, undefined, 'ghostChat'))
-      .rejects.toThrow(/not open in this tab/i);
+    await expect(webSendPrompt('hello', [], undefined, undefined, 'ghostChat')).rejects.toThrow(
+      /not open in this tab/i
+    );
     expect(createSession).not.toHaveBeenCalled();
     expect(submitMessage).not.toHaveBeenCalled();
   });
@@ -128,8 +133,9 @@ describe('webSendPrompt', () => {
   it('still refuses to send an empty message, in both modes', async () => {
     await expect(webSendPrompt('   ')).rejects.toThrow(/nothing to send/i);
     getSnapshot.mockImplementation((sid: string) => (sid === 'chatA' ? {} : undefined));
-    await expect(webSendPrompt('   ', [], undefined, undefined, 'chatA'))
-      .rejects.toThrow(/nothing to send/i);
+    await expect(webSendPrompt('   ', [], undefined, undefined, 'chatA')).rejects.toThrow(
+      /nothing to send/i
+    );
     expect(submitMessage).not.toHaveBeenCalled();
   });
 });

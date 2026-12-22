@@ -43,7 +43,10 @@ const toolResult = (id: string, created: number, callId: string): Msg => ({
     {
       type: 'toolResponse',
       id: callId,
-      toolResult: { status: 'success', value: { content: [{ type: 'text', text: 'ok' }], isError: false } },
+      toolResult: {
+        status: 'success',
+        value: { content: [{ type: 'text', text: 'ok' }], isError: false },
+      },
     },
   ],
   metadata: meta,
@@ -55,7 +58,11 @@ const assistant = (id: string, created: number, text: string, callId?: string): 
   content: callId
     ? [
         { type: 'text', text },
-        { type: 'toolRequest', id: callId, toolCall: { status: 'success', value: { name: 'shell', arguments: {} } } },
+        {
+          type: 'toolRequest',
+          id: callId,
+          toolCall: { status: 'success', value: { name: 'shell', arguments: {} } },
+        },
       ]
     : [{ type: 'text', text }],
   metadata: meta,
@@ -71,16 +78,18 @@ const messages: Msg[] = [
   toolResult('r2', 215, 'c2'),
 ];
 
-const renderList = (renderTurnOutputs?: (b: { since?: number; until?: number }) => React.ReactNode) =>
+const renderList = (
+  renderTurnOutputs?: (b: { since?: number; until?: number }) => React.ReactNode
+) =>
   render(
-    <IntlProvider locale='en' messages={{}}>
+    <IntlProvider locale="en" messages={{}}>
       <MessageList
         messages={messages as never}
-        sessionId='s1'
+        sessionId="s1"
         isUserMessage={(m) => (m as Msg).role === 'user'}
         renderTurnOutputs={renderTurnOutputs as never}
       />
-    </IntlProvider>,
+    </IntlProvider>
   );
 
 describe('MessageList per-turn file card', () => {
@@ -115,7 +124,7 @@ describe('MessageList per-turn file card', () => {
     renderList(({ since }) => <div data-testid={`card-${since}`}>card</div>);
     await waitFor(() => expect(screen.getByTestId('card-100')).toBeInTheDocument());
     const order = Array.from(
-      document.querySelectorAll('[data-testid="turn"], [data-testid^="card-"]'),
+      document.querySelectorAll('[data-testid="turn"], [data-testid^="card-"]')
     ).map((n) => n.getAttribute('data-testid'));
     // turn, its card, turn, its card - cards are interleaved with the turns, not stacked at the end.
     expect(order.slice(0, 4)).toEqual(['turn', 'card-100', 'turn', 'card-200']);

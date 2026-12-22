@@ -17,7 +17,11 @@ import { IntlTestWrapper } from '../../i18n/test-utils';
 const CONTRACT = JSON.stringify({
   steps: [
     { title: 'Extract', lang: 'powershell', command: 'Expand-Archive $HOME\\Downloads\\kit.zip' },
-    { title: 'Apply, only if the dry run ends clean', lang: 'powershell', command: 'pwsh kit.ps1 -Apply' },
+    {
+      title: 'Apply, only if the dry run ends clean',
+      lang: 'powershell',
+      command: 'pwsh kit.ps1 -Apply',
+    },
   ],
 });
 
@@ -75,8 +79,9 @@ describe('CommandSteps', () => {
 
 describe('MarkdownContent wired to the contract', () => {
   it('turns the fenced json block into command cards', () => {
-    render(<MarkdownContent content={`Here you go:\n\n\`\`\`json\n${CONTRACT}\n\`\`\`\n`} />,
-      { wrapper: IntlTestWrapper });
+    render(<MarkdownContent content={`Here you go:\n\n\`\`\`json\n${CONTRACT}\n\`\`\`\n`} />, {
+      wrapper: IntlTestWrapper,
+    });
     expect(screen.getByTestId('command-steps')).toBeTruthy();
     expect(screen.getAllByTestId('command-step').length).toBe(2);
     expect(screen.getAllByTestId('command-step-copy').length).toBe(2);
@@ -86,8 +91,9 @@ describe('MarkdownContent wired to the contract', () => {
     // Widening the TAG is safe because the parser is fail-closed: no cards unless the body parses AND every
     // step carries a command. Measured on the box: Deep rendered cards, Fast left the same contract as a
     // code block, and the fence tag is one of the two ways that happens.
-    render(<MarkdownContent content={`Here you go:\n\n\`\`\`jsonc\n${CONTRACT}\n\`\`\`\n`} />,
-      { wrapper: IntlTestWrapper });
+    render(<MarkdownContent content={`Here you go:\n\n\`\`\`jsonc\n${CONTRACT}\n\`\`\`\n`} />, {
+      wrapper: IntlTestWrapper,
+    });
     expect(screen.getByTestId('command-steps')).toBeTruthy();
     expect(screen.getAllByTestId('command-step-copy').length).toBe(2);
   });
@@ -96,8 +102,9 @@ describe('MarkdownContent wired to the contract', () => {
     // This is the only thing the block-level test exists to keep out - a single-line `inline` code span must
     // not turn into cards, so the widening (accepting a body that merely CONTAINS a newline) cannot be a
     // licence to cardify anything that mentions steps.
-    render(<MarkdownContent content={'Try `{"steps":[{"command":"whoami"}]}` in your shell'} />,
-      { wrapper: IntlTestWrapper });
+    render(<MarkdownContent content={'Try `{"steps":[{"command":"whoami"}]}` in your shell'} />, {
+      wrapper: IntlTestWrapper,
+    });
     expect(screen.queryByTestId('command-steps')).toBeNull();
   });
 
@@ -106,9 +113,11 @@ describe('MarkdownContent wired to the contract', () => {
     // not valid json. The parser is fail-closed, so the person still SEES the text (nothing is blanked) and
     // we do not fabricate cards from '...'. The fix for this case is the rule, not the renderer - and the
     // gateway rule now says the shape is an example, never a template to copy back.
-    const echo = '{"steps":[\\n  {"title":"...", "lang":"powershell", "command":"..."},\\n  ...\\n]}';
-    render(<MarkdownContent content={`Do this:\n\n\`\`\`json\n${echo}\n\`\`\`\n`} />,
-      { wrapper: IntlTestWrapper });
+    const echo =
+      '{"steps":[\\n  {"title":"...", "lang":"powershell", "command":"..."},\\n  ...\\n]}';
+    render(<MarkdownContent content={`Do this:\n\n\`\`\`json\n${echo}\n\`\`\`\n`} />, {
+      wrapper: IntlTestWrapper,
+    });
     expect(screen.queryByTestId('command-steps')).toBeNull();
     expect(screen.getByTestId('markdown-copy-code')).toBeTruthy();
   });
@@ -121,8 +130,9 @@ describe('MarkdownContent wired to the contract', () => {
   });
 
   it('still renders fenced powershell blocks as before (the old rule keeps working)', () => {
-    render(<MarkdownContent content={'1. Dry run:\n\n```powershell\npwsh kit.ps1\n```\n'} />,
-      { wrapper: IntlTestWrapper });
+    render(<MarkdownContent content={'1. Dry run:\n\n```powershell\npwsh kit.ps1\n```\n'} />, {
+      wrapper: IntlTestWrapper,
+    });
     expect(screen.queryByTestId('command-steps')).toBeNull();
     expect(screen.getByTestId('markdown-copy-code')).toBeTruthy();
   });

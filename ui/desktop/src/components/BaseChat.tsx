@@ -506,218 +506,218 @@ export default function BaseChat({
     // off, so Desktop (and any non-web surface) sees exactly the tree it saw before.
     <div className="h-full flex flex-row min-h-0">
       <div className="h-full flex flex-col min-h-0 flex-1 min-w-0">
-      <MainPanelLayout backgroundColor={'bg-background-primary'} removeTopPadding={true}>
-        {/* Chat container with sticky recipe header */}
-        <div className="flex flex-col flex-1 min-h-0 relative">
-          {/* Goose watermark - top right.
+        <MainPanelLayout backgroundColor={'bg-background-primary'} removeTopPadding={true}>
+          {/* Chat container with sticky recipe header */}
+          <div className="flex flex-col flex-1 min-h-0 relative">
+            {/* Goose watermark - top right.
               WEB: gone. It is an anchor to goose-docs.ai pinned over the top-right corner of every
               conversation, which is exactly where the Chat-files button lives (and it wins the stacking
               fight at z-[60]), and a staff member on a company box has no reason to be sent to the goose
               website from the middle of a chat. Desktop keeps it - see WEB.hideWatermark, web/webFlags.ts. */}
-          {!WEB.hideWatermark && (
-            <div className="absolute top-[14px] right-4 z-[60] flex flex-row items-center gap-1">
-              <a
-                href="https://goose-docs.ai"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="no-drag flex flex-row items-center gap-1 hover:opacity-80 transition-opacity"
-              >
-                <Goose className="size-5 goose-icon-animation" />
-                <span className="text-sm leading-none text-text-secondary -translate-y-px">
-                  goose
-                </span>
-              </a>
-              <EnvironmentBadge className="translate-y-px" />
-            </div>
-          )}
+            {!WEB.hideWatermark && (
+              <div className="absolute top-[14px] right-4 z-[60] flex flex-row items-center gap-1">
+                <a
+                  href="https://goose-docs.ai"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="no-drag flex flex-row items-center gap-1 hover:opacity-80 transition-opacity"
+                >
+                  <Goose className="size-5 goose-icon-animation" />
+                  <span className="text-sm leading-none text-text-secondary -translate-y-px">
+                    goose
+                  </span>
+                </a>
+                <EnvironmentBadge className="translate-y-px" />
+              </div>
+            )}
 
-          <SessionActionsHeader session={session} onSessionChange={updateSession} />
+            <SessionActionsHeader session={session} onSessionChange={updateSession} />
 
-          {/* Web only: the chat's files live in a panel on the right, opened from a button in the header -
+            {/* Web only: the chat's files live in a panel on the right, opened from a button in the header -
               Claude's artifacts shape, and the reason the composer no longer carries a file list. The
               session's folder is decided by the backend (backend.chat_folder), so 'this chat' means the
               folder this chat's cwd points at. See web/WebFilesPanel.tsx. */}
-        {WEB.filePanel ? (
-          <>
-            {/* The Chat-files OVERLAY toggle stays at right-4: it is positioned inside the chat COLUMN,
+            {WEB.filePanel ? (
+              <>
+                {/* The Chat-files OVERLAY toggle stays at right-4: it is positioned inside the chat COLUMN,
                 which now ends at the docked Outputs rail, so 'right-4' already means 'just left of the
                 rail'. The Team button sits left of this one (WebAdminLauncher mounts it at right-[48px]).
                 From the right edge: Outputs rail | Chat files | Team. */}
-            <button
-              type="button"
-              data-testid="web-files-toggle"
-              title="Chat files"
-              aria-label="Chat files"
-              onClick={() =>
-                window.dispatchEvent(
-                  new CustomEvent('cow:files-panel-toggle', { detail: { sessionId } })
-                )
-              }
-              className="absolute right-4 top-3 z-30 rounded-md border border-border/60 bg-background/70 p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              <FolderOpen className="h-4 w-4" />
-            </button>
-            <WebFilesPanel sessionId={sessionId} />
-          </>
-        ) : null}
-
-          <ScrollArea
-            ref={scrollRef}
-            className={`flex-1 min-h-0 relative ${contentClassName}`}
-            autoScroll
-            onDrop={handleDrop}
-            onDragOver={handleDragOver}
-            data-drop-zone="true"
-            paddingX={6}
-            paddingY={0}
-          >
-            {recipe?.title && (
-              <div className="sticky top-0 z-10 bg-background-primary px-0 -mx-6 mb-6 pt-6">
-                <RecipeHeader title={recipe.title} />
-              </div>
-            )}
-
-            {recipe && !isSubagentSession && (
-              <div className={hasStartedUsingRecipe ? 'mb-6' : ''}>
-                <RecipeActivities
-                  append={appendToChat}
-                  activities={Array.isArray(recipe.activities) ? recipe.activities : null}
-                />
-              </div>
-            )}
-
-            {messages.length > 0 || recipe ? (
-              <>
-                <SearchView key={sessionId}>
-                  <div ref={conversationRef}>
-                    <MessageList
-                      messages={messages}
-                      sessionId={sessionId}
-                      toolCallNotifications={toolCallNotifications}
-                      append={isSubagentSession ? undefined : appendToChat}
-                      isUserMessage={isUserMessage}
-                      isStreamingMessage={chatState !== ChatState.Idle}
-                      isWaitingForUser={chatState === ChatState.WaitingForUserInput}
-                      onRenderingComplete={handleRenderingComplete}
-                      onMessageUpdate={isSubagentSession ? undefined : onMessageUpdate}
-                      submitElicitationResponse={submitElicitationResponse}
-                      renderTurnOutputs={
-                        WEB.filePanel
-                          ? ({ since, until }) => (
-                              <WebTurnOutputs sessionId={sessionId} since={since} until={until} />
-                            )
-                          : undefined
-                      }
-                    />
-                  </div>
-                </SearchView>
-
-                <div className="block h-8" />
+                <button
+                  type="button"
+                  data-testid="web-files-toggle"
+                  title="Chat files"
+                  aria-label="Chat files"
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent('cow:files-panel-toggle', { detail: { sessionId } })
+                    )
+                  }
+                  className="absolute right-4 top-3 z-30 rounded-md border border-border/60 bg-background/70 p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <FolderOpen className="h-4 w-4" />
+                </button>
+                <WebFilesPanel sessionId={sessionId} />
               </>
             ) : null}
-          </ScrollArea>
 
-          {chatState !== ChatState.Idle && (
-            <div className="absolute bottom-1 left-4 z-20 pointer-events-none">
-              <LoadingGoose chatState={chatState} message={progressMessage} />
+            <ScrollArea
+              ref={scrollRef}
+              className={`flex-1 min-h-0 relative ${contentClassName}`}
+              autoScroll
+              onDrop={handleDrop}
+              onDragOver={handleDragOver}
+              data-drop-zone="true"
+              paddingX={6}
+              paddingY={0}
+            >
+              {recipe?.title && (
+                <div className="sticky top-0 z-10 bg-background-primary px-0 -mx-6 mb-6 pt-6">
+                  <RecipeHeader title={recipe.title} />
+                </div>
+              )}
+
+              {recipe && !isSubagentSession && (
+                <div className={hasStartedUsingRecipe ? 'mb-6' : ''}>
+                  <RecipeActivities
+                    append={appendToChat}
+                    activities={Array.isArray(recipe.activities) ? recipe.activities : null}
+                  />
+                </div>
+              )}
+
+              {messages.length > 0 || recipe ? (
+                <>
+                  <SearchView key={sessionId}>
+                    <div ref={conversationRef}>
+                      <MessageList
+                        messages={messages}
+                        sessionId={sessionId}
+                        toolCallNotifications={toolCallNotifications}
+                        append={isSubagentSession ? undefined : appendToChat}
+                        isUserMessage={isUserMessage}
+                        isStreamingMessage={chatState !== ChatState.Idle}
+                        isWaitingForUser={chatState === ChatState.WaitingForUserInput}
+                        onRenderingComplete={handleRenderingComplete}
+                        onMessageUpdate={isSubagentSession ? undefined : onMessageUpdate}
+                        submitElicitationResponse={submitElicitationResponse}
+                        renderTurnOutputs={
+                          WEB.filePanel
+                            ? ({ since, until }) => (
+                                <WebTurnOutputs sessionId={sessionId} since={since} until={until} />
+                              )
+                            : undefined
+                        }
+                      />
+                    </div>
+                  </SearchView>
+
+                  <div className="block h-8" />
+                </>
+              ) : null}
+            </ScrollArea>
+
+            {chatState !== ChatState.Idle && (
+              <div className="absolute bottom-1 left-4 z-20 pointer-events-none">
+                <LoadingGoose chatState={chatState} message={progressMessage} />
+              </div>
+            )}
+          </div>
+
+          {acpRecovering && (
+            <div role="status" className="mx-4 mb-2 text-sm text-text-secondary">
+              {intl.formatMessage(i18n.reconnecting)}
             </div>
           )}
-        </div>
 
-        {acpRecovering && (
-          <div role="status" className="mx-4 mb-2 text-sm text-text-secondary">
-            {intl.formatMessage(i18n.reconnecting)}
-          </div>
-        )}
-
-        {quoteButtonPos && !isSubagentSession && (
-          <button
-            className="fixed z-50 -translate-x-1/2 -translate-y-full rounded-md bg-background-inverse px-2 py-1 text-xs font-medium text-text-inverse shadow-md hover:opacity-90"
-            style={{ left: quoteButtonPos.x, top: quoteButtonPos.y }}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              const sel = window.getSelection();
-              const text = sel?.toString().trim() ?? '';
-              if (text) {
-                setPendingQuote(text);
-                sel?.removeAllRanges();
-              }
-              setQuoteButtonPos(null);
-            }}
-          >
-            Add to message
-          </button>
-        )}
-
-        {isSubagentSession ? (
-          <SubagentSessionNotice
-            refreshing={chatState === ChatState.LoadingConversation}
-            onRefresh={() => void refreshSession()}
-          />
-        ) : null}
-
-        {isSubagentSession ? null : (
-          <ChatInputCard
-            className={cn(
-              'relative z-30 mx-4 mb-4',
-              !disableAnimation && 'animate-[fadein_400ms_ease-in_forwards]'
-            )}
-          >
-            <ChatInput
-              inputRef={chatInputRef}
-              sessionId={sessionId}
-              handleSubmit={chatInputSubmit}
-              chatState={chatState}
-              hasActiveRun={hasActiveRun}
-              onStop={stopStreaming}
-              onSteerQueuedMessage={onSteerQueuedMessage}
-              pauseQueueOnStop={pauseQueueOnStop}
-              queueProcessingBlocked={queueProcessingBlocked || acpRecovering}
-              commandHistory={commandHistory}
-              initialValue={initialPrompt}
-              setView={setView}
-              totalTokens={tokenState?.totalTokens ?? session?.usage?.total_tokens ?? undefined}
-              contextLimit={tokenState?.contextLimit}
-              accumulatedInputTokens={
-                tokenState?.accumulatedInputTokens ??
-                session?.accumulated_usage?.input_tokens ??
-                undefined
-              }
-              accumulatedOutputTokens={
-                tokenState?.accumulatedOutputTokens ??
-                session?.accumulated_usage?.output_tokens ??
-                undefined
-              }
-              accumulatedCost={
-                tokenState?.accumulatedCost ?? session?.accumulated_cost ?? undefined
-              }
-              droppedFiles={droppedFiles}
-              onFilesProcessed={() => setDroppedFiles([])} // Clear dropped files after processing
-              messages={messages}
-              disableAnimation={disableAnimation}
-              recipe={recipe}
-              initialPrompt={initialPrompt}
-              sessionModel={sessionModel}
-              sessionProvider={sessionProvider}
-              sessionLoaded={sessionLoaded}
-              workingDir={session?.working_dir}
-              onWorkingDirChange={handleWorkingDirChange}
-              latestInference={latestInference}
-              liveVoice={{
-                availability: liveVoiceAvailability,
-                phase: ownsLiveVoice ? liveVoice.phase : 'idle',
-                muted: ownsLiveVoice ? liveVoice.muted : false,
-                activeInAnotherSession: liveVoiceActiveInAnotherSession,
-                start: () => startLiveVoice(),
-                stop: liveVoice.stop,
-                toggleMute: liveVoice.toggleMute,
+          {quoteButtonPos && !isSubagentSession && (
+            <button
+              className="fixed z-50 -translate-x-1/2 -translate-y-full rounded-md bg-background-inverse px-2 py-1 text-xs font-medium text-text-inverse shadow-md hover:opacity-90"
+              style={{ left: quoteButtonPos.x, top: quoteButtonPos.y }}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                const sel = window.getSelection();
+                const text = sel?.toString().trim() ?? '';
+                if (text) {
+                  setPendingQuote(text);
+                  sel?.removeAllRanges();
+                }
+                setQuoteButtonPos(null);
               }}
-              appendQuote={pendingQuote}
-              onAppendQuoteConsumed={() => setPendingQuote(null)}
+            >
+              Add to message
+            </button>
+          )}
+
+          {isSubagentSession ? (
+            <SubagentSessionNotice
+              refreshing={chatState === ChatState.LoadingConversation}
+              onRefresh={() => void refreshSession()}
             />
-          </ChatInputCard>
-        )}
-      </MainPanelLayout>
+          ) : null}
+
+          {isSubagentSession ? null : (
+            <ChatInputCard
+              className={cn(
+                'relative z-30 mx-4 mb-4',
+                !disableAnimation && 'animate-[fadein_400ms_ease-in_forwards]'
+              )}
+            >
+              <ChatInput
+                inputRef={chatInputRef}
+                sessionId={sessionId}
+                handleSubmit={chatInputSubmit}
+                chatState={chatState}
+                hasActiveRun={hasActiveRun}
+                onStop={stopStreaming}
+                onSteerQueuedMessage={onSteerQueuedMessage}
+                pauseQueueOnStop={pauseQueueOnStop}
+                queueProcessingBlocked={queueProcessingBlocked || acpRecovering}
+                commandHistory={commandHistory}
+                initialValue={initialPrompt}
+                setView={setView}
+                totalTokens={tokenState?.totalTokens ?? session?.usage?.total_tokens ?? undefined}
+                contextLimit={tokenState?.contextLimit}
+                accumulatedInputTokens={
+                  tokenState?.accumulatedInputTokens ??
+                  session?.accumulated_usage?.input_tokens ??
+                  undefined
+                }
+                accumulatedOutputTokens={
+                  tokenState?.accumulatedOutputTokens ??
+                  session?.accumulated_usage?.output_tokens ??
+                  undefined
+                }
+                accumulatedCost={
+                  tokenState?.accumulatedCost ?? session?.accumulated_cost ?? undefined
+                }
+                droppedFiles={droppedFiles}
+                onFilesProcessed={() => setDroppedFiles([])} // Clear dropped files after processing
+                messages={messages}
+                disableAnimation={disableAnimation}
+                recipe={recipe}
+                initialPrompt={initialPrompt}
+                sessionModel={sessionModel}
+                sessionProvider={sessionProvider}
+                sessionLoaded={sessionLoaded}
+                workingDir={session?.working_dir}
+                onWorkingDirChange={handleWorkingDirChange}
+                latestInference={latestInference}
+                liveVoice={{
+                  availability: liveVoiceAvailability,
+                  phase: ownsLiveVoice ? liveVoice.phase : 'idle',
+                  muted: ownsLiveVoice ? liveVoice.muted : false,
+                  activeInAnotherSession: liveVoiceActiveInAnotherSession,
+                  start: () => startLiveVoice(),
+                  stop: liveVoice.stop,
+                  toggleMute: liveVoice.toggleMute,
+                }}
+                appendQuote={pendingQuote}
+                onAppendQuoteConsumed={() => setPendingQuote(null)}
+              />
+            </ChatInputCard>
+          )}
+        </MainPanelLayout>
       </div>
       {WEB.filePanel ? <WebOutputsRail sessionId={sessionId} /> : null}
     </div>

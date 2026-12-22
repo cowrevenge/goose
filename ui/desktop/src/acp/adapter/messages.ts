@@ -76,7 +76,12 @@ export function applyContentChunk(
     // ONCE, so this was never a backend write). Where we just adopted an un-ided local echo the chunk
     // may also arrive in pieces, and each piece is already inside the text we painted - a piece that
     // adds nothing is dropped, not appended.
-    if (role === 'user' && content.type === 'text' && content.text && existing === pendingUserEcho) {
+    if (
+      role === 'user' &&
+      content.type === 'text' &&
+      content.text &&
+      existing === pendingUserEcho
+    ) {
       const have = messagePlainText(existing);
       const ours = echoHadNoId || existing.metadata?.localUserEcho === true;
       if (ours && (have.trim() === content.text.trim() || have.includes(content.text))) {

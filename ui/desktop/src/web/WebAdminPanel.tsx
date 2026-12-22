@@ -1,4 +1,3 @@
-/* eslint-disable react/no-unescaped-entities */
 // Team (admin) panel - item 6, Shane 2026-12-18:
 //   "build admin panel on the left side of admin that shows all users, and clicking users shows
 //    session/chat names lilst, and can open that session. with stats of sorts"
@@ -67,7 +66,9 @@ type Turn = { role?: string; created_timestamp?: string; text?: string; tokens?:
 
 export default function WebAdminPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [people, setPeople] = useState<Person[] | null>(null);
-  const [totals, setTotals] = useState<{ total_bytes: number; total_sessions: number } | null>(null);
+  const [totals, setTotals] = useState<{ total_bytes: number; total_sessions: number } | null>(
+    null
+  );
   const [who, setWho] = useState<string>('');
   const [chats, setChats] = useState<Chat[] | null>(null);
   const [sid, setSid] = useState<string>('');
@@ -116,7 +117,7 @@ export default function WebAdminPanel({ open, onClose }: { open: boolean; onClos
         setBusy(false);
       }
     },
-    [get],
+    [get]
   );
 
   const loadChat = useCallback(
@@ -127,7 +128,7 @@ export default function WebAdminPanel({ open, onClose }: { open: boolean; onClos
       setBusy(true);
       try {
         const d = await get(
-          `/api/admin/messages?user=${encodeURIComponent(user)}&session=${encodeURIComponent(id)}`,
+          `/api/admin/messages?user=${encodeURIComponent(user)}&session=${encodeURIComponent(id)}`
         );
         setTurns(d.messages || []);
       } catch (e) {
@@ -137,7 +138,7 @@ export default function WebAdminPanel({ open, onClose }: { open: boolean; onClos
         setBusy(false);
       }
     },
-    [get],
+    [get]
   );
 
   useEffect(() => {
@@ -188,7 +189,10 @@ export default function WebAdminPanel({ open, onClose }: { open: boolean; onClos
       </header>
 
       {error ? (
-        <div data-testid="web-admin-error" className="border-b border-border/60 bg-destructive/10 px-3 py-2 text-xs">
+        <div
+          data-testid="web-admin-error"
+          className="border-b border-border/60 bg-destructive/10 px-3 py-2 text-xs"
+        >
           {error}
         </div>
       ) : null}
@@ -276,7 +280,9 @@ export default function WebAdminPanel({ open, onClose }: { open: boolean; onClos
             {!turns ? (
               <div className="px-3 py-3 text-xs text-muted-foreground">loading…</div>
             ) : turns.length === 0 ? (
-              <div className="px-3 py-3 text-xs text-muted-foreground">no messages in this chat</div>
+              <div className="px-3 py-3 text-xs text-muted-foreground">
+                no messages in this chat
+              </div>
             ) : (
               <ol className="px-3 py-2">
                 {turns.map((t, i) => (

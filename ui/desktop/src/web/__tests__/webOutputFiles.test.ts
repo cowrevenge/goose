@@ -110,7 +110,12 @@ describe('producedBetween (the per-turn card in the transcript)', () => {
 
   it('ignores attachments inside the window and dedupes repeated names', () => {
     const rows = [
-      { name: 'clean3.txt', path: '/c/20261219-033401-clean3.txt', modified: NOW + 1, uploaded: true },
+      {
+        name: 'clean3.txt',
+        path: '/c/20261219-033401-clean3.txt',
+        modified: NOW + 1,
+        uploaded: true,
+      },
       { name: 'out.txt', path: '/c/out-a.txt', modified: NOW + 2 },
       { name: 'out.txt', path: '/c/out-b.txt', modified: NOW + 3 },
     ];

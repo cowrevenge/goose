@@ -42,7 +42,7 @@ function stubFetch(captured: { url: string; body: string }[]) {
       }
       captured.push({ url, body: String(init?.body ?? '') });
       return { ok: true, text: async () => '', json: async () => ({}) };
-    }),
+    })
   );
 }
 
@@ -63,7 +63,8 @@ describe('WebModelChip', () => {
 
     // the per-chat ask is what makes the bar describe this chat, not the account
     await waitFor(() =>
-      expect(captured.some((c) => c.url.includes('/api/profiles?session=chatA'))).toBe(true));
+      expect(captured.some((c) => c.url.includes('/api/profiles?session=chatA'))).toBe(true)
+    );
 
     await user.click(screen.getByTestId('web-model-chip'));
     await user.click(await screen.findByTestId('web-model-Deep'));
@@ -91,7 +92,7 @@ describe('WebModelChip', () => {
 
     expect(restoreSession).not.toHaveBeenCalled();
     const post = captured.find((c) => c.url === '/api/profile');
-    expect(post?.body).not.toContain('"session"');   // hub: the click is a preference, not a chat move
+    expect(post?.body).not.toContain('"session"'); // hub: the click is a preference, not a chat move
   });
 
   it('a failed re-attach does not throw at the person mid-read', async () => {

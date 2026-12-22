@@ -33,7 +33,7 @@ function agentChunk(text: string, messageId: string): ChunkUpdate {
 
 function textsOf(stateValue: AdapterState): string[] {
   return stateValue.messages.map((m) =>
-    m.content.map((c) => (c.type === 'text' ? c.text : '')).join(''),
+    m.content.map((c) => (c.type === 'text' ? c.text : '')).join('')
   );
 }
 
@@ -147,7 +147,7 @@ describe('the streamed echo of the user own message', () => {
       chunk('Start working toward this goal now: **Goal:** build the dll', {
         messageId: 'srv_7',
         userVisible: false,
-      }),
+      })
     );
     expect(s.messages).toHaveLength(1);
     expect(textsOf(s)).toEqual(['/grind build the dll']);

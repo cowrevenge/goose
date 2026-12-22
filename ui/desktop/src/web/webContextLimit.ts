@@ -35,17 +35,27 @@ export async function webActiveProfile(): Promise<ActiveProfile | null> {
     const res = await fetch(webProfilesUrl(), { credentials: 'same-origin' });
     if (!res.ok) return info && info.forSession === sid ? info.profile : null;
     const data = (await res.json()) as {
-      profiles?: { name: string; active?: boolean; context?: number | string;
-                   thinking_default?: string; effort?: string; label?: string }[];
+      profiles?: {
+        name: string;
+        active?: boolean;
+        context?: number | string;
+        thinking_default?: string;
+        effort?: string;
+        label?: string;
+      }[];
       default?: string;
     };
     const list = data.profiles || [];
-    const chosen = list.find((p) => p.active) || list.find((p) => p.name === data.default) || list[0];
+    const chosen =
+      list.find((p) => p.active) || list.find((p) => p.name === data.default) || list[0];
     if (!chosen) return null;
     const ctx = Number(chosen.context);
     const eff = String(chosen.effort || '').toLowerCase();
-    const thinkingDefault = ['off', 'false', 'no', '0'].includes(String(chosen.thinking_default).toLowerCase())
-      ? 'off' : 'on';
+    const thinkingDefault = ['off', 'false', 'no', '0'].includes(
+      String(chosen.thinking_default).toLowerCase()
+    )
+      ? 'off'
+      : 'on';
     const profile: ActiveProfile = {
       name: chosen.name,
       context: Number.isFinite(ctx) && ctx > 0 ? ctx : null,
@@ -53,7 +63,10 @@ export async function webActiveProfile(): Promise<ActiveProfile | null> {
       // No effort configured: reason from the thinking flag rather than inventing a level - off means
       // off, on means the model's own default, which the chip shows as High for our Qwen servers.
       effortDefault: (['off', 'low', 'medium', 'high'].includes(eff)
-        ? eff : (thinkingDefault === 'off' ? 'off' : 'high')) as ActiveProfile['effortDefault'],
+        ? eff
+        : thinkingDefault === 'off'
+          ? 'off'
+          : 'high') as ActiveProfile['effortDefault'],
       label: chosen.label || `sg.gs/${chosen.name.toLowerCase()}`,
     };
     info = { at: now, forSession: sid, profile };

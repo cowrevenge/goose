@@ -27,7 +27,8 @@ const permissionLog: { t: number; why: string }[] = [];
 function notePermission(why: string): void {
   try {
     permissionLog.push({ t: Date.now(), why });
-    if (permissionLog.length > PERMISSION_LOG_LIMIT) permissionLog.splice(0, permissionLog.length - PERMISSION_LOG_LIMIT);
+    if (permissionLog.length > PERMISSION_LOG_LIMIT)
+      permissionLog.splice(0, permissionLog.length - PERMISSION_LOG_LIMIT);
   } catch {
     /* a logging seam must never break the approval path */
   }
@@ -69,8 +70,8 @@ export async function requestAcpPermission(
     list.push({ ...permissionRequest, resolve });
     pendingRequests.set(key, list);
     notePermission(
-      `asked ${request.toolCall.toolCallId} [${String(request.toolCall.title || '').slice(0, 70)}] `
-      + `gen=${String(generation).slice(0, 8)} copies=${list.length}`
+      `asked ${request.toolCall.toolCallId} [${String(request.toolCall.title || '').slice(0, 70)}] ` +
+        `gen=${String(generation).slice(0, 8)} copies=${list.length}`
     );
     acpChatSessionActions.applyPermissionRequest(permissionRequest);
   });
@@ -85,7 +86,9 @@ export function resolveAcpPermissionRequest(
   const key = permissionRequestKey(sessionId, toolCallId);
   const list = pendingRequests.get(key);
   if (!list || !list.length) {
-    notePermission(`refused ${toolCallId}: nothing pending for that call (clicked gen=${String(generation).slice(0, 8)})`);
+    notePermission(
+      `refused ${toolCallId}: nothing pending for that call (clicked gen=${String(generation).slice(0, 8)})`
+    );
     return false;
   }
   // The card that was clicked names ONE generation. Because the same call can be pending more than once (the
@@ -94,12 +97,16 @@ export function resolveAcpPermissionRequest(
   // A card must say WHICH request it is answering; an untagged click is a stale render and is refused (an
   // earlier arm pins this, and it is what stops an old card resolving a newer question).
   if (!generation) {
-    notePermission(`refused ${toolCallId}: the card carried no generation (pending: ${list.map((p) => String(p.generation).slice(0, 8)).join(',')})`);
+    notePermission(
+      `refused ${toolCallId}: the card carried no generation (pending: ${list.map((p) => String(p.generation).slice(0, 8)).join(',')})`
+    );
     return false;
   }
   const hit = list.filter((pending) => pending.generation === generation);
   if (!hit.length) {
-    notePermission(`refused ${toolCallId}: clicked gen=${String(generation).slice(0, 8)} not pending (pending: ${list.map((p) => String(p.generation).slice(0, 8)).join(',')})`);
+    notePermission(
+      `refused ${toolCallId}: clicked gen=${String(generation).slice(0, 8)} not pending (pending: ${list.map((p) => String(p.generation).slice(0, 8)).join(',')})`
+    );
     return false;
   }
   const response = permissionResponseForAction(hit[0].request, action);
@@ -111,9 +118,9 @@ export function resolveAcpPermissionRequest(
   const offered = (hit[0].request.options || []).map((o) => `${o.optionId}/${o.kind}`);
   const sentOutcome = (response as { outcome?: { outcome?: string; optionId?: string } }).outcome;
   notePermission(
-    `answered ${toolCallId} ${action}: ${list.length} copy/copies resolved `
-    + `sent=${sentOutcome?.outcome === 'selected' ? 'selected:' + String(sentOutcome?.optionId) : 'CANCELLED'} `
-    + `offered=[${offered.join(', ')}]`
+    `answered ${toolCallId} ${action}: ${list.length} copy/copies resolved ` +
+      `sent=${sentOutcome?.outcome === 'selected' ? 'selected:' + String(sentOutcome?.optionId) : 'CANCELLED'} ` +
+      `offered=[${offered.join(', ')}]`
   );
   // Everything below can throw, and the caller's `catch` only does console.error - which on the box meant a
   // press that the seam recorded as 'answered', the card that never changed, and a tool that never ran, with

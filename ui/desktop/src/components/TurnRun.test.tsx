@@ -298,7 +298,7 @@ describe('TurnRun', () => {
     draw(runs[0], rowContexts, { live: true, startedAt: Date.now() / 1000 - 5 });
 
     expect(row()).toHaveTextContent(/ran a command/i);
-        // (no target assertion on the row: a multi-step row names the KINDS it did - 'Read a
+    // (no target assertion on the row: a multi-step row names the KINDS it did - 'Read a
     // file, ran a command' - and the concrete command is asserted in the fold below.)
     expect(row()).not.toHaveTextContent('Waiting for you');
     expect(screen.queryByText('approval card t2')).toBeNull();

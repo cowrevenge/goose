@@ -20,7 +20,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntlTestWrapper } from '../../i18n/test-utils';
 
 const setEffort = vi.fn();
-let activeProfile: { name: string; effortDefault?: string } | null = { name: 'Flash', effortDefault: 'off' };
+let activeProfile: { name: string; effortDefault?: string } | null = {
+  name: 'Flash',
+  effortDefault: 'off',
+};
 
 vi.mock('../../acp/providers', () => ({
   acpSetSessionThinkingEffort: (sessionId: string, effort: string) => setEffort(sessionId, effort),
@@ -46,42 +49,40 @@ async function openMenu(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('WebThinkingChip', () => {
-  it('a deliberate click on the level ALREADY SHOWN still tells the worker (a click is not a re-render)',
-    async () => {
-      const user = userEvent.setup();
-      // The person's remembered pick for Flash is Off and the profile default is Off, so the chip opens
-      // reading 'Off' - and the gateway may still hold a High pick from another chat on this profile.
-      remember('Flash', 'off');
-      render(<WebThinkingChip sessionId='chatA' />, { wrapper: IntlTestWrapper });
-      await waitFor(() => expect(screen.getByTestId('thinking-picker').textContent).toMatch(/Off/));
-      setEffort.mockClear();                       // ignore the mount-time ensure
+  it('a deliberate click on the level ALREADY SHOWN still tells the worker (a click is not a re-render)', async () => {
+    const user = userEvent.setup();
+    // The person's remembered pick for Flash is Off and the profile default is Off, so the chip opens
+    // reading 'Off' - and the gateway may still hold a High pick from another chat on this profile.
+    remember('Flash', 'off');
+    render(<WebThinkingChip sessionId="chatA" />, { wrapper: IntlTestWrapper });
+    await waitFor(() => expect(screen.getByTestId('thinking-picker').textContent).toMatch(/Off/));
+    setEffort.mockClear(); // ignore the mount-time ensure
 
-      await openMenu(user);
-      await user.click(await screen.findByTestId('web-thinking-off'));
+    await openMenu(user);
+    await user.click(await screen.findByTestId('web-thinking-off'));
 
-      // THE regression: before the fix this was 0 calls, because next === level returned early.
-      await waitFor(() => expect(setEffort).toHaveBeenCalledWith('chatA', 'off'));
-    });
+    // THE regression: before the fix this was 0 calls, because next === level returned early.
+    await waitFor(() => expect(setEffort).toHaveBeenCalledWith('chatA', 'off'));
+  });
 
-  it('a click on a DIFFERENT level pushes it (so the arm above cannot pass by the push being broken)',
-    async () => {
-      const user = userEvent.setup();
-      render(<WebThinkingChip sessionId='chatB' />, { wrapper: IntlTestWrapper });
-      await waitFor(() => expect(screen.getByTestId('thinking-picker').textContent).toMatch(/Off/));
-      setEffort.mockClear();
+  it('a click on a DIFFERENT level pushes it (so the arm above cannot pass by the push being broken)', async () => {
+    const user = userEvent.setup();
+    render(<WebThinkingChip sessionId="chatB" />, { wrapper: IntlTestWrapper });
+    await waitFor(() => expect(screen.getByTestId('thinking-picker').textContent).toMatch(/Off/));
+    setEffort.mockClear();
 
-      await openMenu(user);
-      await user.click(await screen.findByTestId('web-thinking-high'));
+    await openMenu(user);
+    await user.click(await screen.findByTestId('web-thinking-high'));
 
-      await waitFor(() => expect(setEffort).toHaveBeenCalledWith('chatB', 'high'));
-      expect(screen.getByTestId('thinking-picker').textContent).toMatch(/High/);
-      // and the pick is remembered PER PROFILE, so another chat on Flash starts from High
-      expect(rememberedFor('Flash')).toBe('high');
-    });
+    await waitFor(() => expect(setEffort).toHaveBeenCalledWith('chatB', 'high'));
+    expect(screen.getByTestId('thinking-picker').textContent).toMatch(/High/);
+    // and the pick is remembered PER PROFILE, so another chat on Flash starts from High
+    expect(rememberedFor('Flash')).toBe('high');
+  });
 
   it('when the worker refuses, the label goes back - the chip keeps no level it could not apply', async () => {
     const user = userEvent.setup();
-    render(<WebThinkingChip sessionId='chatC' />, { wrapper: IntlTestWrapper });
+    render(<WebThinkingChip sessionId="chatC" />, { wrapper: IntlTestWrapper });
     await waitFor(() => expect(screen.getByTestId('thinking-picker').textContent).toMatch(/Off/));
     setEffort.mockClear();
     setEffort.mockRejectedValueOnce(new Error('provider has no effort option'));

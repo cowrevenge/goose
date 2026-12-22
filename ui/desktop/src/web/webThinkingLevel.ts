@@ -82,7 +82,7 @@ export async function levelForActiveProfile(): Promise<ThinkingLevel> {
  */
 export async function ensureWebSessionThinking(
   sessionId?: string,
-  opts?: { force?: boolean },
+  opts?: { force?: boolean }
 ): Promise<string> {
   const sid = String(sessionId ?? '');
   if (!sid) return 'skipped: no session yet';

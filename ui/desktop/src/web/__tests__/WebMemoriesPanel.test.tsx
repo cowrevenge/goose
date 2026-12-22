@@ -17,12 +17,33 @@ import { WebMemoriesPanel, sessionFromHash } from '../WebMemoriesPanel';
 import { IntlTestWrapper } from '../../i18n/test-utils';
 
 const ROWS = [
-  { scope: 'user', path: 'staff01/memories/user.md', bytes: 40, cap: 8192, full: false,
-    text: '- drives a white Hilux', exists: true },
-  { scope: 'chat', path: 'staff01/memories/chats/20261220-aa.md', bytes: 4096, cap: 4096, full: true,
-    text: '- task: rotate the cert', exists: true },
-  { scope: 'rules', path: 'staff01/memories/memory_rules.md', bytes: 800, cap: 4096, full: false,
-    text: '# when to write', exists: true },
+  {
+    scope: 'user',
+    path: 'staff01/memories/user.md',
+    bytes: 40,
+    cap: 8192,
+    full: false,
+    text: '- drives a white Hilux',
+    exists: true,
+  },
+  {
+    scope: 'chat',
+    path: 'staff01/memories/chats/20261220-aa.md',
+    bytes: 4096,
+    cap: 4096,
+    full: true,
+    text: '- task: rotate the cert',
+    exists: true,
+  },
+  {
+    scope: 'rules',
+    path: 'staff01/memories/memory_rules.md',
+    bytes: 800,
+    cap: 4096,
+    full: false,
+    text: '# when to write',
+    exists: true,
+  },
 ];
 
 function mockFetch(routes: { get?: unknown; post?: { ok: boolean; body: unknown } }) {
@@ -30,7 +51,10 @@ function mockFetch(routes: { get?: unknown; post?: { ok: boolean; body: unknown 
   globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
     const status = String(url).includes('/api/memories')
-      ? (String(init?.method || 'GET') === 'POST' ? 'POST' : 'GET') : 'GET';
+      ? String(init?.method || 'GET') === 'POST'
+        ? 'POST'
+        : 'GET'
+      : 'GET';
     const payload = status === 'POST' ? routes.post?.body : routes.get;
     const ok = status === 'POST' ? (routes.post?.ok ?? true) : true;
     return {
@@ -42,7 +66,8 @@ function mockFetch(routes: { get?: unknown; post?: { ok: boolean; body: unknown 
   return calls;
 }
 
-const renderPanel = () => render(<WebMemoriesPanel sessionId="20261220-aa" />, { wrapper: IntlTestWrapper });
+const renderPanel = () =>
+  render(<WebMemoriesPanel sessionId="20261220-aa" />, { wrapper: IntlTestWrapper });
 
 describe('web memories panel', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -68,7 +93,13 @@ describe('web memories panel', () => {
   it('keeps what was typed when the server refuses an over-cap save', async () => {
     mockFetch({
       get: { memories: ROWS, autocapture: true },
-      post: { ok: false, body: { error: 'that memory is 9000 bytes and the user file holds 8192 - shorten it. Nothing was saved.' } },
+      post: {
+        ok: false,
+        body: {
+          error:
+            'that memory is 9000 bytes and the user file holds 8192 - shorten it. Nothing was saved.',
+        },
+      },
     });
     renderPanel();
     await waitFor(() => expect(screen.getByTestId('web-memories-text-user')).toBeTruthy());
@@ -104,7 +135,9 @@ describe('web memories panel', () => {
   });
 
   it('tells the truth when the load itself fails, instead of an empty page', async () => {
-    const badFetch = vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) } as Response));
+    const badFetch = vi.fn(
+      async () => ({ ok: false, status: 500, json: async () => ({}) }) as Response
+    );
     globalThis.fetch = badFetch as unknown as typeof fetch;
     renderPanel();
     await waitFor(() => expect(screen.getByTestId('web-memories-load-error')).toBeTruthy());

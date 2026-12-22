@@ -72,9 +72,9 @@ export function WebThinkingChip({
     if (!active) return;
     setProfile(active.name);
     const stored = remembered()[active.name];
-    const next = ((LEVELS as readonly string[]).includes(String(stored))
-      ? stored
-      : active.effortDefault) as Level;
+    const next = (
+      (LEVELS as readonly string[]).includes(String(stored)) ? stored : active.effortDefault
+    ) as Level;
     setLevel(next as Level);
     // A chat opened before the profile was known (or before this component mounted) still needs the
     // level the human chose. One call, one memory, and a failure that is not eaten.
@@ -114,7 +114,7 @@ export function WebThinkingChip({
         if (res.startsWith('thinking push failed')) throw new Error(res.slice(0, 120));
       }
     } catch (e) {
-      setLevel(previous);                       // never leave the chip lying about what the worker has
+      setLevel(previous); // never leave the chip lying about what the worker has
       setError(e instanceof Error ? e.message : 'thinking level not applied');
     } finally {
       setBusy(false);
@@ -141,11 +141,7 @@ export function WebThinkingChip({
           {intl.formatMessage(i18n.thinking)}
         </h6>
         {LEVELS.map((l) => (
-          <DropdownMenuItem
-            key={l}
-            data-testid={`web-thinking-${l}`}
-            onClick={() => void pick(l)}
-          >
+          <DropdownMenuItem key={l} data-testid={`web-thinking-${l}`} onClick={() => void pick(l)}>
             <span>{intl.formatMessage(i18n[LABELS[l]])}</span>
             {l === level && <Check className="ml-auto h-4 w-4" />}
           </DropdownMenuItem>

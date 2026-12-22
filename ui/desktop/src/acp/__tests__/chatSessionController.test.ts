@@ -398,19 +398,18 @@ describe('acpChatSessionController.updateMessage', () => {
     // attempt (that is what lets submitMessage go through), and submitMessage refuses if one is still set
     let stored = snapshotWithActivePrompt('attempt-1');
     vi.mocked(acpChatSessionStore.getSnapshot).mockImplementation(() => stored);
-    vi.mocked(acpChatSessionActions.startPromptCancellation).mockImplementation(
-      ((_sid: string, attemptId: string) => {
-        stored = { ...stored, activePromptAttemptId: null, pendingCancelPromptAttemptId: attemptId };
-        return stored;
-      }) as never
-    );
-    vi.mocked(acpChatSessionActions.waitForPromptCancellation).mockImplementation(
-      (async () => {
-        // the real store clears the pending-cancel marker when the turn reports back; without this,
-        // submitMessage's own assertNoPendingPromptCancellation is right to refuse
-        stored = { ...stored, pendingCancelPromptAttemptId: null };
-      }) as never
-    );
+    vi.mocked(acpChatSessionActions.startPromptCancellation).mockImplementation(((
+      _sid: string,
+      attemptId: string
+    ) => {
+      stored = { ...stored, activePromptAttemptId: null, pendingCancelPromptAttemptId: attemptId };
+      return stored;
+    }) as never);
+    vi.mocked(acpChatSessionActions.waitForPromptCancellation).mockImplementation((async () => {
+      // the real store clears the pending-cancel marker when the turn reports back; without this,
+      // submitMessage's own assertNoPendingPromptCancellation is right to refuse
+      stored = { ...stored, pendingCancelPromptAttemptId: null };
+    }) as never);
     vi.mocked(acpCancelPrompt).mockResolvedValue(undefined as never);
     // the store is mocked here, so the submit path needs its own 'still my turn' answer or it bails
     vi.mocked(acpChatSessionActions.isCurrentPromptAttempt).mockReturnValue(true);
@@ -440,7 +439,10 @@ describe('acpChatSessionController.updateMessage', () => {
     expect(acpCancelPrompt).toHaveBeenCalledWith(SESSION_ID);
     expect(acpChatSessionActions.restorePromptCancellation).not.toHaveBeenCalled();
     expect(acpChatSessionActions.setChatState).toHaveBeenCalledWith(SESSION_ID, ChatState.Thinking);
-    expect(acpTruncateSessionConversation).toHaveBeenCalledWith(SESSION_ID, existingMessage.created);
+    expect(acpTruncateSessionConversation).toHaveBeenCalledWith(
+      SESSION_ID,
+      existingMessage.created
+    );
     expect(acpChatSessionActions.setMessages).toHaveBeenCalled();
     expect(acpPromptSession).toHaveBeenCalled();
   });

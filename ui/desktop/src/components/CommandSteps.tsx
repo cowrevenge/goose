@@ -64,14 +64,22 @@ const CommandStepRow = memo(function CommandStepRow({
   }, [step.command]);
 
   return (
-    <li className="mb-2 last:mb-0" data-testid="command-step" data-step-index={index} data-lang={step.lang}>
+    <li
+      className="mb-2 last:mb-0"
+      data-testid="command-step"
+      data-step-index={index}
+      data-lang={step.lang}
+    >
       {step.title ? (
         // one short line saying what it does - the sentence the model wrote, not our own narration
         <p className="mt-0 mb-1 text-sm text-text-primary">{`${index + 1}. ${step.title}`}</p>
       ) : (
         <p className="mt-0 mb-1 text-sm text-text-secondary">{`${index + 1}.`}</p>
       )}
-      <div className="relative group w-full rounded-lg border border-border-primary bg-[var(--code-block-background,#282c34)]" dir="ltr">
+      <div
+        className="relative group w-full rounded-lg border border-border-primary bg-[var(--code-block-background,#282c34)]"
+        dir="ltr"
+      >
         <button
           onClick={() => void copy()}
           data-testid="command-step-copy"

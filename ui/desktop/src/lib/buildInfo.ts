@@ -93,4 +93,3 @@ export function formatBuildStampLine(): string {
       : `built ${b.builtAt.replace('T', ' ').replace(/\.\d+Z$/, ' UTC')}`;
   return `Goose ${b.app}  |  branch ${b.branch}  commit ${b.commit}${b.dirty ? ' (dirty)' : ''}  |  ${built}`;
 }
-

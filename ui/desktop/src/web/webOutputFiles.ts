@@ -63,7 +63,7 @@ function dedupeByName<T extends OutputFileRow>(rows: T[]): T[] {
 export function producedBetween<T extends OutputFileRow>(
   rows: T[],
   since?: number,
-  until?: number,
+  until?: number
 ): T[] {
   if (!since) return [];
   const UPPER_SLACK = 2;

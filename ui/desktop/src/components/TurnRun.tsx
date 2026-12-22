@@ -308,11 +308,11 @@ function TurnRun({
           answerable in EVERY view, or 'Show only errors' turns a question into an eternal spinner. */}
       {run.steps.map((step, at) =>
         step.kind === 'tool' && isAsking(step, live) ? (
-            <div className="goose-message-tool my-2" key={step.key}>
-              {toolCard(step, at)}
-            </div>
-          ) : null
-        )}
+          <div className="goose-message-tool my-2" key={step.key}>
+            {toolCard(step, at)}
+          </div>
+        ) : null
+      )}
 
       {/* What the run drew stays in view, outside the fold: it is what was asked for. */}
       {!onlyFailed &&

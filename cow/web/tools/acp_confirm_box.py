@@ -1,4 +1,4 @@
-"""CONFIRM status for the ACP error on the box, with every arm able to FIRE (known answers built in).
+r"""CONFIRM status for the ACP error on the box, with every arm able to FIRE (known answers built in).
 
 His screenshot: a chat on Deep answering
   'Request failed: Resource not found (404) at http://10.58.12.8000/v1/chat/completions:

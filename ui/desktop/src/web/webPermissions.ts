@@ -79,7 +79,10 @@ const applied = new Map<string, string>();
 async function sendSessionMode(sessionId: string, mode: string): Promise<string> {
   try {
     const client = await getAcpClient();
-    await client.connection.agent.request(methods.agent.session.setMode, { sessionId, modeId: mode });
+    await client.connection.agent.request(methods.agent.session.setMode, {
+      sessionId,
+      modeId: mode,
+    });
     applied.set(sessionId, mode);
     return `session/set_mode ${mode}`;
   } catch (e) {
@@ -95,7 +98,7 @@ export async function ensureWebSessionMode(sessionId?: string): Promise<string> 
   const want = storedMode();
   if (applied.get(sid) === want) return `already ${want}`;
   if (want === 'auto' && !applied.has(sid)) {
-    applied.set(sid, want);           // the worker's own default - do not spend a round trip on it
+    applied.set(sid, want); // the worker's own default - do not spend a round trip on it
     return 'default auto';
   }
   return sendSessionMode(sid, want);
@@ -150,7 +153,7 @@ export function makePermissionHook(): PermissionHook {
         return JSON.stringify({
           sid: sid || null,
           stored: storedMode(),
-          applied: sid ? applied.get(sid) ?? null : null,
+          applied: sid ? (applied.get(sid) ?? null) : null,
           sessions: [...applied.keys()].slice(-5),
         });
       } catch (e) {

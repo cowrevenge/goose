@@ -55,7 +55,8 @@ export function WebModelChip({ disabled }: { disabled?: boolean }) {
       const data = (await res.json()) as { profiles?: ProfileEntry[]; default?: string };
       const list = Array.isArray(data.profiles) ? data.profiles : [];
       setProfiles(list);
-      const chosen = list.find((p) => p.active) || list.find((p) => p.name === data.default) || list[0];
+      const chosen =
+        list.find((p) => p.active) || list.find((p) => p.name === data.default) || list[0];
       if (chosen) setActive(chosen.name);
       setError(null);
     } catch (e) {
@@ -96,9 +97,9 @@ export function WebModelChip({ disabled }: { disabled?: boolean }) {
         // so the click is not silently undone by the binding the server keeps for the chat. On the hub there
         // is no chat, so the key is left OUT (an empty session would be a claim about a chat that does not
         // exist, and the click is then only a preference - the test below asserts that difference).
-        body: JSON.stringify(sidForSwitch
-          ? { profile: name, session: sidForSwitch }
-          : { profile: name }),
+        body: JSON.stringify(
+          sidForSwitch ? { profile: name, session: sidForSwitch } : { profile: name }
+        ),
       });
       if (!res.ok) {
         const t = await res.text();
@@ -108,11 +109,15 @@ export function WebModelChip({ disabled }: { disabled?: boolean }) {
       setActive(name);
       // The context window belongs to the model we just switched to, so the counter must re-read it.
       invalidateWebProfileContext();
-      window.dispatchEvent(new CustomEvent('cowweb:profile-changed', { detail: { profile: name } }));
+      window.dispatchEvent(
+        new CustomEvent('cowweb:profile-changed', { detail: { profile: name } })
+      );
       // The socket carries the profile (gateway starts one worker per user+profile), so re-dial it.
-      const shim = (window as unknown as {
-        electron?: { __resetAcpConnectionInfo?: () => void };
-      }).electron;
+      const shim = (
+        window as unknown as {
+          electron?: { __resetAcpConnectionInfo?: () => void };
+        }
+      ).electron;
       shim?.__resetAcpConnectionInfo?.();
       reconnectAcpAfterSystemResume();
       // ...and bring THIS chat with us. Measured 20 Dec: without this the next message after a mid-chat
@@ -165,7 +170,7 @@ export function WebModelChip({ disabled }: { disabled?: boolean }) {
             key={p.name}
             data-testid={`web-model-${p.name}`}
             disabled={p.available === false}
-            title={p.available === false ? p.reason ?? 'unavailable' : p.hint}
+            title={p.available === false ? (p.reason ?? 'unavailable') : p.hint}
             onSelect={() => void pick(p.name)}
             className={cn(p.available === false && 'opacity-50')}
           >

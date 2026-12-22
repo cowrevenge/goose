@@ -1,4 +1,4 @@
-"""Housekeeping after the per-chat/delete round: clean up MY processes, then verify the box state.
+r"""Housekeeping after the per-chat/delete round: clean up MY processes, then verify the box state.
 
 Standing rule on this desktop: nothing of mine may be left running, and a verification that trusts the
 service without asking it is not a verification. So: kill the local WSL stack I started (web_up.sh down),

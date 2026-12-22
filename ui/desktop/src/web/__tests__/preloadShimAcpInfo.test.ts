@@ -26,7 +26,6 @@ afterEach(() => {
   (buildElectronShim().__resetAcpConnectionInfo as () => void)();
 });
 
-
 describe('per-chat acp-info', () => {
   it('reads the session out of the route', () => {
     setHash('#/pair?resumeSessionId=20261220_77');
@@ -40,7 +39,7 @@ describe('per-chat acp-info', () => {
       vi.fn(async (u: string) => {
         urls.push(String(u));
         return { ok: true, json: async () => ({ acpUrl: 'ws://gw/acp?profile=Deep' }) };
-      }),
+      })
     );
     setHash('#/pair?resumeSessionId=chatA');
     const shim = buildElectronShim();
@@ -58,7 +57,7 @@ describe('per-chat acp-info', () => {
         urls.push(String(u));
         const profile = urls.length === 1 ? 'Deep' : 'Fast';
         return { ok: true, json: async () => ({ acpUrl: `ws://gw/acp?profile=${profile}` }) };
-      }),
+      })
     );
     const shim = buildElectronShim();
     const get = shim.getAcpConnectionInfo as () => Promise<{ acpUrl: string; profile?: string }>;
@@ -66,11 +65,11 @@ describe('per-chat acp-info', () => {
     setHash('#/pair?resumeSessionId=chatA');
     const first = await get();
     const againA = await get();
-    expect(againA).toBe(first);              // cached for the same chat (no stampede on every render)
+    expect(againA).toBe(first); // cached for the same chat (no stampede on every render)
 
     setHash('#/pair?resumeSessionId=chatB');
     const b = await get();
-    expect(b).not.toBe(first);               // a different chat must not inherit the first one's socket
+    expect(b).not.toBe(first); // a different chat must not inherit the first one's socket
     expect(urls.length).toBe(2);
     expect(urls[1]).toContain('session=chatB');
   });
@@ -82,7 +81,7 @@ describe('per-chat acp-info', () => {
       vi.fn(async (u: string) => {
         urls.push(String(u));
         return { ok: true, json: async () => ({ acpUrl: 'ws://gw/acp?profile=Fast' }) };
-      }),
+      })
     );
     setHash('#/');
     const shim = buildElectronShim();

@@ -89,7 +89,9 @@ export default function ExtensionList({
         {single.length > 0 ? (
           <div>
             <h2 className="text-lg font-medium text-text-primary mb-4 flex items-center gap-2">
-              <span className={`w-2 h-2 rounded-full ${anyOn ? 'bg-green-500' : 'bg-gray-400'}`}></span>
+              <span
+                className={`w-2 h-2 rounded-full ${anyOn ? 'bg-green-500' : 'bg-gray-400'}`}
+              ></span>
               {intl.formatMessage(i18n.allExtensions, { count: single.length })}
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-2">

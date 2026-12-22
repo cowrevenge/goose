@@ -18,17 +18,21 @@
 /** One line per template name goose ships (crates/goose prompts + our own additions). Keys are matched
  *  case-insensitively and a name we do not know renders nothing rather than a lie. */
 const USED_WHEN: Record<string, string> = {
-  system: 'built at the start of EVERY chat - the agent you are talking to. The highest-risk file here.',
-  tiny_model_system: 'on the small fast model, for the quick side jobs (naming a session, judging a tool).',
+  system:
+    'built at the start of EVERY chat - the agent you are talking to. The highest-risk file here.',
+  tiny_model_system:
+    'on the small fast model, for the quick side jobs (naming a session, judging a tool).',
   session_name: 'once, right after a chat starts, to give it the title you see in the sidebar.',
-  subagent_system: 'when goose delegates a task to a subagent, as that subagent\'s system prompt.',
+  subagent_system: "when goose delegates a task to a subagent, as that subagent's system prompt.",
   apps_create: 'when you ask goose to build a new app, to write its HTML/CSS/JS.',
   apps_iterate: 'when you ask goose to improve an existing app, to rewrite it from your feedback.',
-  permission_judge: 'before a tool call, to decide whether it can be allowed without interrupting you.',
+  permission_judge:
+    'before a tool call, to decide whether it can be allowed without interrupting you.',
   compaction: 'when the conversation gets long and goose has to compress its history.',
   compaction_request: 'as the instruction that asks the model to produce that compressed summary.',
   compaction_summary: 'when reading the summary back into a long conversation.',
-  memory_rules: 'before goose writes a memory - what belongs in user.md and in a chat\'s memory file.',
+  memory_rules:
+    "before goose writes a memory - what belongs in user.md and in a chat's memory file.",
 };
 
 export function usedWhenFor(name?: string | null): string | null {
@@ -58,7 +62,10 @@ export function templateProblems(text?: string | null): TemplateProblem[] {
   const raw = String(text ?? '');
   const problems: TemplateProblem[] = [];
   if (!raw.trim()) {
-    problems.push({ kind: 'empty', message: 'The template is empty. goose would have no instructions to send.' });
+    problems.push({
+      kind: 'empty',
+      message: 'The template is empty. goose would have no instructions to send.',
+    });
     return problems;
   }
   const opens = (raw.match(/\{\{/g) || []).length;
