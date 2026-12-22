@@ -20,10 +20,76 @@ What the arms claim, and why each is shaped that way:
     again and that the answer still lands - the second alone could be a chat re-read from disk.
 """
 import json
+import secrets
+import subprocess
 import time
 
 SHELL_TOOL = 'developer__shell'
 LEVELS = ('always_allow', 'ask_before', 'never_allow')
+
+# The token has to be something ONLY the tool can produce. Measured 22 Dec on the board: the arms asked the
+# model to run `echo PERMOK-<t>-$((6*7))` and treated 'PERMOK-<t>-42' in the page as proof the tool ran - but
+# Fast is a language model that can multiply by hand, so it answered 'it printed PERMOK-...-42' having never
+# called the shell, and the arm reported 'RAN UNASKED' about a chat where nothing ran at all. The gateway
+# journal agreed (no inbound session/request_permission). So the control plants a random nonce on the box and
+# asks the agent to cat the file: the value is not computable, not in the prompt, and appears in the transcript
+# only if the shell actually executed. (Same design decision tools/deep_long_turn.py already had to make.)
+BOX = 'opsadmin@10.0.0.93'
+COWTMP = '/srv/goose-web/cowtmp'          # the gateway unit has PrivateTmp=yes; /tmp is not the agent's /tmp
+_WORKER_USER = None
+
+
+def worker_user():
+    """The uid the WORKER runs as - who has to be able to read the token.
+
+    Asked from the unit file rather than hard-coded, because this is the kind of fact that silently rots when
+    somebody edits the service. /srv/goose-web is 750 goose-web:goose-web on this box, so checking as opsadmin
+    (or with sudo) proves nothing about whether the agent can see the file: measured, `sudo cat` succeeded and
+    the worker still could not read it.
+    """
+    global _WORKER_USER
+    if _WORKER_USER:
+        return _WORKER_USER
+    try:
+        p = subprocess.run(['ssh', '-o', 'StrictHostKeyChecking=no', BOX,
+                            'systemctl show goose-web-gateway -p User --value'],
+                           capture_output=True, text=True, timeout=60)
+        got = (p.stdout or '').strip()
+        _WORKER_USER = got or 'goose-web'
+    except Exception:
+        _WORKER_USER = 'goose-web'
+    return _WORKER_USER
+
+
+def plant_token(tag):
+    """Write a random nonce at <cowtmp>/cowtoken_<tag>.txt and return (path, nonce). None on failure so the
+    arms say 'the control could not plant' instead of silently grading a chat that could never answer."""
+    nonce = 'COWOK-' + secrets.token_hex(6).upper()
+    path = f'{COWTMP}/cowtoken_{tag}.txt'
+    who = worker_user()
+    # mkdir/chmod the DIRECTORY and chmod the FILE: sudo tee creates it with root's umask (0077 on this box)
+    # and an unreadable token reads to the arm as 'the model never ran the tool'. The read-back is done AS THE
+    # WORKER, which is the only identity that can make this claim mean anything.
+    script = (f'sudo mkdir -p {COWTMP} && sudo chmod 771 {COWTMP} && '
+              f'printf %s {nonce} | sudo tee {path} > /dev/null && sudo chown {who} {path} && '
+              f'sudo chmod 644 {path} && sudo -u {who} cat {path}')
+    try:
+        p = subprocess.run(['ssh', '-o', 'StrictHostKeyChecking=no', BOX, script],
+                           capture_output=True, text=True, timeout=90)
+    except Exception as e:
+        return None, f'plant raised {type(e).__name__}: {e!r}'[:120]
+    if p.returncode != 0 or nonce not in (p.stdout or ''):
+        return None, f'plant failed rc={p.returncode} {(p.stderr or p.stdout or "")[:110]}'
+    return path, nonce
+
+
+def sweep_token(path):
+    """Controls delete what they create."""
+    try:
+        subprocess.run(['ssh', '-o', 'StrictHostKeyChecking=no', BOX,
+                        f'sudo rm -f {path}'], capture_output=True, text=True, timeout=60)
+    except Exception:
+        pass
 
 
 class ApprovalArms:
@@ -121,11 +187,40 @@ class ApprovalArms:
         return False
 
     # --------------------------------------------------------------------------------------- the attempts
+    def token_turn(self, tag, stamp):
+        """Plant a nonce the model cannot compute and build the (command, marker) pair for one attempt.
+
+        Returns (expr, marker) for approval_attempt, or (None, reason) when the box refused to plant - which the
+        arms print, because 'no card and no token' means something completely different if the token was never
+        there to be printed.
+        """
+        path, nonce = plant_token(f'{tag}-{stamp}')
+        if not path:
+            self._planted_fail = f'{tag}: {nonce}'
+            return None, nonce                       # nonce carries the reason in the failure case
+        self._planted = getattr(self, '_planted', [])
+        self._planted.append(path)
+        return f'cat {path}', nonce
+
+    def sweep(self):
+        for p in getattr(self, '_planted', []):
+            sweep_token(p)
+        self._planted = []
+
     def approval_attempt(self, expr, marker, level='ask_before', profile='Fast'):
         """Arm the worker, start a FRESH chat (the session reads GOOSE_MODE at session/new), send one prompt
         that makes the model call the tool, and report what we found - separating the two ways 'no card' can
         happen: the worker auto-allowed (the token is already there = the approval never happened) or the
-        model never called the tool (no card, no token). Those are bugs in different files."""
+        model never called the tool (no card, no token). Those are bugs in different files.
+
+        `marker` is a planted nonce, not arithmetic (see plant_token): with `$((6*7))` the model answered '42'
+        without ever calling the shell and the arm believed it."""
+        if not expr:
+            self.note(f'permission-attempt-can-ask-for-a-tool ({marker[:24]})', False,
+                      f'the control could not plant its token on the box: {marker}')
+            return {'sid': '', 'card': {}, 'opened': False, 'picked': '', 'seam': '',
+                    'ran_unasked': False, 'blame': f'TOKEN NOT PLANTED: {marker}', 'mode': '', 'arm': '',
+                    'inbound': [], 'mode_state': '', 'worker_view': ''}
         m1 = str(self.perm_mode('approve'))
         m2 = str(self.perm_set(SHELL_TOOL, level))
         sid, picked, seam = self.start_turn(
@@ -223,7 +318,7 @@ class ApprovalArms:
         self.note('permission-arm-changes-get-a-fresh-session', reloaded == 'navigated',
                   f'reload={reloaded} (goose_mode is captured at session/new, so the page must re-dial)')
 
-        a1 = self.approval_attempt(f'echo PERMOK-{stamp}-$((6*7))', f'PERMOK-{stamp}-42')
+        a1 = self.approval_attempt(*self.token_turn('permok', stamp))
         clicked = self.click_approval('tool-approval-allow-once') if a1['card'].get('card') else 'no card'
         # 'clicked' is a SUBSTRING, never the whole sentence. click_approval answers 'clicked visible
         # tool-approval-allow-once' (and cdp_click answers '…: clicked at x,y'); the old `== 'clicked'` test
@@ -240,7 +335,7 @@ class ApprovalArms:
                   f"mode_state={a1.get('mode_state','')[:150]!r} "
                   f"worker={a1.get('worker_view','')[:60]!r}")
 
-        a2 = self.approval_attempt(f'echo PERMDENY-{stamp}-$((8*8))', f'PERMDENY-{stamp}-64')
+        a2 = self.approval_attempt(*self.token_turn('permdeny', stamp))
         clicked_dn = self.click_approval('tool-approval-deny') if a2['card'].get('card') else 'no card'
         time.sleep(6)
         ran_dn = self.body_has(f'PERMDENY-{stamp}-64', tries=6, gap=2.0) or a2['ran_unasked']
@@ -251,7 +346,7 @@ class ApprovalArms:
                   f"decision={after_dn.get('decision')!r} output_seen={ran_dn} (must be False) "
                   f"line={str(after_dn.get('shown'))[:60]!r} {a2['blame']}")
 
-        a3 = self.approval_attempt(f'echo PERMALWAYS-{stamp}-$((9*9))', f'PERMALWAYS-{stamp}-81')
+        a3 = self.approval_attempt(*self.token_turn('permalways', stamp))
         clicked_aa = (self.click_approval('tool-approval-always-allow')
                       if a3['card'].get('card') else 'no card')
         # same substring rule as the allow arm - see the note above
@@ -259,15 +354,21 @@ class ApprovalArms:
                   else a3['ran_unasked'])
         after_aa = self.approval_state()
         # second turn, same chat, same tool: the asking must be GONE - that is the only difference between
-        # the two allow buttons that a person can see
-        second = self.cdp.eval(r"""(async () => {
-          if (typeof window.__gooseWebSend !== 'function') return 'no hook';
-          try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [], %SID%)); }
-          catch (e) { return 'failed: ' + String(e).slice(0, 120); }
-        })()""".replace('%TXT%', json.dumps(
-            'Use the shell tool exactly once to run this command, then tell me what it printed: '
-            f'echo PERMSECOND-{stamp}-$((10*10))')).replace('%SID%', json.dumps(a3['sid'])))
-        ran_second = self.body_has(f'PERMSECOND-{stamp}-100', tries=30, gap=2.0)
+        # the two allow buttons that a person can see. Its own planted token, for the same reason: a token the
+        # model can compute is a token the model will produce without the tool.
+        second_expr, second_marker = self.token_turn(f'permsecond-{stamp}', stamp)
+        second = 'no token planted'
+        if second_expr:
+            second = self.cdp.eval(r"""(async () => {
+              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+              try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [], %SID%)); }
+              catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+            })()""".replace('%TXT%', json.dumps(
+                'Use the shell tool exactly once to run this command, then tell me what it printed: '
+                + second_expr)).replace('%SID%', json.dumps(a3['sid'])))
+            ran_second = self.body_has(second_marker, tries=30, gap=2.0)
+        else:
+            ran_second = False
         card_second = self.approval_state()
         self.note('permission-card-always-allow-stops-asking',
                   bool(a3['card'].get('card')) and after_aa.get('decision') == 'always_allow' and ran_aa
@@ -284,6 +385,7 @@ class ApprovalArms:
         self.note('permission-control-leaves-the-agent-as-it-was',
                   'ok' in left and 'ok' in mode_back,
                   f'restore={left[:70]!r} mode={mode_back[:50]!r} worker_says={listed[:110]!r}')
+        self.sweep()                             # controls delete what they create, tokens included
 
     # --------------------------------------------------------------------------------- mid-turn reload
     def run_reload_arm(self):

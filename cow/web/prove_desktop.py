@@ -2857,13 +2857,14 @@ def main():
         # conversation ScrollArea carries [data-drop-zone], and the card must be inside it.
         go_hub('the per-turn file card')
         card_mark = f'perturncard-{int(time.time())}'
+        wait_idle('before the per-turn file card turn', 90)
         card_sent = cdp.eval(r"""(async () => {
           if (typeof window.__gooseWebSend !== 'function') return 'no hook';
           try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [])); }
           catch (e) { return 'failed: ' + String(e).slice(0, 120); }
         })()""".replace('%TXT%', json.dumps(
-            f'Use your shell to run exactly: echo hello > {card_mark}.txt && ls {card_mark}.txt '
-            'Then tell me the file name.')))
+            f'Create a file named {card_mark}.txt in your current working directory containing exactly the '
+            'text MADE-OK. Use your file-writing tool, then tell me the file name.')))
         m_sid = re.search(r'started=([A-Za-z0-9_:.-]+)', str(card_sent or ''))
         if m_sid:
             try:
@@ -2875,9 +2876,22 @@ def main():
         card_ok = False
         card_detail = f'no card seen (send={str(card_sent)[:60]})'
         card_diag = ''
+        on_disk = False
         deadline_card = time.time() + 240
         while time.time() < deadline_card:
             time.sleep(4)
+            # WHICH owner failed is the whole point of this arm. The backend list is the agent's side of the
+            # claim; the card is the UI's. Asked in that order, a model that never wrote the file cannot be
+            # reported as a broken component (measured 22 Dec: 'no card seen' with backend_files=[] - the agent
+            # had not produced anything, and an earlier phrasing that said 'use your shell' made Fast skip it).
+            if not on_disk and m_sid:
+                try:
+                    c_d, p_d = api_json(a.url, '/api/files?session=' + urllib.parse.quote(m_sid.group(1)),
+                                        user='staff01')
+                    names = [r.get('name') for r in ((p_d or {}).get('files') or [])] if isinstance(p_d, dict) else []
+                    on_disk = any(card_mark in str(n) for n in names)
+                except Exception as e:
+                    on_disk = False
             raw_cards = cdp.eval(r"""(() => {
               const out = [];
               for (const t of document.querySelectorAll('[data-testid=web-turn-outputs]')) {
@@ -2923,10 +2937,14 @@ def main():
               strip: !!document.querySelector('[data-testid=web-file-strip]'),
               outputsHead: (document.body.innerText || '').includes('This run produced'),
             }))()""")
-            card_diag = (f' | backend_files={str(files_rows)[:260]} mounted={panel} '
-                         f'chat={m_sid.group(1) if m_sid else "(no sid)"}')
+            who = ('THE AGENT NEVER WROTE THE FILE (backend lists nothing for this chat - not a card bug)'
+                   if not on_disk else
+                   'THE CARD DID NOT RENDER (the file is listed by the backend but no visible card in the '
+                   'transcript)')
+            card_diag = f' | WHO_FAILED={who} backend_files={str(files_rows)[:240]} mounted={panel} ' \
+                        f'chat={m_sid.group(1) if m_sid else "(no sid)"}'
             print(f'  .. per-run file card DIAGNOSTIC: {card_diag}', flush=True)
-        note('per-run-file-card-lives-in-the-transcript', card_ok, (card_detail + card_diag)[:400])
+        note('per-run-file-card-lives-in-the-transcript', card_ok, (card_detail + card_diag)[:420])
 
         # ---- the contract version of the reference behaviour (20 Dec) --------------------------------
         # 'Commands the user runs arrive as fenced blocks with a copy button' was an ALL requirement, and it
@@ -3421,7 +3439,13 @@ def main():
                 pass
 
         def start_chat_on(name, marker):
-            """Hub -> choose the profile -> send one turn. Returns (session_id, what_the_pick_said)."""
+            """Hub -> choose the profile -> send one turn. Returns (session_id, what_the_pick_said).
+
+            Waits for THAT chat's own answer before returning. The next arm clicks the model chip inside the
+            chat, and ChatInput disables the chip while a turn is busy
+            (`disabled={isSubmissionBusy || queueProcessingBlocked}`) - measured 22 Dec, all 8 mounted chips
+            were `opacity-50 cursor-not-allowed` at 0x0, which the arm reported as 'chip not clickable'. A chat
+            that still owes an answer is not a place to test a switch."""
             picked = pick_profile(name)
             sid = ''
             for _try in range(3):
@@ -3440,6 +3464,23 @@ def main():
             for _ in range(4):
                 snap_the_wait()
                 time.sleep(1.5)
+            # ...then let it FINISH, so the bar we are about to press is a bar the app is not holding open.
+            settle = 300 if name == 'Deep' else 150
+            end_settle = time.time() + settle
+            settled = False
+            while time.time() < end_settle:
+                snap_the_wait()
+                here = cdp.eval(r"""(() => [...document.querySelectorAll('div,p,span,pre')]
+                              .filter((e) => !e.children.length)
+                              .some((e) => (e.innerText || '').includes(%M%)))()"""
+                               .replace('%M%', json.dumps(marker)))
+                if here is True:
+                    settled = True
+                    break
+                time.sleep(3)
+            if not settled:
+                print(f'  .. mid-chat arm: {name} chat {sid} never showed {marker} in {settle}s '
+                      f'(the chip stays disabled while it owes an answer)', flush=True)
             return sid, picked
 
         def served_profile(sid, want_profile=None, seconds=120):
