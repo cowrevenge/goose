@@ -78,12 +78,7 @@ export function WebThinkingChip({
     setLevel(next as Level);
     // A chat opened before the profile was known (or before this component mounted) still needs the
     // level the human chose. One call, one memory, and a failure that is not eaten.
-    // A session we have never told is the moment the bar's value has to WIN: the gateway keeps its own
-    // memory of the last level this person picked per (user, profile), and a previous chat's click is
-    // not this chat's choice. Without `force` the dedupe in ensureWebSessionThinking can skip the one
-    // push that matters and the screen then shows a level the worker was never told (measured twice
-    // on the board: chip 'Off', stamp effort=high).
-    if (sessionId) void ensureWebSessionThinking(sessionId, { force: true });
+    if (sessionId) void ensureWebSessionThinking(sessionId);
   }, [sessionId]);
 
   useEffect(() => {

@@ -1154,19 +1154,23 @@ def main():
                 .replace('%S%', json.dumps(sid_think))) or 'null')
         except Exception as e:
             prof_now = f'unreadable {type(e).__name__}'
-        active_now = next((p.get('name') for p in (prof_now or [])
-                           if isinstance(p, dict) and p.get('active')), None) if isinstance(prof_now, list) else prof_now
+        active_now = (next((p.get('name') for p in (prof_now or [])
+                            if isinstance(p, dict) and p.get('active')), None)
+                      if isinstance(prof_now, list) else prof_now)
+        effective_now = (next((p.get('effort') for p in (prof_now or [])
+                               if isinstance(p, dict) and p.get('active')), None)
+                         if isinstance(prof_now, list) else None)
         try:
-            remembered_table = cdp.eval(
-                r"""(() => localStorage.getItem('goose.web.thinkingLevel'))()""")
+            remembered_table = cdp.eval(r"""(() => localStorage.getItem('goose.web.thinkingLevel'))()""")
         except Exception:
             remembered_table = 'unreadable'
         print(f'  .. thinking-stamped context: active_profile={active_now!r} '
-              f'browser_remembered={str(remembered_table)[:120]!r} profiles={str(prof_now)[:160]!r}',
+              f'api_says_effort={effective_now!r} browser_remembered={str(remembered_table)[:120]!r}',
               flush=True)
         note('thinking-stamped', agree,
              f'chip_shows={chip_state!r} chip_means_thinking={chip_thinks} '
-             f'active_profile={active_now!r} remembered={str(remembered_table)[:80]!r} '
+             f'active_profile={active_now!r} api_effort={effective_now!r} '
+             f'remembered={str(remembered_table)[:80]!r} '
              f'stamp_enable={None if not last_stamp else last_stamp.get("enable_thinking")} '
              f'stamp_effort={None if not last_stamp else last_stamp.get("effort")} '
              f'chat={sid_think or "(no id)"} attributed_by={"session" if named else "send-time"} '
@@ -2942,6 +2946,15 @@ def main():
             print(f'  .. per-run file card: pinned profile Fast ({str(_p)[:70]!r})', flush=True)
         except Exception as e:
             print(f'  .. per-run file card: could not pin Fast ({e!r}); grading whatever is active', flush=True)
+        # RELOAD: the tab dials its worker socket at page load, so a profile the server just moved does not
+        # reach an open tab. Without this the arm graded a chat born on the PREVIOUS section's profile - and
+        # the marker never appeared in the Fast worker logs at all, which looked like 'the model will not
+        # write' from the outside. (The command-contract arm reloads for the same reason.)
+        try:
+            cdp.send('Page.navigate', {'url': a.base})
+            time.sleep(5)
+        except Exception as e:
+            print(f'  .. per-run file card: reload after pin failed ({e!r})', flush=True)
         wait_idle('before the per-turn file card turn', 90)
         card_prompt = (f'Create a file named {card_mark}.txt in your current working directory containing '
                        'exactly the text MADE-OK. Use the write tool (the one named "write") to create it - '

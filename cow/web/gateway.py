@@ -852,9 +852,7 @@ def stamp_thinking(user, method, path, body):
     # own choice, then the profile's default in profiles.yaml. Keyed by profile so a High chosen on Fast
     # does not turn thinking on for Flash.
     with LOCK:
-        chosen = (SESSION_EFFORT.get((user, params.get('sessionId')))
-                  or USER_EFFORT.get((user, profile))
-                  or STATE_EFFORT.get(profile or ''))
+        chosen = effective_effort(user, profile, params.get('sessionId'))
     want = (chosen != 'off') if chosen else bool(STATE['thinking'].get(profile, True))
     if not isinstance(params, dict):
         return body, None
@@ -1257,6 +1255,30 @@ def chat_new_session(user, profile, msg, params):
         del CHAT_LOG[:-60]
     log(f'chat folder allocated user={user} profile={profile} folder={folder}')
     return True
+
+
+def effective_effort(user, profile, session_id=None):
+    """THE thinking precedence, in one place, for everybody who has to agree about it.
+
+    This chat's own pick wins, then this person's last pick for this profile, then the level profiles.yaml
+    says the profile starts on. Three dictionaries, one order.
+
+    Both the stamping paths AND /api/profiles (which is what the Thinking chip reads) call this. They used to
+    disagree: the chip got `normalised_effort(p)` - what profiles.yaml SAYS - while the worker got the result
+    of this chain, so a per-user memory nothing on screen could show made the bar lie about a level the model
+    would still use (measured on the box: chip 'Off', stamp effort='high', same profile, different chats).
+
+    Returns None when it has nothing to say, so a caller can fall back to its own honest answer instead of
+    inventing 'off'.
+    """
+    try:
+        with LOCK:
+            return ((SESSION_EFFORT.get((user, session_id)) if session_id else None)
+                    or USER_EFFORT.get((user, profile))
+                    or STATE_EFFORT.get(profile or ''))
+    except Exception:
+        # Evidence must never break the turn it is describing.
+        return None
 
 
 def note_inbound(user, profile, obj, via='ws'):
@@ -1806,15 +1828,11 @@ def ws_stamp_stream(user, profile, buf):
                     meta['chat_template_kwargs'] = kwargs
                 if 'enable_thinking' not in kwargs:
                     with LOCK:
-                        chosen = (SESSION_EFFORT.get((user, params.get('sessionId')))
-                                  or USER_EFFORT.get((user, prof_said))
-                                  or STATE_EFFORT.get(prof_said or ''))
+                        chosen = effective_effort(user, prof_said, params.get('sessionId'))
                     kwargs['enable_thinking'] = (chosen != 'off') if chosen \
                         else bool(STATE['thinking'].get(prof_said, True))
                 with LOCK:
-                    eff_now = (SESSION_EFFORT.get((user, params.get('sessionId')))
-                               or USER_EFFORT.get((user, prof_said))
-                               or STATE_EFFORT.get(prof_said or ''))
+                    eff_now = effective_effort(user, prof_said, params.get('sessionId'))
                     THINK_STAMPS.append({'t': time.time(), 'user': user, 'profile': prof_said,
                                          'profile_src': prof_src,
                                          'enable_thinking': kwargs['enable_thinking'],
