@@ -3636,6 +3636,13 @@ def main():
                 if m_send:
                     sid = m_send.group(1)
                     break
+                # same rule as tools/permission_probe.py: 'started=' means the page SENT it, so a retry would
+                # create a second chat running the same prompt (measured: two chats, two approvals, one token
+                # path). Retry only when the page says it did not send at all.
+                if 'started=' in str(seam or ''):
+                    print(f'  .. start_tool_turn: the page sent it but named no chat ({str(seam)[:80]!r})',
+                          flush=True)
+                    break
                 time.sleep(4)
             return sid, picked, str(seam)[:120]
 

@@ -123,6 +123,14 @@ def main():
                 if m:
                     sid = m.group(1)
                     break
+                # 'started=' means the page SENT it; only our parsing failed. Firing again would create a
+                # second chat with the same prompt and a second approval for the same command - which is
+                # exactly what the gateway journal showed, and what made the arm grade a card it had caused
+                # twice. Retry only on a page that says it did not send at all.
+                if 'started=' in str(seam or ''):
+                    print(f'  .. start_turn: the page sent it but named no chat ({str(seam)[:80]!r})',
+                          flush=True)
+                    break
                 time.sleep(4)
             return sid, picked, str(seam)[:120]
 

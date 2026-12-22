@@ -108,6 +108,7 @@ class ApprovalArms:
         self.wait_hook = wait_hook or (lambda: None)
         self.rpc = rpc
         self.rpc_all = rpc_all
+        self.profile = 'Fast'             # approval_attempt sets it to the profile it actually used
 
     # ---------------------------------------------------------------- the hook the bundle must expose
     def perm_call(self, js_method, args_js):
@@ -276,13 +277,28 @@ class ApprovalArms:
         # (dir='in'/'in-note', usually session/update) come back AFTER the reply. A reply that crossed with
         # nothing following it is a reply the agent did not accept - a different claim, and a different file.
         base = min([r.get('t') or 0 for r in (asked + ours)] or [0])
-        timeline = [{'d': r.get('dir'), 'm': str(r.get('method'))[-28:],
+        # Only the PERMISSION frames belong in this view: a streaming turn floods the journal with
+        # session/update notifications, and twelve rows of those hid the one reply that mattered.
+        interesting = [r for r in wide
+                       if r.get('dir') in ('in', 'out-reply')
+                       or 'request_permission' in str(r.get('method'))]
+        timeline = [{'d': r.get('dir'), 'm': str(r.get('method'))[-22:],
+                     's': str(r.get('session_id'))[-6:] if r.get('session_id') else None,
+                     'i': str(r.get('id'))[:8] if r.get('id') else None,
                      'dt': round((r.get('t') or 0) - base, 1)}
-                    for r in sorted(wide, key=lambda r: r.get('t') or 0)][-12:]
+                    for r in sorted(interesting, key=lambda r: r.get('t') or 0)][-8:]
         mine_asked = [r for r in rows
                       if r.get('dir') == 'in' and 'request_permission' in str(r.get('method'))]
+        # The UNFILTERED asks, with the session each one names. The page keeps chats mounted, so a request
+        # for a different chat can produce a card that matches my needle and an answer that pairs to nothing
+        # in this session - which reads as 'we answered twice and the worker ignored us' unless the session
+        # ids are printed side by side.
+        wide_asked = [(r.get('session_id'), r.get('id')) for r in wide
+                      if r.get('dir') == 'in' and 'request_permission' in str(r.get('method'))][-4:]
+        paired = [(r.get('session_id'), r.get('id')) for r in ours][-4:]
         return (f'asked={len(mine_asked)} out_reply={len(out)} ours_or_unpaired={len(ours)} '
                 f'my_asked_ids={[r.get("id") for r in mine_asked][-4:]} '
+                f'wide_asked={wide_asked} paired={paired} '
                 f'reply_ids={[r.get("id") for r in out][-4:]} '
                 f'methods={sorted({str(r.get("method")) for r in ours})} last={last} '
                 f'bodies={bodies} '
@@ -335,6 +351,54 @@ class ApprovalArms:
             return ' || '.join(str(r)[:260] for r in rows)
         except Exception as e:
             return f'unreadable {type(e).__name__}'
+
+    def session_state(self, sid, needle=None):
+        """Ask the WORKER, through the product's own same-origin API, what it holds for this chat.
+
+        Everything else in this file reads the page. When the page has demonstrably done its job - the seam
+        shows the decision, the journal shows the reply with the id and optionId the worker asked for - the
+        only way to tell 'the frame never reached the agent' from 'the agent got it and answered its own
+        question' is the agent's own transcript. The page is same-origin with /api, so a fetch in the tab
+        carries the SSO cookie without the control having to own one.
+        """
+        if not sid:
+            return 'no sid'
+        # TWO probes, because one home per profile is exactly what makes this easy to get wrong: the chat was
+        # born in the Fast worker's home, and the backend's sessions index lives in the person home. Asking
+        # without ?profile= is how a real transcript comes back 'no such session' and a control starts
+        # believing the agent forgot the chat.
+        raw = self.cdp.eval(r"""(async () => {
+          const tries = ['/api/sessions/' + encodeURIComponent(%S%) + '/messages?profile=%P%',
+                         '/api/sessions/' + encodeURIComponent(%S%) + '/messages',
+                         '/api/sessions/' + encodeURIComponent(%S%) + '?profile=%P%'];
+          const NEEDLE = %N%;
+          const seen = [];
+          for (const u of tries) {
+            try {
+              const r = await fetch(u, {credentials: 'same-origin'});
+              const t = await r.text();
+              seen.push(u.split('?')[0].slice(-24) + '?' + (u.includes('?profile') ? 'p' : '') + ' -> ' + r.status + '/' + t.length);
+              if (r.status === 200 && t.length > 40 && !/^\s*</.test(t)) {
+                return JSON.stringify({status: r.status, len: t.length, url: u,
+                                       needle: NEEDLE ? t.includes(NEEDLE) : null,
+                                       body: t.slice(0, 6000)});
+              }
+            } catch (e) { seen.push(u.slice(-30) + ' failed ' + String(e).slice(0, 60)); }
+          }
+          return JSON.stringify({status: 0, len: 0, tried: seen, body: ''});
+        })()""".replace('%S%', json.dumps(sid)).replace('%P%', json.dumps(self.profile or 'Fast'))
+                .replace('%N%', json.dumps(needle or None)))
+        try:
+            d = json.loads(raw or '{}')
+        except Exception:
+            return f'unparseable {str(raw)[:120]}'
+        body = str(d.get('body') or '')
+        low = body.lower()
+        return (f'status={d.get("status")} len={d.get("len")} needle_in_transcript={d.get("needle")} '
+                f'tool_request={"toolrequest" in low or "tool_request" in low} '
+                f'tool_response={"toolresponse" in low or "tool_response" in low} '
+                f'action_required={"actionrequired" in low} '
+                f'awaiting={"await" in low} tail={body[-260:]!r}')
 
     def click_all_approvals(self, testid, needle=None, rounds=6, gap=2.0):
         """Answer EVERY approval our chat raises, the way a person does - one after another.
@@ -560,6 +624,8 @@ class ApprovalArms:
         # every read and click below is scoped to OUR card: the agent can raise a second approval in the same
         # turn (writing its memory file), and 'the first card on screen' would grade that one.
         self.needle = expr
+        self.nonce = marker              # the token the FILE holds; only the tool can put it anywhere
+        self.profile = profile
         sid, picked, seam = self.start_turn(
             'Use the shell tool exactly once to run this command, then tell me what it printed: ' + expr,
             profile)
@@ -692,6 +758,7 @@ class ApprovalArms:
         after = self.approval_state()
         seam1 = self.permission_log()
         relay1 = self.answered_the_worker(a1['sid'])
+        worker1 = self.session_state(a1['sid'], getattr(self, 'nonce', '') or None)
         errs1 = self.page_errors()
         struct1 = self.page_structure()
         # note() truncates and this is the evidence, so print the whole thing (the reason the arm said FAIL with
@@ -701,11 +768,18 @@ class ApprovalArms:
               f'  ..   permission seam says: {seam1}\n'
               f'  ..   relay says: {relay1}\n'
               f'  ..   page errors: {errs1}\n'
-              f'  ..   page mounted: {struct1}', flush=True)
+              f'  ..   page mounted: {struct1}\n'
+              f'  ..   WORKER transcript says: {worker1}', flush=True)
         # A person must not lose the chat for having answered. This is its own claim because the failure is
         # invisible in every other field: the card is gone (answered) and the transcript is gone with it. The
         # marker is our own prompt text, which survives in the chat as long as the transcript is on screen.
         still = 'Use the shell tool exactly once' in self.body_visible()
+        # Separate claim, separate owner: the page said Allow once, and the AGENT's own transcript says the
+        # approved command actually ran. The first is ours to fix; the second stops 'the card works' from ever
+        # meaning 'we believe the page'. This is the line to read when the card arms disagree with themselves.
+        self.note('permission-approved-command-ran-in-the-agent',
+                  'needle_in_transcript=True' in str(worker1),
+                  f'chat={a1["sid"]} {str(worker1)[:300]!r} relay={str(relay1)[:180]!r}')
         self.note('answering-an-approval-keeps-the-chat-on-screen',
                   still and 'error:' not in errs1 and 'reject:' not in errs1,
                   f'chat={a1["sid"]} transcript_visible={still} rendered_head={self.body_head()[:200]!r} '

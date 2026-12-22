@@ -44,6 +44,8 @@ vi.mock('../webThinkingLevel', () => ({
 }));
 
 import { webSendPrompt } from '../webSubmit';
+import { WEB } from '../webFlags';
+import { AppEvents } from '../../constants/events';
 
 beforeEach(() => {
   createSession.mockClear();
@@ -70,6 +72,40 @@ describe('webSendPrompt', () => {
     expect(id).toBe('brandNewChat');
     expect(createSession).toHaveBeenCalled();
     expect(submitMessage).not.toHaveBeenCalled();
+  });
+
+  it('names the chat it just started IN THE ROUTE, so the router does not start a second one', async () => {
+    // The box measured one __gooseWebSend producing TWO chats, each raising its own approval for the same
+    // command: App.tsx's PairRoute creates a session when the route carries an initialMessage and it cannot
+    // see a resumeSessionId, and it reads that name from the URL QUERY. A hash of bare '#/pair' therefore
+    // duplicated every chat the control opened - and the card arms were answering one chat while grading
+    // another. This is the arm that stops that coming back.
+    const added: unknown[] = [];
+    const onAdd = (e: Event) => added.push((e as CustomEvent).detail);
+    // listen on the product's own event name, not a string I guessed (it is 'add-active-session')
+    window.addEventListener(AppEvents.ADD_ACTIVE_SESSION, onAdd);
+    try {
+      await webSendPrompt('one chat please');
+    } finally {
+      window.removeEventListener(AppEvents.ADD_ACTIVE_SESSION, onAdd);
+    }
+    expect(String(window.location.hash)).toContain('resumeSessionId=brandNewChat');
+    // and the message is handed to exactly one mount path - the session event. The route must not also be
+    // told to submit it, or we are back to two chats for one prompt.
+    expect(added).toHaveLength(1);
+    expect((added[0] as { sessionId?: string }).sessionId).toBe('brandNewChat');
+  });
+
+  it('and with the flag off it goes back to the bare hash (the switch is real)', async () => {
+    // WEB is `as const`, so a test that wants to prove a switch exists has to say so to the type system.
+    const flags = WEB as unknown as { singleChatOnSend: boolean };
+    flags.singleChatOnSend = false;
+    try {
+      await webSendPrompt('old behaviour');
+      expect(String(window.location.hash)).toBe('#/pair');
+    } finally {
+      flags.singleChatOnSend = true;
+    }
   });
 
   it('continues the chat it was given, through the composer’s own controller', async () => {

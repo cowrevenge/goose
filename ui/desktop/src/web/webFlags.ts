@@ -29,6 +29,16 @@ export const WEB = {
   /** Desktop's provider catalogue is meaningless for staff; our profiles replace it (WebModelChip). */
   hideModelMenu: IS_WEB,
   /**
+   * Web: ONE __gooseWebSend starts ONE chat. The seam dispatches Desktop's own SESSION_CREATED +
+   * ADD_ACTIVE_SESSION (which carries initialMessage, so the mounted chat submits it) and then navigates to
+   * the pair view. App.tsx's PairRouteWrapper creates a session when the route state has an initialMessage
+   * and NO resumeSessionId - and it reads that name from the URL query, not from history.state. The old code
+   * set it only in history.state, so the route created a SECOND chat running the same prompt: measured on the
+   * box as two chats, two session/request_permission frames for one command, and a card answered in a chat
+   * the control was not grading. Turning this off restores the old bare '#/pair' hash.
+   */
+  singleChatOnSend: true,
+  /**
    * Attachments: STAFF NEED THIS and a browser can do it honestly. This was hidden on the theory that a
    * file picker is a machine-local surface; it isn't - `ChatInput` uses a plain `<input type=file>` and
    * `useFileDrop` reads the chosen bytes with FileReader, so the file's CONTENT travels in the message

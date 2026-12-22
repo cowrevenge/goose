@@ -21,6 +21,7 @@ import { AppEvents } from '../constants/events';
 import { getInitialWorkingDir } from '../utils/workingDir';
 import { createUserMessage, type ImageData } from '../types/message';
 import { serializeForModel, type ComposerAttachment } from '../components/composer/attachments';
+import { WEB } from './webFlags';
 
 export async function webSendPrompt(
   msg: string,
@@ -88,9 +89,14 @@ export async function webSendPrompt(
     })
   );
 
-  // Same view the hub switches to, with the same route state App.tsx PairRoute reads.
+  // Same view the hub switches to, with the same route state App.tsx PairRoute reads - with the chat's own
+  // id in the QUERY, because that is where PairRoute looks for it (searchParams.get('resumeSessionId')).
+  // Without it the route sees 'initialMessage and no session' and creates a second chat for the prompt this
+  // function already started; WEB.singleChatOnSend=0 restores the bare hash.
   try {
-    window.location.hash = '#/pair';
+    window.location.hash = WEB.singleChatOnSend
+      ? `#/pair?resumeSessionId=${encodeURIComponent(session.id)}`
+      : '#/pair';
     const state = { ...((window.history && window.history.state) || {}), initialMessage,
                     resumeSessionId: session.id };
     window.history.replaceState(state, '');
