@@ -389,9 +389,9 @@ impl ShellTool {
 
         let is_error = is_error || execution.output_collection_error.is_some();
 
-            if let Some(code) = execution.exit_code.filter(|c| *c != 0) {
-                rendered.push_str(&format!("\n\nCommand exited with code {code}"));
-            }
+        if let Some(code) = execution.exit_code.filter(|c| *c != 0) {
+            rendered.push_str(&format!("\n\nCommand exited with code {code}"));
+        }
 
         let mut content_blocks = vec![Self::visible_text(rendered)];
         if let Some(info) = render_result.truncation {
@@ -1018,7 +1018,7 @@ fn truncation_notice(info: &TruncationInfo) -> String {
         "shell commands like `head`, `tail`, or `sed -n '100,200p'`"
     };
     let saved = if info.is_fragment {
-    format!(
+        format!(
             "Captured portion saved to {path}; \
              output beyond the capture limit was dropped and is unrecoverable."
         )
@@ -1883,14 +1883,20 @@ mod tests {
             text.contains("holds output until the process exits"),
             "the pipe is why there is no output, so name it: {text}"
         );
-        assert!(text.contains("build\\run.log"), "offer the redirect: {text}");
+        assert!(
+            text.contains("build\\run.log"),
+            "offer the redirect: {text}"
+        );
     }
 
     #[test]
     fn timeout_guidance_says_nothing_was_captured_for_a_plain_silent_run() {
         let text = timeout_guidance("python -u build\\slow.py", 90, false);
         assert!(text.contains("No output was captured"), "{text}");
-        assert!(text.contains("timeout_secs=600"), "the floor is 600 s: {text}");
+        assert!(
+            text.contains("timeout_secs=600"),
+            "the floor is 600 s: {text}"
+        );
     }
     #[test]
     fn resolve_shell_timeout_prefers_explicit_value() {

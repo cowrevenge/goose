@@ -46,7 +46,11 @@ function assistantTurn(): Message[] {
           id: 'call_1',
           toolResult: {
             status: 'success',
-            value: { resultType: 'complete', content: [{ type: 'text', text: 'ok' }], isError: false },
+            value: {
+              resultType: 'complete',
+              content: [{ type: 'text', text: 'ok' }],
+              isError: false,
+            },
           },
         },
       ],
@@ -62,7 +66,9 @@ describe('real assistant markdown through MessageList (no mocks)', () => {
         <MessageList
           messages={assistantTurn()}
           sessionId="s1"
-          isUserMessage={(m: Message) => m.role === 'user' && !m.content.some((c) => c.type === 'toolResponse')}
+          isUserMessage={(m: Message) =>
+            m.role === 'user' && !m.content.some((c) => c.type === 'toolResponse')
+          }
         />
       </IntlTestWrapper>
     );
@@ -82,12 +88,7 @@ describe('real assistant markdown through MessageList (no mocks)', () => {
     const strongAfter = Array.from(document.querySelectorAll('strong')).map((n) => n.textContent);
     const codeAfter = Array.from(document.querySelectorAll('code')).map((n) => n.textContent);
 
-    const rendered = [
-      ...strong,
-      ...code,
-      ...strongAfter,
-      ...codeAfter,
-    ].join(' | ');
+    const rendered = [...strong, ...code, ...strongAfter, ...codeAfter].join(' | ');
     expect(rendered + ' table=' + table).toContain('cycle.py fan-out children');
   });
 });

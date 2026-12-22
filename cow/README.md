@@ -45,19 +45,20 @@ The build finds Node 24 by itself: unpack a portable one under `C:\tools` (or pa
 To fetch it once (nodejs.org rejects `irm`, so use `curl.exe`):
 
 ```powershell
-curl.exe -L -o "$env:TEMP\node24.zip" https://nodejs.org/dist/v24.22.2/node-v24.22.2-win-x64.zip; Expand-Archive "$env:TEMP\node24.zip" C:\tools -Force
+curl.exe -L -o "$env:TEMP\node24.zip" https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip; Expand-Archive "$env:TEMP\node24.zip" C:\tools -Force
 ```
 
 1. `Unblock-File .\cow\cow-goose.ps1` (only needed if the script came from a download)
-2. `.\cow\cow-goose.ps1 build` (UI only), or `.\cow\cow-goose.ps1 build -Backend` to also compile the
-   backend (`goose.exe`) from this checkout. Same toolchain as upstream's Windows bundle
+2. `.\cow\cow-goose.ps1 build` compiles the backend (`goose.exe`) from this checkout and builds the
+   desktop UI. Same toolchain as upstream's Windows bundle
    (`x86_64-pc-windows-msvc`): rustup, the Visual Studio C++ build tools, LLVM (libclang, for the
    bundled llama.cpp bindings) and CMake. The script checks these first and prints the `winget`
-   command for anything missing.
+   command for anything missing. `-ReuseBackend` skips the backend build and copies
+   `C:\Goose\resources\bin` instead (only when it is the same release).
 3. `.\cow\cow-goose.ps1 install` (backs up the current `C:\Goose` first)
 
 Goose.exe checks the hash of `resources\app.asar` (Electron asar integrity fuse), so the whole
-app folder is replaced, never just the asar. The installed backend binaries are reused.
+app folder is replaced, never just the asar. The backend is built from this checkout unless `-ReuseBackend` is passed.
 
 ## Notes for local models (Strata / OpenAI-compatible)
 

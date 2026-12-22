@@ -459,7 +459,8 @@ if (process.platform !== 'darwin') {
         const parsedUrl = new URL(protocolUrl);
         // If it's a bot/recipe URL, reuse an existing window or open a new one
         if (parsedUrl.hostname === 'bot' || parsedUrl.hostname === 'recipe') {
-          app.whenReady()
+          app
+            .whenReady()
             .then(() => handleRecipeDeepLink(protocolUrl, parsedUrl))
             .catch((error) => log.error('[Main] Failed to open recipe link:', errorMessage(error)));
           return; // Skip the rest of the handler

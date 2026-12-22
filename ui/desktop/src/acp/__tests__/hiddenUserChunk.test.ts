@@ -27,9 +27,7 @@ function chunk(
 
 function textsOf(stateValue: AdapterState): string[] {
   return stateValue.messages.map((message) =>
-    message.content
-      .map((content) => (content.type === 'text' ? content.text : ''))
-      .join(''),
+    message.content.map((content) => (content.type === 'text' ? content.text : '')).join('')
   );
 }
 
@@ -45,11 +43,10 @@ describe('streamed user chunks hidden from the user', () => {
     applyContentChunk(
       stateValue,
       'user',
-      chunk(
-        'user_message_chunk',
-        'Start working toward this goal now: **Goal:** build the dll',
-        { messageId: 'msg_2', userVisible: false }
-      )
+      chunk('user_message_chunk', 'Start working toward this goal now: **Goal:** build the dll', {
+        messageId: 'msg_2',
+        userVisible: false,
+      })
     );
 
     expect(textsOf(stateValue)).toEqual(['/grind build the dll']);
@@ -58,15 +55,23 @@ describe('streamed user chunks hidden from the user', () => {
 
   it('drops a repeated grind nudge the same way', () => {
     const stateValue = state();
-    applyContentChunk(stateValue, 'user', chunk('user_message_chunk', 'keep going please', { messageId: 'msg_a' }));
+    applyContentChunk(
+      stateValue,
+      'user',
+      chunk('user_message_chunk', 'keep going please', { messageId: 'msg_a' })
+    );
     for (let i = 0; i < 3; i++) {
       applyContentChunk(
         stateValue,
         'user',
-        chunk('user_message_chunk', 'Keep working. The grind goal is not yet complete: **Goal:** keep going please', {
-          messageId: `msg_nudge_${i}`,
-          userVisible: false,
-        })
+        chunk(
+          'user_message_chunk',
+          'Keep working. The grind goal is not yet complete: **Goal:** keep going please',
+          {
+            messageId: `msg_nudge_${i}`,
+            userVisible: false,
+          }
+        )
       );
     }
     expect(textsOf(stateValue)).toEqual(['keep going please']);
@@ -74,13 +79,21 @@ describe('streamed user chunks hidden from the user', () => {
 
   it('keeps a user chunk that says nothing about visibility', () => {
     const stateValue = state();
-    applyContentChunk(stateValue, 'user', chunk('user_message_chunk', 'hello', { messageId: 'msg_3' }));
+    applyContentChunk(
+      stateValue,
+      'user',
+      chunk('user_message_chunk', 'hello', { messageId: 'msg_3' })
+    );
     expect(textsOf(stateValue)).toEqual(['hello']);
   });
 
   it('keeps a visible user chunk that says so explicitly', () => {
     const stateValue = state();
-    applyContentChunk(stateValue, 'user', chunk('user_message_chunk', 'shown', { messageId: 'msg_4', userVisible: true }));
+    applyContentChunk(
+      stateValue,
+      'user',
+      chunk('user_message_chunk', 'shown', { messageId: 'msg_4', userVisible: true })
+    );
     expect(textsOf(stateValue)).toEqual(['shown']);
   });
 

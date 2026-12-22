@@ -4852,5 +4852,239 @@
   },
   "contextXray.autoCompactionPending": {
     "defaultMessage": "Превышен порог автокомпактизации: разговор будет сжат перед отправкой следующего запроса."
+  },
+  "baseChat.changeFolder": {
+    "defaultMessage": "Change folder"
+  },
+  "baseChat.changeFolderFailed": {
+    "defaultMessage": "Could not move the session to that folder: {error}"
+  },
+  "chatInput.pastedImage": {
+    "defaultMessage": "Pasted image"
+  },
+  "chatInput.pastedText": {
+    "defaultMessage": "Pasted text"
+  },
+  "imageModelPicker.failed": {
+    "defaultMessage": "Could not switch the image model"
+  },
+  "imageModelPicker.image": {
+    "defaultMessage": "Image"
+  },
+  "imageModelPicker.imageModel": {
+    "defaultMessage": "Image model"
+  },
+  "imageModelPicker.noModels": {
+    "defaultMessage": "No image models found"
+  },
+  "imageModelPicker.off": {
+    "defaultMessage": "Off"
+  },
+  "imageModelPicker.restartHint": {
+    "defaultMessage": "Switching restarts the model server."
+  },
+  "imageModelPicker.switching": {
+    "defaultMessage": "Switching…"
+  },
+  "imageModelPicker.unavailable": {
+    "defaultMessage": "StrataTray did not answer with image models"
+  },
+  "loopToggle.clearHint": {
+    "defaultMessage": "Saves empty - clears the goal for this chat."
+  },
+  "loopToggle.failed": {
+    "defaultMessage": "Could not change the loop"
+  },
+  "loopToggle.goal": {
+    "defaultMessage": "Loop goal"
+  },
+  "loopToggle.goalPlaceholder": {
+    "defaultMessage": "What the agent keeps working on until you turn the loop off"
+  },
+  "loopToggle.loop": {
+    "defaultMessage": "Loop"
+  },
+  "loopToggle.off": {
+    "defaultMessage": "Off"
+  },
+  "loopToggle.on": {
+    "defaultMessage": "On"
+  },
+  "loopToggle.save": {
+    "defaultMessage": "Save"
+  },
+  "loopToggle.saveHint": {
+    "defaultMessage": "Keeps the goal for this chat without starting the loop."
+  },
+  "loopToggle.saved": {
+    "defaultMessage": "Saved"
+  },
+  "loopToggle.start": {
+    "defaultMessage": "Start loop"
+  },
+  "loopToggle.stop": {
+    "defaultMessage": "Stop loop"
+  },
+  "loopToggle.stopHint": {
+    "defaultMessage": "Stops at the end of the current turn."
+  },
+  "messageList.failedCalls": {
+    "defaultMessage": "{count,plural,one{# failed call} other{# failed calls}}"
+  },
+  "messageList.showEverything": {
+    "defaultMessage": "Show everything"
+  },
+  "messageList.showOnlyErrors": {
+    "defaultMessage": "Show only errors"
+  },
+  "modelsBottomBar.thinking": {
+    "defaultMessage": "Thinking"
+  },
+  "modelsBottomBar.thinkingHigh": {
+    "defaultMessage": "High"
+  },
+  "modelsBottomBar.thinkingLow": {
+    "defaultMessage": "Low"
+  },
+  "modelsBottomBar.thinkingMax": {
+    "defaultMessage": "Max"
+  },
+  "modelsBottomBar.thinkingMedium": {
+    "defaultMessage": "Medium"
+  },
+  "modelsBottomBar.thinkingOff": {
+    "defaultMessage": "Off"
+  },
+  "modelsBottomBar.thinkingXHigh": {
+    "defaultMessage": "XHigh"
+  },
+  "navigationPanel.delete.cancel": {
+    "defaultMessage": "Cancel"
+  },
+  "navigationPanel.delete.failed": {
+    "defaultMessage": "Could not delete {name}: {error}"
+  },
+  "navigationPanel.delete.message": {
+    "defaultMessage": "Delete \"{name}\"? This cannot be undone."
+  },
+  "navigationPanel.delete.success": {
+    "defaultMessage": "Chat deleted"
+  },
+  "navigationPanel.delete.title": {
+    "defaultMessage": "Delete chat"
+  },
+  "navigationPanel.deleteChat": {
+    "defaultMessage": "Delete chat"
+  },
+  "navigationPanel.renameChat": {
+    "defaultMessage": "Rename chat"
+  },
+  "sessionActionsHeader.diagnostics": {
+    "defaultMessage": "Generate diagnostics bundle"
+  },
+  "settings.closeToTray.description": {
+    "defaultMessage": "Closing the window keeps goose running in the tray, including any task in progress. Quit from the tray icon."
+  },
+  "settings.closeToTray.title": {
+    "defaultMessage": "Close to tray"
+  },
+  "turnRun.did.agent": {
+    "defaultMessage": "{count,plural,one{ran a sub-agent} other{ran # sub-agents}}"
+  },
+  "turnRun.did.command": {
+    "defaultMessage": "{count,plural,one{ran a command} other{ran # commands}}"
+  },
+  "turnRun.did.fetch": {
+    "defaultMessage": "{count,plural,one{fetched a page} other{fetched # pages}}"
+  },
+  "turnRun.did.image": {
+    "defaultMessage": "{count,plural,one{generated an image} other{generated # images}}"
+  },
+  "turnRun.did.list": {
+    "defaultMessage": "{count,plural,one{listed a folder} other{listed # folders}}"
+  },
+  "turnRun.did.read": {
+    "defaultMessage": "{count,plural,one{read a file} other{read # files}}"
+  },
+  "turnRun.did.search": {
+    "defaultMessage": "{count,plural,one{searched once} other{searched # times}}"
+  },
+  "turnRun.did.tool": {
+    "defaultMessage": "{count,plural,one{used a tool} other{used # tools}}"
+  },
+  "turnRun.did.write": {
+    "defaultMessage": "{count,plural,one{edited a file} other{edited # files}}"
+  },
+  "turnRun.doing.agent": {
+    "defaultMessage": "Running a sub-agent"
+  },
+  "turnRun.doing.command": {
+    "defaultMessage": "Running a command"
+  },
+  "turnRun.doing.fetch": {
+    "defaultMessage": "Fetching a page"
+  },
+  "turnRun.doing.image": {
+    "defaultMessage": "Generating an image"
+  },
+  "turnRun.doing.list": {
+    "defaultMessage": "Listing a folder"
+  },
+  "turnRun.doing.read": {
+    "defaultMessage": "Reading a file"
+  },
+  "turnRun.doing.search": {
+    "defaultMessage": "Searching"
+  },
+  "turnRun.doing.thinking": {
+    "defaultMessage": "Thinking"
+  },
+  "turnRun.doing.tool": {
+    "defaultMessage": "Using {tool}"
+  },
+  "turnRun.doing.write": {
+    "defaultMessage": "Editing a file"
+  },
+  "turnRun.failed": {
+    "defaultMessage": "{count} failed"
+  },
+  "turnRun.thought": {
+    "defaultMessage": "Thought"
+  },
+  "turnRun.waiting": {
+    "defaultMessage": "Waiting for you"
+  },
+  "turnStep.agent": {
+    "defaultMessage": "Ran a sub-agent"
+  },
+  "turnStep.command": {
+    "defaultMessage": "Ran a command"
+  },
+  "turnStep.fetch": {
+    "defaultMessage": "Fetched a page"
+  },
+  "turnStep.image": {
+    "defaultMessage": "Generated an image"
+  },
+  "turnStep.list": {
+    "defaultMessage": "Listed a folder"
+  },
+  "turnStep.read": {
+    "defaultMessage": "Read a file"
+  },
+  "turnStep.search": {
+    "defaultMessage": "Searched"
+  },
+  "turnStep.thinking": {
+    "defaultMessage": "Thinking"
+  },
+  "turnStep.tool": {
+    "defaultMessage": "Used {tool}"
+  },
+  "turnStep.write": {
+    "defaultMessage": "Edited a file"
+  },
+  "userMessage.saveFailed": {
+    "defaultMessage": "Could not update the message - it is still here for you to retry"
   }
 }

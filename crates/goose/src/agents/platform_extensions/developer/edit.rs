@@ -276,14 +276,16 @@ fn replace_across_line_endings(content: &str, before: &str, after: &str) -> Fold
             let lone_lf = content.matches('\n').count().saturating_sub(crlf);
             let style = if crlf > lone_lf { "\r\n" } else { "\n" };
             let replacement = after.replace("\r\n", "\n").replace("\n", style);
-            if &content[start..end] == replacement {
+            if content.get(start..end) == Some(replacement.as_str()) {
                 return Folded::NoChange;
             }
+            // The offsets come from fold_newlines and are char boundaries; `get` keeps this
+            // checked rather than indexing.
             Folded::Applied(format!(
                 "{}{}{}",
-                &content[..start],
+                content.get(..start).unwrap_or(""),
                 replacement,
-                &content[end..]
+                content.get(end..).unwrap_or("")
             ))
         }
         n => Folded::Ambiguous(n),
@@ -594,10 +596,15 @@ mod tests {
 
         // only path + before: `after` is not required
         let params: FileEditParams =
-            serde_json::from_value(serde_json::json!({ "path": path, "before": "DROP\n" })).unwrap();
+            serde_json::from_value(serde_json::json!({ "path": path, "before": "DROP\n" }))
+                .unwrap();
         let result = tools.file_edit(params);
 
-        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
+        assert!(
+            !result.is_error.unwrap_or(false),
+            "{}",
+            extract_text(&result)
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "keep\nkeep2\n");
     }
 
@@ -615,7 +622,11 @@ mod tests {
         .unwrap();
         let result = tools.file_edit(params);
 
-        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
+        assert!(
+            !result.is_error.unwrap_or(false),
+            "{}",
+            extract_text(&result)
+        );
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "fn a() {}\r\nfn b() {}\r\n"
@@ -630,11 +641,19 @@ mod tests {
         let tools = EditTools::new();
 
         let params: FileEditParams =
-            serde_json::from_value(serde_json::json!({ "path": path, "after": "appended" })).unwrap();
+            serde_json::from_value(serde_json::json!({ "path": path, "after": "appended" }))
+                .unwrap();
         let result = tools.file_edit(params);
 
-        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "no trailing break\nappended");
+        assert!(
+            !result.is_error.unwrap_or(false),
+            "{}",
+            extract_text(&result)
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "no trailing break\nappended"
+        );
     }
 
     #[test]
@@ -651,7 +670,10 @@ mod tests {
         assert!(result.is_error.unwrap_or(false));
         let text = extract_text(&result);
         assert!(text.contains("Nothing to do"), "{text}");
-        assert!(!text.contains("missing field"), "must not be a serde complaint: {text}");
+        assert!(
+            !text.contains("missing field"),
+            "must not be a serde complaint: {text}"
+        );
     }
 
     #[test]
@@ -667,7 +689,11 @@ mod tests {
             after: "fn a() {\n    let x = 2;\n}".to_string(),
         });
 
-        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
+        assert!(
+            !result.is_error.unwrap_or(false),
+            "{}",
+            extract_text(&result)
+        );
         // the replacement is written in the file's own CRLF style, nothing else moved
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
@@ -688,7 +714,11 @@ mod tests {
             after: "uno\r\ndos".to_string(),
         });
 
-        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
+        assert!(
+            !result.is_error.unwrap_or(false),
+            "{}",
+            extract_text(&result)
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "uno\ndos\nthree\n");
     }
 
@@ -758,8 +788,15 @@ mod tests {
             after: "let y = 3;".to_string(),
         });
 
-        assert!(!result.is_error.unwrap_or(false), "{}", extract_text(&result));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "let x = 1;\r\nlet y = 3;\r\n");
+        assert!(
+            !result.is_error.unwrap_or(false),
+            "{}",
+            extract_text(&result)
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "let x = 1;\r\nlet y = 3;\r\n"
+        );
     }
 
     #[test]

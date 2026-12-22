@@ -4,6 +4,7 @@
 # the packager works. Written to be re-runnable and to fail loudly.
 set -uo pipefail
 export PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/' | paste -sd:)
+say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 APPDIR="${APPDIR:-$HOME/cowgoose/ui/desktop/out/Goose-linux-x64}"
 # Never let the package name carry a stale version: read it from the checkout that produced APPDIR
 # (APPDIR is <repo>/ui/desktop/out/Goose-linux-x64), then fall back to the app's own package.json.
@@ -16,14 +17,13 @@ if [ -z "${VERSION:-}" ]; then
   if [ -z "${VERSION:-}" ] && [ -f "$APPDIR/resources/app/package.json" ]; then
     VERSION="$(grep -m1 '"version"' "$APPDIR/resources/app/package.json" | tr -d ' ",' | cut -d: -f2)"
   fi
-  VERSION="${VERSION:-1.62.0}"
+  VERSION="${VERSION:-1.63.0}"
 fi
 say "packaging version $VERSION${_repo:+ (from $_repo)}"
 PKG="${PKG:-goose-cow}"
 OUT="${OUT:-$HOME/cowgoose-artifacts}"
 STAGE=/tmp/${PKG}_${VERSION}_amd64
 
-say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 [ -d "$APPDIR" ] || { echo "no packaged app at $APPDIR - run: cow/linux/cow-goose.sh build"; exit 2; }
 command -v dpkg-deb >/dev/null || { echo 'dpkg-deb missing'; exit 3; }
 mkdir -p "$OUT"

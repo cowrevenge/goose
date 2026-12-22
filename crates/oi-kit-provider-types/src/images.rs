@@ -92,8 +92,10 @@ pub fn detect_image_path(text: &str) -> Option<Cow<'_, str>> {
                 // '/' covers POSIX. A Windows path has no '/' at all, which is why the positions
                 // after every unescaped space and quote are tried too - without them every
                 // C:\... path, and every spaced filename, came back None.
-                let mut starts: Vec<usize> =
-                    window.match_indices('/').map(|(rel, _)| floor + rel).collect();
+                let mut starts: Vec<usize> = window
+                    .match_indices('/')
+                    .map(|(rel, _)| floor + rel)
+                    .collect();
                 for (rel, c) in window.char_indices() {
                     let at = floor + rel;
                     if c.is_whitespace() || (is_path_quote(c) && !escaped_by_backslash(text, at)) {
@@ -105,7 +107,7 @@ pub fn detect_image_path(text: &str) -> Option<Cow<'_, str>> {
                 // so the list above would be empty and nothing would be tried.
                 let mut run_start = end;
                 while run_start > floor {
-                    let c = match text[..run_start].chars().next_back() {
+                    let c = match text.get(..run_start).and_then(|s| s.chars().next_back()) {
                         Some(c) => c,
                         None => break,
                     };
@@ -157,7 +159,6 @@ fn is_path_quote(c: char) -> bool {
     )
 }
 
-
 /// Characters a shell has to be escaped in front of. A backslash before anything else - notably
 /// `.`, as in a dotfile or a `.tmpXXXX` temp directory - is a Windows path separator, not an
 /// escape, and has to survive: stripping it turned `Temp\.tmpAB12` into `Temp.tmpAB12` and the
@@ -166,8 +167,27 @@ fn is_shell_escaped(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,
-            '(' | ')' | '[' | ']' | '{' | '}' | '&' | '$' | '\'' | '"' | '*' | '?' | '<' | '>'
-                | '|' | ';' | '#' | '!' | '~' | ',' | '`' | '\\'
+            '(' | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '&'
+                | '$'
+                | '\''
+                | '"'
+                | '*'
+                | '?'
+                | '<'
+                | '>'
+                | '|'
+                | ';'
+                | '#'
+                | '!'
+                | '~'
+                | ','
+                | '`'
+                | '\\'
         )
 }
 

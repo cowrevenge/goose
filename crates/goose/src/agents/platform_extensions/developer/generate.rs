@@ -437,13 +437,22 @@ mod tests {
         }
         // Off: stated, even with a tray listening - this is how a Strata box keeps goose away from it.
         for off in ["0", "false", "no", "off", " OFF "] {
-            assert!(!strata_mode_decision(Some(off), true), "{off} should mean off");
-            assert!(!strata_mode_decision(Some(off), false), "{off} should mean off");
+            assert!(
+                !strata_mode_decision(Some(off), true),
+                "{off} should mean off"
+            );
+            assert!(
+                !strata_mode_decision(Some(off), false),
+                "{off} should mean off"
+            );
         }
         // Junk is not an answer: it falls through to the tray, it does not force anything.
         assert!(strata_mode_decision(Some("maybe"), true));
         assert!(!strata_mode_decision(Some("maybe"), false));
-        assert!(strata_mode_decision(Some(""), true), "empty is not an answer either");
+        assert!(
+            strata_mode_decision(Some(""), true),
+            "empty is not an answer either"
+        );
         assert!(!strata_mode_decision(Some(""), false));
     }
 
@@ -671,7 +680,10 @@ mod tests {
         let list = list_image_models(&format!("{}/image", server.uri()))
             .await
             .unwrap();
-        assert_eq!(list.current, None, "a null model is off, not a missing answer");
+        assert_eq!(
+            list.current, None,
+            "a null model is off, not a missing answer"
+        );
         assert_eq!(list.models, TRAY_IMAGE_MODELS.to_vec());
         assert!(
             !list.models.iter().any(|m| m.eq_ignore_ascii_case("off")),

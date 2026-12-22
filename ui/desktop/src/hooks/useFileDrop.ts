@@ -98,7 +98,6 @@ export const useFileDrop = () => {
     [intl]
   );
 
-
   // `sessionId` (web) is the chat this file belongs to. The BACKEND owns homes/<user>/chats/<sid>, so the
   // browser names the chat and we decide the folder - that is what makes 'files from this chat' true
   // instead of 'files this person has ever uploaded'.
@@ -121,8 +120,7 @@ export const useFileDrop = () => {
         const wantTextRead =
           !isImage0 &&
           (isTextFile(file.name, file.type) || file.type.startsWith('text/')) &&
-          (file.size <= MAX_INLINE_TEXT_BYTES ||
-            (WEB.attachNeedsBytes && !WEB.attachUploads));
+          (file.size <= MAX_INLINE_TEXT_BYTES || (WEB.attachNeedsBytes && !WEB.attachUploads));
 
         try {
           const path = window.electron.getPathForFile(file);
@@ -140,7 +138,11 @@ export const useFileDrop = () => {
           const webText = WEB.attachNeedsBytes && !isImage && isTextFile(file.name, file.type);
           const readsWebText = webText && file.size > MAX_INLINE_TEXT_BYTES;
           const webUnsendable =
-            !boxUpload && WEB.attachNeedsBytes && !isImage && !readsText && !readsWebText &&
+            !boxUpload &&
+            WEB.attachNeedsBytes &&
+            !isImage &&
+            !readsText &&
+            !readsWebText &&
             !(path && path.length > 0);
 
           droppedFile = {
@@ -185,7 +187,12 @@ export const useFileDrop = () => {
         // Web: put the bytes ON THE BOX so the agent gets a path its own tools can open. This runs for
         // every non-image, including a text file we also send inline - the copy on disk is what lets the
         // agent read a 40 MB log in full instead of the head we pasted into the message.
-        if (WEB.attachNeedsBytes && WEB.attachUploads && !droppedFile.isImage && !droppedFile.error) {
+        if (
+          WEB.attachNeedsBytes &&
+          WEB.attachUploads &&
+          !droppedFile.isImage &&
+          !droppedFile.error
+        ) {
           const id = droppedFile.id;
           uploadToBox(file, sessionId).then((r) => {
             if (!r) return;
@@ -256,8 +263,10 @@ export const useFileDrop = () => {
                 setDroppedFiles((prev) =>
                   prev.map((f) => (f.id === id ? { ...f, error: WEB_BINARY_NOTE } : f))
                 );
-                toastError({ title: `${file.name}: ${WEB_BINARY_NOTE}`,
-                             msg: `${file.type || 'unknown type'}, ${file.size} bytes` });
+                toastError({
+                  title: `${file.name}: ${WEB_BINARY_NOTE}`,
+                  msg: `${file.type || 'unknown type'}, ${file.size} bytes`,
+                });
               }
               return;
             }

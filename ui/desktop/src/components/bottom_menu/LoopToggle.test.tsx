@@ -126,11 +126,11 @@ describe('LoopToggle', () => {
     fireEvent.click(screen.getByText('Open loop menu'));
     const save = screen.getByTestId('loop-save');
     const start = screen.getByTestId('loop-start');
-    expect(save).toBeDisabled();  // nothing changed yet
-    expect(start).toBeEnabled();  // it still holds the stored goal
+    expect(save).toBeDisabled(); // nothing changed yet
+    expect(start).toBeEnabled(); // it still holds the stored goal
 
     fireEvent.change(screen.getByTestId('loop-goal'), { target: { value: '   ' } });
-    expect(save).toBeEnabled();   // now differs from what is stored
+    expect(save).toBeEnabled(); // now differs from what is stored
     expect(start).toBeDisabled(); // Start still needs a goal
     fireEvent.click(save);
 

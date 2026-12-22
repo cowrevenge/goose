@@ -107,7 +107,8 @@ fn windows_developer_instructions(shell: &str) -> String {
 /// an explicit note on how to chain commands and which cmd-isms to avoid. Any other
 /// shell (bash, sh, ...) keeps the bare description.
 /// Appended to the PowerShell tool descriptions. One place to edit, and a test asserts it survives.
-const NO_WINDOWS_NOTE: &str = " Never open a window on the user's desktop: `Start-Process` without \
+const NO_WINDOWS_NOTE: &str =
+    " Never open a window on the user's desktop: `Start-Process` without \
      `-NoNewWindow` allocates a console and Windows paints one, so pass `-NoNewWindow` (or \
      `-WindowStyle Hidden`), use `Start-Job`, or redirect to a file (`... *> build\\run.log`) and \
      read that instead.";

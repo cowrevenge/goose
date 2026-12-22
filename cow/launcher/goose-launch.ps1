@@ -56,7 +56,7 @@ if ($isolate) {
 }
 
 if ($Serve) {
-    if (-not (Test-Path $GooseExe)) { throw "no backend at $GooseExe - run .\cow\cow-goose.ps1 build -Backend" }
+    if (-not (Test-Path $GooseExe)) { throw "no backend at $GooseExe - run .\cow\cow-goose.ps1 build" }
     if (-not $Secret) { Write-Warning 'GOOSE_SERVER__SECRET_KEY is unset, so the endpoint is unauthenticated' }
     # Where our own bookkeeping (serve.pid, serve logs) goes. With no -Home we must NOT create a
     # GOOSE_PATH_ROOT just to have somewhere to put them - that is what hijacked the desktop app's

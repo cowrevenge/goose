@@ -715,7 +715,6 @@ export default function ChatInput({
     a.kind === 'text' ? a.content != null : a.kind === 'file' && !!a.path
   );
 
-
   // Removed from the row: its chip comes out of the text in the effect below, which still knows its label.
   const dropAttachment = useCallback(
     (id: string) => {
@@ -1425,9 +1424,7 @@ export default function ChatInput({
     !queueProcessingBlocked &&
     !imageAttachmentPending &&
     !boxUploadPending &&
-    (hasTextBeyondChips ||
-      hasSendableImage ||
-      hasReadyNonImageAttachment);
+    (hasTextBeyondChips || hasSendableImage || hasReadyNonImageAttachment);
 
   const performSubmit = useCallback(
     (text?: string) => {
@@ -1569,9 +1566,7 @@ export default function ChatInput({
       !queueProcessingBlocked &&
       !imageAttachmentPending &&
       !boxUploadPending &&
-      (hasTextBeyondChips ||
-        hasSendableImage ||
-        hasReadyNonImageAttachment);
+      (hasTextBeyondChips || hasSendableImage || hasReadyNonImageAttachment);
     if (canSubmit) {
       performSubmit();
     }
