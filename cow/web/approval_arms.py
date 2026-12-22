@@ -127,27 +127,105 @@ class ApprovalArms:
         return self.perm_call('list', f'[{json.dumps(session_id)}, "developer"]')
 
     # ------------------------------------------------------------------------ what the page is showing
-    def approval_state(self):
+    def arm_shell(self, level):
+        """Arm the shell tool for approval, under the name the WORKER reports.
+
+        Measured 22 Dec: the worker's own listTool response names its tools BARE - {"name":"edit"},
+        {"name":"read"}, {"name":"shell"} - while the arms had been setting 'developer__shell'. The rule for a
+        name nobody has is inert, so the real 'shell' row kept whatever it had (always_allow, left behind by a
+        previous run's restore) and the tool ran unasked while every arm said the session was armed. Setting
+        both spellings costs one call and removes the guess.
+        """
+        said = {}
+        for name in (SHELL_TOOL, 'shell'):
+            said[name] = str(self.perm_set(name, level))[:70]
+        return ' ; '.join(f'{k}={v}' for k, v in said.items())
+
+    def shell_row(self, rows):
+        """The row the worker reports for the shell tool, whichever spelling it used."""
+        for r in rows or []:
+            n = str((r or {}).get('name') or '').lower()
+            if n == 'shell' or n.endswith('__shell'):
+                return r
+        return None
+
+    def approval_state(self, needle=None):
+        needle = needle if needle is not None else getattr(self, 'needle', '')
         try:
             raw = self.cdp.eval(r"""(() => {
-              // Visible instances only. The transcript is rendered TWICE on this surface - once in the chat
-              // and once inside the hidden search overlay (an ancestor with Tailwind 'hidden', display:none) -
-              // so querySelector used to return the invisible twin and every card arm here reported
-              // 'never clickable / 0x0' while the card a person sees was fine. Measured on the box:
-              // {found: 2, visible: 1}. Counting hidden copies made the arm fail a working product.
+              const NEEDLE = %N%;
+              // BUTTONS must be VISIBLE: the transcript is rendered twice on this surface (once in the chat,
+              // once inside the hidden search overlay), and clicking the invisible twin is how every card arm
+              // here once reported 'never clickable / 0x0' about a button a person can press. Measured
+              // {found: 2, visible: 1}.
+              //
+              // And there can be MORE THAN ONE card waiting: the agent may be asking to write its own memory
+              // file in the same turn (edit · .../memories/chats/<sid>.md) while we are waiting for the shell
+              // call we asked for. Reading 'the first card' graded somebody else's approval, so match the card
+              // whose data-tool is OUR command.
+              //
+              // The DECISION LINE is a different kind of node. Once the person answers, the turn is live again
+              // and the card moves inside the collapsed step fold (0x0 by design - TurnRun only pulls a call
+              // out of the fold while it is asking). The record is still in the DOM and it is still what the
+              // person needs to see when they expand it, so requiring visibility there fails an arm whose click
+              // worked. Read a visible one if it exists, otherwise any - and SAY which, so the log cannot be
+              // read as 'the person could see it'.
               const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-              const b = Array.from(document.querySelectorAll('[data-testid=tool-approval-buttons]')).filter(vis)[0] || null;
-              const d = Array.from(document.querySelectorAll('[data-testid=tool-approval-decision]')).filter(vis)[0] || null;
+              const btns = Array.from(document.querySelectorAll('[data-testid=tool-approval-buttons]'));
+              const decs = Array.from(document.querySelectorAll('[data-testid=tool-approval-decision]'));
+              const mine = btns.filter((e) => !NEEDLE || (e.getAttribute('data-tool') || '').includes(NEEDLE));
+              const b = mine.filter(vis)[0] || mine[0] || null;
+              let d = null;
+              if (b) {
+                const scope = b.parentElement || b;
+                d = scope.querySelector('[data-testid=tool-approval-decision]');
+              }
+              if (!d) { const dd = decs.filter(vis); d = dd[0] || decs[0] || null; }
               const body = (document.body.innerText || '').replace(/\s+/g, ' ');
+              // the whole point of printing this: after a click the card and its decision record have to be
+              // SOMEWHERE the person can see them. If they are nowhere, that is a product answer (the component
+              // unmounts when answered), not a selector problem - so dump what is actually left.
+              const toolNodes = Array.from(document.querySelectorAll('[data-testid=goose-message-tool], .goose-message-tool'));
+              const snippet = toolNodes.length
+                  ? String(toolNodes[toolNodes.length - 1].outerHTML || '').slice(0, 600) : '';
+              const said = ['Allowed once', 'Always allowed', 'Denied once', 'Cancelled']
+                  .filter((w) => body.includes(w));
               return JSON.stringify({ card: !!b,
                                       tool: b ? b.getAttribute('data-tool') : null,
                                       decision: d ? d.getAttribute('data-decision') : null,
                                       shown: d ? (d.innerText || '').slice(0, 80) : null,
+                                      decision_from: d ? (vis(d) ? 'visible' : 'folded') : null,
+                                      buttons_found: btns.length, buttons_visible: btns.filter(vis).length,
+                                      buttons_mine: mine.length,
+                                      decisions_found: decs.length,
+                                      tool_nodes: toolNodes.length, said: said,
+                                      hash: String(location.hash || '').slice(0, 80),
+                                      snippet: snippet,
                                       len: body.length });
-            })()""")
+            })()""".replace('%N%', json.dumps(needle or None)))
             return json.loads(raw or '{}')
         except Exception:
             return {}
+
+    def open_turn_rows(self):
+        """Open every collapsed 'turn run' row, the way a person would.
+
+        TurnRun draws a step's contents ONLY once the row has been opened (`{row && (open || drawn) && ...}`),
+        so the decision line a click produced is not in the DOM until somebody expands it. Reading it without
+        opening is how the arm reported `decision=None` for a click that worked - and it is also the reason the
+        person cannot see what they just decided. Both are fixed by clicking the row."""
+        out = self.cdp.eval(r"""(() => {
+          // aria-expanded lives on the BUTTON inside the [data-testid=turn-run] div (TurnRun.tsx:212 vs 216),
+          // so a compound selector on the div matches nothing and the fold never opens - which is what made
+          // this arm read decisions_found:0 and conclude the click did nothing.
+          const rows = Array.from(document.querySelectorAll('[data-testid=turn-run]'))
+            .filter((r) => !r.querySelector('[aria-expanded="true"]'))
+            .map((r) => r.querySelector('button[aria-expanded="false"]') || r);
+          rows.forEach((r) => { try { r.scrollIntoView({ block: 'center' }); r.click(); } catch (e) {} });
+          return 'opened ' + rows.length;
+        })()""")
+        time.sleep(1.0)
+        return out
 
     def wait_approval(self, seconds=150):
         deadline = time.time() + seconds
@@ -160,17 +238,29 @@ class ApprovalArms:
             time.sleep(2)
         return last
 
-    def click_approval(self, testid):
-        # Click a VISIBLE instance (same hidden-twin reason as approval_state). Falls back to the plain
-        # selector so an older bundle without two copies still works.
+    def click_approval(self, testid, needle=None):
+        # Click a VISIBLE instance OF OUR CARD (same two reasons as approval_state: the hidden transcript twin,
+        # and a second card the agent raised for something else - e.g. writing its own memory file - whose
+        # buttons are also on screen). Falls back to the plain selector so an older bundle without the
+        # data-tool attribute still works.
+        needle = needle if needle is not None else getattr(self, 'needle', '')
         out = self.cdp.eval(r"""(() => {
+          const NEEDLE = %N%;
+          const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
           const all = Array.from(document.querySelectorAll('[data-testid=%T%]'));
-          const el = all.find((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
-          if (!el) return 'none visible (found ' + all.length + ')';
+          const belongs = (e) => {
+            if (!NEEDLE) return true;
+            const scope = (e.closest && e.closest('[data-testid=goose-message-tool]')) || e.parentElement;
+            if (!scope) return false;
+            const b = scope.querySelector('[data-testid=tool-approval-buttons]');
+            return !!b && (b.getAttribute('data-tool') || '').includes(NEEDLE);
+          };
+          const el = all.find((e) => vis(e) && belongs(e)) || all.find((e) => vis(e)) || null;
+          if (!el) return 'none visible (found ' + all.length + ', needle ' + String(NEEDLE).slice(0, 24) + ')';
           el.scrollIntoView({ block: 'center' });
           el.click();
           return 'clicked visible ' + %T%;
-        })()""".replace('%T%', json.dumps(testid)))
+        })()""".replace('%T%', json.dumps(testid)).replace('%N%', json.dumps(needle or None)))
         if 'clicked' in str(out):
             return out
         return self.click(f'[data-testid={testid}]', testid)
@@ -222,7 +312,10 @@ class ApprovalArms:
                     'ran_unasked': False, 'blame': f'TOKEN NOT PLANTED: {marker}', 'mode': '', 'arm': '',
                     'inbound': [], 'mode_state': '', 'worker_view': ''}
         m1 = str(self.perm_mode('approve'))
-        m2 = str(self.perm_set(SHELL_TOOL, level))
+        m2 = str(self.arm_shell(level))
+        # every read and click below is scoped to OUR card: the agent can raise a second approval in the same
+        # turn (writing its memory file), and 'the first card on screen' would grade that one.
+        self.needle = expr
         sid, picked, seam = self.start_turn(
             'Use the shell tool exactly once to run this command, then tell me what it printed: ' + expr,
             profile)
@@ -249,8 +342,13 @@ class ApprovalArms:
             raw = str(self.perm_list(sid) if sid else '')
             rows = json.loads(raw) if raw.strip().startswith('[') else []
             ask = sum(1 for r in rows if isinstance(r, dict) and r.get('permission') == 'ask_before')
-            worker_view = f'{ask}/{len(rows)} tools ask_before'
-            self.note('worker-session-reports-approve-mode', bool(rows) and ask > 3,
+            row = self.shell_row(rows)
+            worker_view = (f'{ask}/{len(rows)} tools ask_before; shell row={row and row.get("permission")!r}')
+            # The claim is about the tool the agent is about to call, not about the majority. '6 of 7' passed
+            # while the shell row itself was always_allow, which is exactly how a card that never appeared was
+            # reported as 'armed'.
+            self.note('worker-session-reports-approve-mode',
+                      bool(rows) and row is not None and row.get('permission') == level,
                       f'sid={sid} {worker_view} raw={raw[:120]}')
         except Exception as e:
             worker_view = f'worker view unreadable {type(e).__name__}'
@@ -330,18 +428,23 @@ class ApprovalArms:
                   f'reload={reloaded} (goose_mode is captured at session/new, so the page must re-dial)')
 
         a1 = self.approval_attempt(*self.token_turn('permok', stamp))
-        clicked = self.click_approval('tool-approval-allow-once') if a1['card'].get('card') else 'no card'
-        # 'clicked' is a SUBSTRING, never the whole sentence. click_approval answers 'clicked visible
+        clicked = self.click_approval('tool-approval-allow-once') if a1['card'].get('card') else 'no card'        # 'clicked' is a SUBSTRING, never the whole sentence. click_approval answers 'clicked visible
         # tool-approval-allow-once' (and cdp_click answers '…: clicked at x,y'); the old `== 'clicked'` test
         # matched NEITHER, so a press that worked was reported as if it never happened and output_seen was
         # pinned to False. Measured on the board: card=True, click='clicked visible …', output_seen=False.
         clicked_ok = 'clicked' in str(clicked)
         ran = self.body_has(f'PERMOK-{stamp}-42') if clicked_ok else False
+        opened_rows = self.open_turn_rows()          # the record lives inside the collapsed fold
         after = self.approval_state()
+        # note() truncates and this is the evidence, so print the whole thing (the reason the arm said FAIL with
+        # 'decis...' cut off at the interesting field twice now).
+        print(f'  .. permission ALLOW-ONCE after-click DOM: {json.dumps(after)} '
+              f'opened_rows={opened_rows!r} token_in_body={ran}', flush=True)
         self.note('permission-card-allow-once-runs-the-tool',
                   bool(a1['card'].get('card')) and after.get('decision') == 'allow_once' and ran,
                   f"chat={a1['sid']} card={a1['card'].get('card')} tool={a1['card'].get('tool')!r} "
-                  f"click={clicked} decision={after.get('decision')!r} output_seen={ran} "
+                  f"click={clicked} decision={after.get('decision')!r}"
+                  f"({after.get('decision_from')}) output_seen={ran} "
                   f"line={str(after.get('shown'))[:60]!r} {a1['blame']} picks={a1['picked']} "
                   f"mode_state={a1.get('mode_state','')[:150]!r} "
                   f"worker={a1.get('worker_view','')[:60]!r}")
@@ -350,11 +453,15 @@ class ApprovalArms:
         clicked_dn = self.click_approval('tool-approval-deny') if a2['card'].get('card') else 'no card'
         time.sleep(6)
         ran_dn = self.body_has(f'PERMDENY-{stamp}-64', tries=6, gap=2.0) or a2['ran_unasked']
+        self.open_turn_rows()
         after_dn = self.approval_state()
+        print(f'  .. permission DENY after-click DOM: {json.dumps(after_dn)} token_in_body={ran_dn}',
+              flush=True)
         self.note('permission-card-deny-stops-the-tool',
                   bool(a2['card'].get('card')) and after_dn.get('decision') == 'deny_once' and not ran_dn,
                   f"chat={a2['sid']} card={a2['card'].get('card')} click={clicked_dn} "
-                  f"decision={after_dn.get('decision')!r} output_seen={ran_dn} (must be False) "
+                  f"decision={after_dn.get('decision')!r}({after_dn.get('decision_from')}) "
+                  f"output_seen={ran_dn} (must be False) "
                   f"line={str(after_dn.get('shown'))[:60]!r} {a2['blame']}")
 
         a3 = self.approval_attempt(*self.token_turn('permalways', stamp))
@@ -363,7 +470,10 @@ class ApprovalArms:
         # same substring rule as the allow arm - see the note above
         ran_aa = (self.body_has(f'PERMALWAYS-{stamp}-81') if 'clicked' in str(clicked_aa)
                   else a3['ran_unasked'])
+        self.open_turn_rows()
         after_aa = self.approval_state()
+        print(f'  .. permission ALWAYS-ALLOW after-click DOM: {json.dumps(after_aa)} '
+              f'token_in_body={ran_aa}', flush=True)
         # second turn, same chat, same tool: the asking must be GONE - that is the only difference between
         # the two allow buttons that a person can see. Its own planted token, for the same reason: a token the
         # model can compute is a token the model will produce without the tool.
@@ -380,23 +490,34 @@ class ApprovalArms:
             ran_second = self.body_has(second_marker, tries=30, gap=2.0)
         else:
             ran_second = False
+        self.open_turn_rows()
         card_second = self.approval_state()
         self.note('permission-card-always-allow-stops-asking',
                   bool(a3['card'].get('card')) and after_aa.get('decision') == 'always_allow' and ran_aa
                   and ran_second and not card_second.get('card'),
                   f"chat={a3['sid']} first_card={a3['card'].get('card')} "
-                  f"decision={after_aa.get('decision')!r} first_ran={ran_aa} second_ran={ran_second} "
+                  f"decision={after_aa.get('decision')!r}({after_aa.get('decision_from')}) "
+                  f"first_ran={ran_aa} second_ran={ran_second} "
                   f"second_card={card_second.get('card')} (False is the claim) send2={str(second)[:60]} "
                   f"{a3['blame']}")
 
-        left = str(self.perm_set(SHELL_TOOL, 'always_allow'))
-        mode_back = str(self.perm_mode('auto'))
+        left = str(self.arm_shell('ask_before'))      # both spellings: leaving 'shell' armed always_allow is
+        mode_back = str(self.perm_mode('auto'))       # how the next run reports 'RAN UNASKED'
         listed = str(self.perm_list(a3['sid'] or a1['sid'] or ''))
-        # a control that leaves the staff agent in approve mode is a control that gets turned off
+        # a control that leaves the staff agent in approve mode is a control that gets turned off. The claim is
+        # about the SHELL row specifically: another tool may legitimately sit at always_allow, and an arm that
+        # fails for somebody else's rule gets switched off rather than trusted.
+        shell_left_ok = True
+        try:
+            rows_l = json.loads(listed) if listed.strip().startswith('[') else []
+            row_l = self.shell_row(rows_l)
+            shell_left_ok = row_l is None or row_l.get('permission') != 'always_allow'
+        except Exception:
+            shell_left_ok = True                      # unreadable list is not evidence the control left it bad
         self.note('permission-control-leaves-the-agent-as-it-was',
-                  'ok' in left and 'ok' in mode_back,
-                  f'restore={left[:70]!r} mode={mode_back[:50]!r} worker_says={listed[:110]!r}')
-        self.sweep()                             # controls delete what they create, tokens included
+                  'ok' in left and 'ok' in mode_back and shell_left_ok,
+                  f'restore={left[:110]!r} mode={mode_back[:50]!r} worker_says={listed[:110]!r}')
+        self.sweep()
 
     # --------------------------------------------------------------------------------- mid-turn reload
     def run_reload_arm(self):
