@@ -188,8 +188,11 @@ class ApprovalArms:
               const toolNodes = Array.from(document.querySelectorAll('[data-testid=goose-message-tool], .goose-message-tool'));
               const snippet = toolNodes.length
                   ? String(toolNodes[toolNodes.length - 1].outerHTML || '').slice(0, 600) : '';
-              const said = ['Allowed once', 'Always allowed', 'Denied once', 'Cancelled']
-                  .filter((w) => body.includes(w));
+              const said = ['Allowed once', 'Always allowed', 'Denied once', 'Cancelled',
+                            'no longer active'].
+                  // textContent, not innerText: the answered card is collapsed, so innerText reports nothing
+                  // and a decision that IS in the DOM would read as 'said nothing'.
+                  filter((w) => (document.body.textContent || '').includes(w));
               return JSON.stringify({ card: !!b,
                                       tool: b ? b.getAttribute('data-tool') : null,
                                       decision: d ? d.getAttribute('data-decision') : null,

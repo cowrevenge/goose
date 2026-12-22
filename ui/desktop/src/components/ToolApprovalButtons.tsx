@@ -63,9 +63,23 @@ export interface ToolApprovalData {
 export default function ToolApprovalButtons({ data }: { data: ToolApprovalData }) {
   const intl = useIntl();
   const { generation, id, toolName, prompt, sessionId, isClicked: initialIsClicked } = data;
+  // The card is keyed on `generation`, so two questions about the same call stay two questions. But a
+  // re-render can hand us the same call WITHOUT a generation (the adapter rebuilds the content), and looking
+  // the record up under one name only is a decision the person pressed and the screen then denies ever having
+  // seen. Measured on the box: after a real Allow click the card stayed mounted with decisions_found=0 and no
+  // 'Allowed once' text anywhere - the click worked, the receipt did not.
+  //
+  // So: a component that HAS a generation reads only its generation (a second question about the same call
+  // must not inherit the first one's answer), and every record is also written under `id` so a later remount
+  // that lost the generation can still find what the person decided.
   const approvalStateKey = generation ?? id;
+  const readStored = () => globalApprovalState.get(generation || id) ?? null;
+  const writeStored = (decision: Permission | null, isClicked: boolean) => {
+    if (generation) globalApprovalState.set(generation, { decision, isClicked });
+    if (id) globalApprovalState.set(id, { decision, isClicked });
+  };
 
-  const storedState = globalApprovalState.get(approvalStateKey);
+  const storedState = readStored();
   const [decision, setDecision] = useState<Permission | null>(storedState?.decision ?? null);
   const [isClicked, setIsClicked] = useState(storedState?.isClicked ?? initialIsClicked ?? false);
   const [approvalError, setApprovalError] = useState<string | null>(null);
@@ -77,7 +91,7 @@ export default function ToolApprovalButtons({ data }: { data: ToolApprovalData }
   };
 
   useEffect(() => {
-    const currentState = globalApprovalState.get(approvalStateKey);
+    const currentState = readStored();
     if (currentState) {
       setDecision(currentState.decision);
       setIsClicked(currentState.isClicked);
@@ -86,11 +100,13 @@ export default function ToolApprovalButtons({ data }: { data: ToolApprovalData }
       setIsClicked(initialIsClicked ?? false);
     }
     setApprovalError(null);
-  }, [approvalStateKey, initialIsClicked]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approvalStateKey, id, generation, initialIsClicked]);
 
   useEffect(() => {
-    globalApprovalState.set(approvalStateKey, { decision, isClicked });
-  }, [approvalStateKey, decision, isClicked]);
+    writeStored(decision, isClicked);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approvalStateKey, id, generation, decision, isClicked]);
 
   const handleAction = async (action: Permission) => {
     try {

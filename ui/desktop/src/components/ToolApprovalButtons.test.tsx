@@ -69,8 +69,7 @@ describe('ToolApprovalButtons', () => {
     expect(screen.queryByText('developer__shell - Allowed once')).not.toBeInTheDocument();
   });
 
-  it('resets the displayed decision for a new permission generation', async () => {
-    resolveAcpPermissionRequestMock.mockReturnValue(true);
+  it('resets the displayed decision for a new permission generation', async () => {    resolveAcpPermissionRequestMock.mockReturnValue(true);
     const { rerender } = renderWithIntl(
       <ToolApprovalButtons
         data={{
@@ -103,6 +102,71 @@ describe('ToolApprovalButtons', () => {
       'permission-generation-b',
       'allow_once'
     );
+  });
+
+  it('keeps the receipt when a re-render loses the generation (the box proved the click worked and the card denied it)',
+    async () => {
+      // Measured on the web surface: after a real Allow click the card stayed mounted with decisions_found=0
+      // and no 'Allowed once' text anywhere, because the record was written under `generation` only and the
+      // re-rendered content no longer carried it. The person decided; the screen forgot.
+      resolveAcpPermissionRequestMock.mockReturnValue(true);
+      const { rerender } = renderWithIntl(
+        <ToolApprovalButtons
+          data={{
+            id: 'tool-call-lost-generation',
+            generation: 'permission-generation-keep',
+            toolName: 'developer__shell',
+            sessionId: 'session-1',
+          }}
+        />
+      );
+      await userEvent.click(screen.getByRole('button', { name: 'Allow Once' }));
+      expect(screen.getByText('developer__shell - Allowed once')).toBeInTheDocument();
+
+      // the adapter rebuilds the content and the generation is gone - the same call, the same decision
+      rerender(
+        <ToolApprovalButtons
+          data={{
+            id: 'tool-call-lost-generation',
+            toolName: 'developer__shell',
+            sessionId: 'session-1',
+          }}
+        />
+      );
+      expect(screen.getByText('developer__shell - Allowed once')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Allow Once' })).not.toBeInTheDocument();
+    });
+
+  it('does NOT hand a fresh generation the previous answer just because they share the call id', async () => {
+    // The complement to the arm above, and the reason the lookup is 'generation first, else id' rather than
+    // 'any key that matches': a second question about the same tool call is a different question, and showing
+    // it as already answered would let a tool through that nobody approved.
+    resolveAcpPermissionRequestMock.mockReturnValue(true);
+    const { rerender } = renderWithIntl(
+      <ToolApprovalButtons
+        data={{
+          id: 'tool-call-two-questions',
+          generation: 'permission-generation-first',
+          toolName: 'developer__shell',
+          sessionId: 'session-1',
+        }}
+      />
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Allow Once' }));
+    expect(screen.getByText('developer__shell - Allowed once')).toBeInTheDocument();
+
+    rerender(
+      <ToolApprovalButtons
+        data={{
+          id: 'tool-call-two-questions',
+          generation: 'permission-generation-second',
+          toolName: 'developer__shell',
+          sessionId: 'session-1',
+        }}
+      />
+    );
+    expect(screen.queryByText('developer__shell - Allowed once')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Allow Once' })).toBeInTheDocument();
   });
 
   // The three buttons a browser control has to press on a REAL model. Asserted by data-testid rather than
