@@ -71,20 +71,81 @@ function firstJsonObject(text: string): string | null {
  * `command` and deliberately tolerant about `title`/`lang`, because the command is the part a person copies
  * and a missing label is not a reason to drop a runnable line.
  */
+// The backslash, without a backslash literal anywhere in this file's source: a patch script that has to
+// escape it twice (python string -> TypeScript string -> JSON string) is how this rule got written wrong the
+// first time, and the failure was SILENT (the comparison simply never matched, so nothing was repaired).
+const BS = String.fromCharCode(92);
+const JSON_ESCAPE_START = '"/bfnrtu' + BS;
+
+/**
+ * Repair the one thing models get wrong when the command is a Windows path.
+ *
+ * A model that writes pwsh $HOME\Downloads\kit.ps1 inside a JSON string produces text a human reads
+ * correctly and JSON.parse rejects: \D, \k, \p are not JSON escapes. The fix is textual and local - a
+ * backslash inside a string that does not begin a legal escape becomes a doubled backslash, which is what the
+ * model meant. Nothing else is rewritten: keys, numbers, structure and quotes stay exactly as they came.
+ */
+export function repairJsonEscapes(text: string): string {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch !== BS) {
+      if (ch === '"') inString = false;
+      out += ch;
+      continue;
+    }
+    // inside a string, on a backslash: is this a legal escape?
+    const next = text[i + 1];
+    const legal = next !== undefined && JSON_ESCAPE_START.indexOf(next) >= 0
+      && (next !== 'u' || /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6)));
+    if (legal) {
+      out += BS;
+      out += next;
+      i += 1;
+      continue;
+    }
+    out += BS + BS;            // the model meant one literal backslash; JSON needs two
+  }
+  return out;
+}
+
 export function parseCommandSteps(raw: string | undefined | null): CommandStep[] | null {
   const text = (raw ?? '').trim();
   if (!text) return null;
+  // Four attempts, most-faithful first: the text as given, then the same text with lone backslashes doubled
+  // (a Windows path is valid content and invalid JSON), then the balanced-object scan of each. The scan runs
+  // on the REPAIRED text too because its string tracker is the thing a lone backslash desyncs.
+  const candidates = [text, repairJsonEscapes(text)];
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    const candidate = firstJsonObject(text);
-    if (!candidate) return null;                          // no closed object at all: not a contract
+  let ok = false;
+  for (const c of candidates) {
     try {
-      parsed = JSON.parse(candidate);
+      parsed = JSON.parse(c);
+      ok = true;
+      break;
     } catch {
-      return null;                                        // half-written JSON is not a contract
+      /* try the next shape */
     }
+  }
+  if (!ok) {
+    for (const c of candidates) {
+      const candidate = firstJsonObject(c);
+      if (!candidate) continue;                           // no closed object at all: not a contract
+      try {
+        parsed = JSON.parse(candidate);
+        ok = true;
+        break;
+      } catch {
+        /* half-written JSON is not a contract: fall through */
+      }
+    }
+    if (!ok) return null;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const steps = (parsed as { steps?: unknown }).steps;

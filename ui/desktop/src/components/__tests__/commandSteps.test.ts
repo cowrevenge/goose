@@ -6,7 +6,10 @@
  * zero means the model did not emit it (not that the UI failed to notice).
  */
 import { describe, expect, it } from 'vitest';
-import { COMMAND_STEPS_LANGUAGE, parseCommandSteps } from '../commandContract';
+import { COMMAND_STEPS_LANGUAGE, parseCommandSteps, repairJsonEscapes } from '../commandContract';
+
+// One backslash, spelled so nobody has to count them. See the note in commandContract.ts.
+const B = String.fromCharCode(92);
 
 describe('parseCommandSteps', () => {
   it('reads the contract we asked for', () => {
@@ -111,5 +114,73 @@ describe('parseCommandSteps', () => {
   it('an object that is not our shape is still refused (tolerance is only about punctuation)', () => {
     expect(parseCommandSteps('prefix {"a":1} suffix')).toBeNull();          // no steps array
     expect(parseCommandSteps('prefix {"steps":[{"title":"no cmd"}]}')).toBeNull(); // entry without command
+  });
+
+  // ------------------------------------------------------------------ Windows paths (the Fast defect)
+  // Measured on the box, 22 Dec: Fast wrote the contract in full - three steps, every one with a command - and
+  // the page showed a raw json blob with no copy buttons, because a Windows path in a JSON string is not
+  // valid JSON. Deep, which happens to double its backslashes, rendered cards. That asymmetry is what a staff
+  // member sees, so it is what these arms hold the parser to.
+
+  /** Fast's block, as the board logged it: single backslashes, which JSON.parse rejects. */
+  const FAST_BLOCK = [
+    '{"steps":[',
+    '  {"title":"Extract the kit into Downloads","lang":"powershell","command":"Expand-Archive '
+      + '$HOME' + B + 'Downloads' + B + 'kit-999.zip -DestinationPath $HOME' + B + 'Downloads"},',
+    '  {"title":"Dry run","lang":"powershell","command":"pwsh $HOME' + B + 'Downloads' + B
+      + 'kit-999' + B + 'kit-999.ps1"},',
+    '  {"title":"Apply, only if the dry run ends clean","lang":"powershell","command":"pwsh $HOME' + B
+      + 'Downloads' + B + 'kit-999' + B + 'kit-999.ps1 -Apply"}',
+    ']}',
+  ].join('\n');
+
+  it('renders the contract when the model wrote a Windows path with single backslashes (Fast, verbatim)', () => {
+    // the premise of the arm: this is what the model wrote, and it is NOT valid JSON
+    expect(() => JSON.parse(FAST_BLOCK)).toThrow();
+    const steps = parseCommandSteps(FAST_BLOCK);
+    expect(steps).not.toBeNull();
+    expect(steps!.length).toBe(3);
+    expect(steps![0].command).toContain('$HOME' + B + 'Downloads' + B + 'kit-999.zip');
+    expect(steps![2].command).toBe('pwsh $HOME' + B + 'Downloads' + B + 'kit-999' + B + 'kit-999.ps1 -Apply');
+    expect(steps![2].title).toContain('dry run');
+  });
+
+  it('leaves a correctly escaped path alone (one backslash in, one backslash out)', () => {
+    const good = '{"steps":[{"command":"pwsh ' + B + B + 'kit' + B + B + 'run.ps1"}]}';
+    const steps = parseCommandSteps(good);
+    expect(steps![0].command).toBe('pwsh ' + B + 'kit' + B + 'run.ps1');
+  });
+
+  it('does not disturb an escape that was legal to begin with', () => {
+    const src = '{"steps":[{"command":"printf ' + B + 'n' + B + 't' + B + '"' + B + '"' + B + '/ok'
+      + B + 'u00e9"}]}';
+    const steps = parseCommandSteps(src);
+    expect(steps).not.toBeNull();
+    // what the model wrote decodes to, escape by escape: newline, tab, two quotes, a solidus, and e-acute
+    expect(steps![0].command).toBe('printf ' + String.fromCharCode(10) + String.fromCharCode(9)
+      + '"' + '"' + '/' + 'ok' + String.fromCharCode(0xe9));
+  });
+
+  it('still refuses half-written json even though it can now repair backslashes', () => {
+    expect(parseCommandSteps('{"steps":[{"command":"pwsh ' + B + 'kit' + B + 'run.ps1"')).toBeNull();
+    expect(parseCommandSteps('{"steps":[{"command":"x"},{'), 'the second entry never closes').toBeNull();
+  });
+
+  it('still refuses an object with no steps, repaired text or not', () => {
+    expect(parseCommandSteps('prefix {"a":' + B + '1} suffix')).toBeNull();
+  });
+
+  // Everything that should be repaired has to be INSIDE a string: that is the only place a backslash means
+  // anything in JSON, and the first version of this arm asserted 'a' outside one and 'failed' correctly
+  // because the function was right and the expectation was not.
+  const str = (s: string) => '"' + s + '"';
+  it('repairJsonEscapes doubles only the backslashes that are not escapes', () => {
+    expect(repairJsonEscapes(str('a' + B + 'b'))).toBe(str('a' + B + 'b'));         // \b legal  -> untouched
+    expect(repairJsonEscapes(str('a' + B + 't'))).toBe(str('a' + B + 't'));         // \t legal  -> untouched
+    expect(repairJsonEscapes(str('a' + B + 'z'))).toBe(str('a' + B + B + 'z'));     // \z illegal-> doubled
+    expect(repairJsonEscapes(str('a' + B + 'uzzz'))).toBe(str('a' + B + B + 'uzzz'));  // \u needs 4 hex
+    expect(repairJsonEscapes(str('a' + B + 'u00e9'))).toBe(str('a' + B + 'u00e9')); // real unicode escape kept
+    expect(repairJsonEscapes(str('a' + B + '"' + B + '"'))).toBe(str('a' + B + '"' + B + '"'));
+    expect(repairJsonEscapes('not a string ' + B)).toBe('not a string ' + B);       // outside: left alone
   });
 });
