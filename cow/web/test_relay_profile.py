@@ -137,6 +137,25 @@ def main():
         finally:
             G.chat_profile = saved_cp
 
+        # ---- 6b: session/new on a bare socket must BIND the chat to the profile that actually served it.
+        # This is why the stamp could not do its job: if the marker is written with profile=None, then
+        # chat_profile() returns None for the life of that chat and every later prompt can only be inferred.
+        binds = []
+        saved_new = G.chat_new_session
+        try:
+            def spy(u, p, m, pa):
+                binds.append((u, p))
+                return False                       # let the rest of the frame path run unchanged
+            G.chat_new_session = spy
+            new_frame = G._ws_encode(json.dumps(
+                {'jsonrpc': '2.0', 'id': 8, 'method': 'session/new',
+                 'params': {'cwd': '/tmp', '_meta': {}}}).encode(), 0x1)
+            G.ws_stamp_stream(user, None, new_frame)
+            note('session/new on a bare socket BINDS the resolved profile (not None)',
+                 binds and binds[-1][1] == 'Fast', f'bound={binds[-1] if binds else None}')
+        finally:
+            G.chat_new_session = saved_new
+
         # ---- the two-sided half: put the OLD behaviour back and prove the arms above turn RED. Without this
         # an arm that passes because it never looked is indistinguishable from an arm that passes because the
         # product is right (this exact class of lie cost me two rounds on the permission card).
@@ -162,6 +181,15 @@ def main():
             note('SABOTAGE: and the thinking default goes back to the bare-socket guess',
                  kw4.get('enable_thinking') is True,
                  f'kwargs={kw4} (True = Fast default, the bug)')
+            binds2 = []
+            saved_new2 = G.chat_new_session
+            try:
+                G.chat_new_session = lambda u, p, m, pa: (binds2.append(p), False)[1]
+                G.ws_stamp_stream(user, None, new_frame)
+            finally:
+                G.chat_new_session = saved_new2
+            note('SABOTAGE: and the chat is bound to None again (arm 6b can fail)',
+                 bool(binds2) and binds2[-1] is None, f'bound={binds2}')
         finally:
             G.relay_profile = saved_resolver
     finally:

@@ -1709,7 +1709,7 @@ def ws_stamp_stream(user, profile, buf):
                                or method.endswith('session/prompt')
                                or method.endswith('session/new')
                                or 'xtension' in method or 'grind' in method.lower())
-                if method.endswith('session/new') and chat_new_session(user, profile, msg, params):
+                if method.endswith('session/new') and chat_new_session(user, prof_said, msg, params):
                     new = json.dumps(msg).encode()
                 if method.endswith('session/load') and chat_harmonise_load(user, params):
                     new = json.dumps(msg).encode()
