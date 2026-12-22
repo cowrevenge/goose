@@ -1259,7 +1259,7 @@ def chat_new_session(user, profile, msg, params):
     return True
 
 
-def note_inbound(user, profile, obj):
+def note_inbound(user, profile, obj, via='ws'):
     """Record a worker->browser JSON-RPC request (it has a method AND an id we must answer).
 
     Deliberately blunt: this is evidence, not behaviour. It never changes what is relayed and never raises.
@@ -1288,7 +1288,7 @@ def note_inbound(user, profile, obj):
                     PENDING_INBOUND.pop(next(iter(PENDING_INBOUND)), None)
         with LOCK:
             RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
-                               'method': str(method), 'dir': direction,
+                               'method': str(method), 'dir': direction, 'via': via,
                                # the id the browser MUST answer with. Without it, 'the reply crossed' and
                                # 'the reply the worker will accept' are different claims and the journal
                                # cannot tell them apart.
@@ -1662,7 +1662,7 @@ def chat_scan_sse(user, chunk, tail):
         try:
             _o = json.loads(ln[5:].strip())
             chat_bind_reply(user, _o)
-            note_inbound(user, '', _o)
+            note_inbound(user, '', _o, via='sse')
         except Exception:
             continue
     return keep
@@ -1737,7 +1737,7 @@ def ws_stamp_stream(user, profile, buf):
                     RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': prof_said,
                                        'profile_src': prof_src,
                                        'method': asked[0] if asked else 'unknown',
-                                       'dir': 'out-reply',
+                                       'dir': 'out-reply', 'via': 'ws',
                                        'id': msg.get('id'),
                                        'session_id': asked[1] if asked else None,
                                        'errored': 'error' in msg,
@@ -2196,6 +2196,30 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_body() if method in ('POST', 'PUT') else b''
         body, _stamped = stamp_thinking(user, method, self.path, body)
         body = chat_stamp_http(user, method, self.path, body)
+        if method == 'POST' and b'/acp' in (self.path or '').encode():
+            # A JSON-RPC REPLY from the browser has no method, only an id and a result. On this transport it
+            # is the ONLY way a permission decision reaches the agent, so it must be visible in the same
+            # journal as the ask - otherwise 'we answered' and 'the agent was told' are different claims.
+            try:
+                _o = json.loads(body) if body else None
+            except Exception:
+                _o = None
+            if isinstance(_o, dict) and not _o.get('method') and ('result' in _o or 'error' in _o):
+                asked = None
+                with LOCK:
+                    asked = PENDING_INBOUND.pop((user, _o.get('id')), None)
+                with LOCK:
+                    RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile_of(self.path),
+                                       'profile_src': 'http', 'method': asked[0] if asked else 'unknown',
+                                       'dir': 'out-reply', 'via': 'http',
+                                       'id': _o.get('id'),
+                                       'session_id': asked[1] if asked else None,
+                                       'errored': 'error' in _o,
+                                       'body': json.dumps(_o)[:700] if asked else None})
+                    del RPC_STAMPS[:-RPC_STAMPS_KEEP]
+                log('rpc reply out (http) user=%s id=%s answers=%s session=%s'
+                    % (user, _o.get('id'), asked[0] if asked else '?',
+                       asked[1] if asked else '?'))
         try:
             w, conn, resp = forward_http(user, method, self.path, self.headers, body)
         except Exception as e:

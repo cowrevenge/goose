@@ -283,6 +283,7 @@ class ApprovalArms:
                        if r.get('dir') in ('in', 'out-reply')
                        or 'request_permission' in str(r.get('method'))]
         timeline = [{'d': r.get('dir'), 'm': str(r.get('method'))[-22:],
+                     'v': r.get('via'),
                      's': str(r.get('session_id'))[-6:] if r.get('session_id') else None,
                      'i': str(r.get('id'))[:8] if r.get('id') else None,
                      'dt': round((r.get('t') or 0) - base, 1)}
