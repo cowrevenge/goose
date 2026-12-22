@@ -208,6 +208,36 @@ def js_page_facts():
       const norm = (e) => ((e.getAttribute('aria-label') || e.title || e.innerText ||
                             e.getAttribute('data-testid') || e.type || '') + '').toLowerCase();
       const inComposer = (e) => !!e.closest('form');
+      // THE HIDDEN-TWIN RULE (see the note above the permission arms): this surface is mounted twice and the
+      // invisible search-overlay twin comes FIRST in DOM order, so querySelector hands back a node with no
+      // layout box. Only something that occupies pixels is 'on screen' to a person.
+      const laidOut = (e) => {
+        if (!e) return false;
+        const s = getComputedStyle(e);
+        const b = e.getBoundingClientRect();
+        return b.width > 2 && b.height > 2 && s.display !== 'none'
+            && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
+      };
+      const visibleLargest = (sel) => {
+        let best = null, area = -1;
+        for (const e of document.querySelectorAll(sel)) {
+          if (!laidOut(e)) continue;
+          const b = e.getBoundingClientRect();
+          const a = b.width * b.height;
+          if (a > area) { area = a; best = e; }
+        }
+        return best;
+      };
+      // Says so when the only matches are invisible, instead of returning null and letting the arm guess.
+      const twinDiag = (sel) => {
+        const all = Array.from(document.querySelectorAll(sel));
+        if (!all.length) return null;
+        const vis = all.filter(laidOut).length;
+        if (vis === all.length) return null;
+        return {found: all.length, visible: vis,
+                search_overlay_twin: !!document.querySelector('div.absolute.inset-0.hidden')};
+      };
+
       const buttons = Array.from(document.querySelectorAll('button,[role=button]')).map(t).filter(Boolean);
       const img = document.querySelector('[data-testid=image-model-picker]');
       const think = document.querySelector('[data-testid=thinking-picker]');
@@ -225,8 +255,9 @@ def js_page_facts():
         thinking_chip: think ? t(think) : null,
         // which profile the bar says is active. Asserted after a switch, because a menu item that
         // 'clicked' without changing the bar is the bug Shane hit (the GUI not sending the other model).
-        model_chip: (() => { const c = document.querySelector('[data-testid=web-model-chip]');
+        model_chip: (() => { const c = visibleLargest('[data-testid=web-model-chip]');
                              return c ? (c.innerText || '').trim() : null; })(),
+        model_chip_twins: twinDiag('[data-testid=web-model-chip]'),
         thinking_items: Array.from(document.querySelectorAll('[data-testid^=web-thinking-]'))
             .map((e) => e.getAttribute('data-testid')),
         loop_text: loop ? t(loop).slice(0, 40) : null,
@@ -638,7 +669,10 @@ JS_STATE = r"""(() => {
     image_disabled: !!(img && (img.getAttribute('data-disabled-by-admin') === 'true'
                                || img.getAttribute('aria-disabled') === 'true')),
     image_text: img ? t(img) : null,
-    chip: (() => { const c = document.querySelector('[data-testid=web-model-chip]');
+    chip: (() => { const laid=(e)=>{if(!e)return false;const s=getComputedStyle(e);const b=e.getBoundingClientRect();return b.width>2&&b.height>2&&s.display!=='none'&&s.visibility!=='hidden';};
+                   const cs = Array.from(document.querySelectorAll('[data-testid=web-model-chip]')).filter(laid);
+                   if (!cs.length) return null;
+                   const c = cs.sort((a, b) => { const A = a.getBoundingClientRect(), B = b.getBoundingClientRect(); return B.width * B.height - A.width * A.height; })[0];
                    return c ? t(c) : null; })(),
     chip_items: Array.from(document.querySelectorAll('[data-testid^=web-model-]'))
         .map(e => e.getAttribute('data-testid')).filter(x => x !== 'web-model-chip'),
@@ -911,9 +945,10 @@ def main():
         note('model-chip', chip.startswith('sg.gs/'), chip)
         # open it: Radix menus answer POINTER events, not a bare .click() (that produced items=[] and
         # nearly convinced me the chip was broken)
-        box = cdp.eval("""(() => {const c=document.querySelector('[data-testid=web-model-chip]');
-                          if(!c) return null; const b=c.getBoundingClientRect();
-                          return JSON.stringify({x:b.x+b.width/2, y:b.y+b.height/2});})()""")
+        box = cdp.eval("""(() => {const laid=(e)=>{if(!e)return false;const s=getComputedStyle(e);const b=e.getBoundingClientRect();return b.width>2&&b.height>2&&s.display!=='none'&&s.visibility!=='hidden';};
+                          const cs=Array.from(document.querySelectorAll('[data-testid=web-model-chip]')).filter(laid);if(!cs.length) return null;const c=cs.sort((a,b)=>{const A=a.getBoundingClientRect(),B=b.getBoundingClientRect();return B.width*B.height-A.width*A.height;})[0];
+                          const b=c.getBoundingClientRect();
+                          return JSON.stringify({x:b.x+b.width/2, y:b.y+b.height/2, total:cs.length});})()""")
         if box:
             pt = json.loads(box)
             for mtype in ('mousePressed', 'mouseReleased'):
@@ -2555,9 +2590,10 @@ def main():
         # answered the same question in one line, no reasoning block was rendered at all
         # (turn_run_groups=0) and the arm went red with nothing to measure. The profile chip answers
         # pointer events, like every other Radix surface here.
-        box = cdp.eval(r"""(() => {const c=document.querySelector('[data-testid=web-model-chip]');
-                          if(!c) return null; const b=c.getBoundingClientRect();
-                          return JSON.stringify({x:b.x+b.width/2, y:b.y+b.height/2});})()""")
+        box = cdp.eval(r"""(() => {const laid=(e)=>{if(!e)return false;const s=getComputedStyle(e);const b=e.getBoundingClientRect();return b.width>2&&b.height>2&&s.display!=='none'&&s.visibility!=='hidden';};
+                          const cs=Array.from(document.querySelectorAll('[data-testid=web-model-chip]')).filter(laid);if(!cs.length) return null;const c=cs.sort((a,b)=>{const A=a.getBoundingClientRect(),B=b.getBoundingClientRect();return B.width*B.height-A.width*A.height;})[0];
+                          const b=c.getBoundingClientRect();
+                          return JSON.stringify({x:b.x+b.width/2, y:b.y+b.height/2, total:cs.length});})()""")
         if box:
             pt = json.loads(box)
             for mtype in ('mousePressed', 'mouseReleased'):
@@ -3278,7 +3314,13 @@ def main():
                 mine = [r for r in prompts if r.get('session_id') == sid_send]
                 if mine:
                     prompts = mine
-            served = prompts[-1].get('profile') if prompts else None
+            named_prompts = [r for r in prompts if r.get('profile')]
+            served = named_prompts[-1].get('profile') if named_prompts else (
+                'no row named a profile' if prompts else None)
+            # which rows were available and what each could say - so a None here is traceable to a stamp that
+            # never had a profile to give, instead of being reported as a router that served 'None'.
+            served_seen = [(r.get('dir'), r.get('via'), r.get('profile_src'), bool(r.get('profile')))
+                           for r in prompts[-3:]]
             try:
                 homes = json.load(urllib.request.urlopen(
                     f'{a.gateway}/gateway/debug-homes?user=staff01', timeout=10)).get('profiles', {})
@@ -3289,7 +3331,7 @@ def main():
                                  'gateway_served': served, 'home': home.rsplit('/', 1)[-1]}
             print(f'  .. switch {want}: {switch_rows[want]}', flush=True)
             note(f'switch-{want}-answered', answered and not errored,
-                 f'selected={picked} error={errored} gateway_served={served} '
+                 f'selected={picked} error={errored} gateway_served={served} served_rows={served_seen} '
                  f'sid={sid_send or "(no id from the seam)"} '
                  f'rpc_rows_for_this_chat={len(prompts)} waited={int(time.time() - (deadline4 - (480 if want == "Deep" else 360)))}s')
             note(f'switch-{want}-routed-to-its-own-home',
@@ -3498,7 +3540,18 @@ def main():
                 mine = [r for r in rpc5 if r.get('user') == 'staff01'
                         and str(r.get('method', '')).endswith('session/prompt')
                         and r.get('session_id') == sid]
-                last = ((mine[-1].get('profile') if mine else 'no rows for this chat'), len(mine))
+                # A REPLY and a NOTIFICATION are not the prompt the router forwarded, and a stamp whose profile
+                # came from a URL without ?profile= carries None - which is a gap in MY reader, not a router
+                # that served 'None'. Believe a row that can be believed; keep the rest visible.
+                ask = [r for r in mine if r.get('dir') in (None, 'out')]
+                named = [r for r in (ask or mine) if r.get('profile')]
+                pick = (named or ask or mine)
+                prof = pick[-1].get('profile') if pick else 'no rows for this chat'
+                last = (prof, len(mine))
+                if want_profile is None or last[0] == want_profile:
+                    # what was ignored, and from which channel: (dir, profile_src) per row
+                    last = (prof, [('%s/%s' % (r.get('dir'), r.get('profile_src')), bool(r.get('profile')))
+                                   for r in mine[-4:]])
                 if want_profile is None or last[0] == want_profile:
                     return last
                 time.sleep(3)

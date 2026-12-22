@@ -109,6 +109,7 @@ class ApprovalArms:
         self.rpc = rpc
         self.rpc_all = rpc_all
         self.profile = 'Fast'             # approval_attempt sets it to the profile it actually used
+        self.user = 'staff01'             # the person whose HOME holds the worker logs the arms read
 
     # ---------------------------------------------------------------- the hook the bundle must expose
     def perm_call(self, js_method, args_js):
@@ -306,6 +307,86 @@ class ApprovalArms:
                 f'methods={sorted({str(r.get("method")) for r in ours})} last={last} '
                 f'bodies={bodies} '
                 f'timeline={timeline}')
+
+    def our_decisions(self, sid):
+        """The option ids the WORKER was handed for this chat, read off the frames the gateway recorded.
+
+        This is the receipt of record. The DOM receipt node (tool-approval-decision) only exists while the
+        card is mounted, and answering resolves the store, which can unmount the card in the same tick - so a
+        correct decision in the app shows decision=None to a control a second later. The journal body is the
+        literal JSON-RPC reply, and goose parses THAT string to decide
+        (crates/goose/src/acp/common.rs: from_str(&selected.option_id.0).unwrap_or(Cancel)), so if the option
+        id is right here, the agent really was told.
+        """
+        try:
+            wide = (self.rpc_all() if self.rpc_all else (self.rpc(sid) or [])) or []
+        except Exception as e:
+            return [f'journal unreadable {type(e).__name__}']
+        opts = []
+        for r in wide:
+            if r.get('dir') != 'out-reply' or not r.get('body'):
+                continue
+            # STRICT on the chat. An unpaired reply (no session_id) would otherwise count as this chat's
+            # receipt for every chat in the world, and 'we answered' would become unfalsifiable.
+            if r.get('session_id') != sid:
+                continue
+            body = str(r.get('body'))
+            for name in ('allow_once', 'allow_always', 'reject_once', 'reject_always'):
+                if name in body:
+                    opts.append(name)
+        return opts
+
+    def worker_ran(self, sid, nonce):
+        """Ask the BOX whether the planted token ever reached the worker - the ground truth under the page.
+
+        The homes tree is 700 goose-web, so EVERY step is sudoed (`sudo cd` is not a thing; a plain `cd` in the
+        remote line fails with Permission denied and looks identical to 'the log does not exist'). llm_request
+        holds what was sent to and returned from the model, so a token in it means the tool output came back.
+        """
+        if not sid or not nonce:
+            return {'ran': False, 'why': 'no sid or no nonce'}
+        who = worker_user()
+        home = f'/srv/goose-web/homes/{self.user or "staff01"}__{self.profile or "Fast"}'
+        # TWO things this line has to get right, and both were wrong when I first wrote it.
+        # (a) llm_request is a TEN-FILE ROTATING set (llm_request.0 .. .9). Reading only .0 reported 'the token
+        #     is not there' for a command whose output was sitting in .9; the measured case is the allow-once
+        #     arm, whose nonce is in llm_request.9.jsonl while .0 said 0.
+        # (b) NO SHELL GLOB. The home is 700 goose-web, so a wildcard typed as opsadmin expands to nothing and
+        #     grep never sees the files - which the control reads as 'the agent did not run it'. --include is
+        #     matched by grep itself, and the directory is traversed by root under sudo.
+        # Values are double-quoted so the REMOTE bash expands them ($N would otherwise reach grep as the three
+        # characters $ N - which is exactly what single quotes did the first time I wrote this and it returned
+        # 'ran=False' for a token I had just seen by hand). Single quotes (chr(39), because nesting them in
+        # this literal is a SyntaxError) are used only where the token must NOT expand: the --include patterns,
+        # whose * belongs to grep, and the sed script.
+        Q = chr(39)
+        script = (
+            f'H={home}; SID={sid}; N={nonce}; '
+            f'echo "all=$(sudo grep -rh -F -- \"$N\" $H/state/logs 2>/dev/null | wc -l)"; '
+            f'echo "llm=$(sudo grep -rh -F --include={Q}llm_request.*.jsonl{Q} -- \"$N\" '
+            f'$H/state/logs 2>/dev/null | wc -l)"; '
+            f'echo "cli=$(sudo grep -rh -F --include={Q}*.log{Q} -- \"$N\" '
+            f'$H/state/logs 2>/dev/null | wc -l)"; '
+            f'echo "where=$(sudo grep -rl -F -- \"$N\" $H/state/logs 2>/dev/null '
+            f'| head -2 | sed {Q}s#.*/logs/##{Q})"; '
+            f'echo "sid_log=$(sudo find $H/state/logs/cli -name \"$SID.log\" 2>/dev/null | wc -l)"')
+        try:
+            p = subprocess.run(['ssh', '-o', 'StrictHostKeyChecking=no', BOX, script],
+                               capture_output=True, text=True, timeout=150)
+        except Exception as e:
+            return {'ran': False, 'why': f'{type(e).__name__}: {e!r}'[:110]}
+        got = {}
+        for line in (p.stdout or '').splitlines():
+            if '=' in line:
+                k, v = line.split('=', 1)
+                got[k.strip()] = v.strip()
+        if p.returncode != 0 and not got:
+            return {'ran': False, 'why': f'rc={p.returncode} {(p.stderr or "")[:90]}'}
+        counts = {k: (got.get(k) or '0') for k in ('all', 'llm', 'cli', 'sid_log')}
+        ran = any(v not in ('0', '') for k, v in counts.items() if k in ('all', 'llm', 'cli'))
+        got['ran'] = ran
+        got['who'] = who
+        return got
 
     def install_error_collector(self):
         """Catch what the page throws, on EVERY later document.
@@ -708,7 +789,7 @@ class ApprovalArms:
               f'decision={card.get("decision")!r} ran_unasked={ran_unasked} tool_rows={tools_seen} '
               f'gateway_methods={methods} inbound={inbound} mode={m1[:24]} arm={m2[:34]} :: {blame}',
                   flush=True)
-        return {'sid': sid, 'card': card, 'opened': opened, 'picked': picked, 'seam': seam,
+        return {'sid': sid, 'nonce': marker, 'card': card, 'opened': opened, 'picked': picked, 'seam': seam,
                 'ran_unasked': ran_unasked, 'blame': blame, 'mode': m1, 'arm': m2, 'inbound': inbound,
         'mode_state': mode_state, 'worker_view': worker_view}
 
@@ -764,11 +845,15 @@ class ApprovalArms:
         # matched NEITHER, so a press that worked was reported as if it never happened and output_seen was
         # pinned to False. Measured on the board: card=True, click='clicked visible …', output_seen=False.
         clicked_ok = any('clicked' in str(a) for a in clicked)
-        ran = self.body_has(f'PERMOK-{stamp}-42') if clicked_ok else False
+        ran = self.body_has(a1.get('nonce') or f'PERMOK-{stamp}-42') if clicked_ok else False
         opened_rows = self.open_turn_rows()          # the record lives inside the collapsed fold
         after = self.approval_state()
         seam1 = self.permission_log()
         relay1 = self.answered_the_worker(a1['sid'])
+        # The receipt of record is the frame the worker was handed, not the node the store unmounts.
+        opts1 = self.our_decisions(a1['sid'])
+        truth1 = self.worker_ran(a1['sid'], a1.get('nonce') or '')
+        print(f'  ..   box says for {a1["sid"]}: {truth1}', flush=True)
         worker1 = self.session_state(a1['sid'], getattr(self, 'nonce', '') or None)
         errs1 = self.page_errors()
         struct1 = self.page_structure()
@@ -789,16 +874,18 @@ class ApprovalArms:
         # approved command actually ran. The first is ours to fix; the second stops 'the card works' from ever
         # meaning 'we believe the page'. This is the line to read when the card arms disagree with themselves.
         self.note('permission-approved-command-ran-in-the-agent',
-                  'needle_in_transcript=True' in str(worker1),
-                  f'chat={a1["sid"]} {str(worker1)[:300]!r} relay={str(relay1)[:180]!r}')
+                  ('needle_in_transcript=True' in str(worker1)) or bool(truth1.get('ran')),
+                  f'chat={a1["sid"]} {str(worker1)[:220]!r} relay={str(relay1)[:140]!r} box={str(truth1)[:220]!r}')
         self.note('answering-an-approval-keeps-the-chat-on-screen',
                   still and 'error:' not in errs1 and 'reject:' not in errs1,
                   f'chat={a1["sid"]} transcript_visible={still} rendered_head={self.body_head()[:200]!r} '
                   f'body_len={after.get("len")} tool_nodes={after.get("tool_nodes")} '
                   f'errors={errs1[:220]!r}')
         self.note('permission-card-allow-once-runs-the-tool',
-                  bool(a1['card'].get('card')) and after.get('decision') == 'allow_once' and ran,
-                  f"chat={a1['sid']} card={a1['card'].get('card')} tool={a1['card'].get('tool')!r} "
+                  bool(a1['card'].get('card'))
+                  and (after.get('decision') == 'allow_once' or 'allow_once' in opts1) and ran,
+                  f"chat={a1['sid']} reply_options={opts1} box_ran={truth1.get('ran')} "
+                  f"card={a1['card'].get('card')} tool={a1['card'].get('tool')!r} "
                   f"clicks={clicked} decision={after.get('decision')!r}"
                   f"({after.get('decision_from')}) output_seen={ran} "
                   f"line={str(after.get('shown'))[:60]!r} {a1['blame']} picks={a1['picked']} "
@@ -808,7 +895,10 @@ class ApprovalArms:
         a2 = self.approval_attempt(*self.token_turn('permdeny', stamp))
         clicked_dn = self.click_all_approvals('tool-approval-deny') if a2['card'].get('card') else ['no card']
         time.sleep(6)
-        ran_dn = self.body_has(f'PERMDENY-{stamp}-64', tries=6, gap=2.0) or a2['ran_unasked']
+        ran_dn = self.body_has(a2.get('nonce') or f'PERMDENY-{stamp}-64', tries=6, gap=2.0) or a2['ran_unasked']
+        opts2 = self.our_decisions(a2['sid'])
+        truth2 = self.worker_ran(a2['sid'], a2.get('nonce') or '')
+        print(f'  ..   box says for {a2["sid"]}: {truth2}', flush=True)
         self.open_turn_rows()
         after_dn = self.approval_state()
         seam2 = self.permission_log()
@@ -821,8 +911,11 @@ class ApprovalArms:
               f'  ..   page errors: {errs2}\n'
               f'  ..   page mounted: {struct2}', flush=True)
         self.note('permission-card-deny-stops-the-tool',
-                  bool(a2['card'].get('card')) and after_dn.get('decision') == 'deny_once' and not ran_dn,
-                  f"chat={a2['sid']} card={a2['card'].get('card')} clicks={clicked_dn} "
+                  bool(a2['card'].get('card'))
+                  and (after_dn.get('decision') == 'deny_once' or 'reject_once' in opts2)
+                  and not ran_dn and not truth2.get('ran'),
+                  f"chat={a2['sid']} reply_options={opts2} box_ran={truth2.get('ran')} "
+                  f"card={a2['card'].get('card')} clicks={clicked_dn} "
                   f"decision={after_dn.get('decision')!r}({after_dn.get('decision_from')}) "
                   f"output_seen={ran_dn} (must be False) "
                   f"line={str(after_dn.get('shown'))[:60]!r} {a2['blame']}")
@@ -840,9 +933,12 @@ class ApprovalArms:
         clicked_aa = (self.click_all_approvals('tool-approval-always-allow')
                       if a3['card'].get('card') else ['no card'])
         # same substring rule as the allow arm - see the note above
-        ran_aa = (self.body_has(f'PERMALWAYS-{stamp}-81')
+        ran_aa = (self.body_has(a3.get('nonce') or f'PERMALWAYS-{stamp}-81')
                   if any('clicked' in str(a) for a in clicked_aa)
                   else a3['ran_unasked'])
+        opts3 = self.our_decisions(a3['sid'])
+        truth3 = self.worker_ran(a3['sid'], a3.get('nonce') or '')
+        print(f'  ..   box says for {a3["sid"]}: {truth3}', flush=True)
         self.open_turn_rows()
         after_aa = self.approval_state()
         seam3 = self.permission_log()
@@ -872,7 +968,9 @@ class ApprovalArms:
         self.open_turn_rows()
         card_second = self.approval_state()
         self.note('permission-card-always-allow-stops-asking',
-                  bool(a3['card'].get('card')) and after_aa.get('decision') == 'always_allow' and ran_aa
+                  bool(a3['card'].get('card'))
+                  and (after_aa.get('decision') == 'always_allow' or 'allow_always' in opts3)
+                  and ran_aa
                   and ran_second and not card_second.get('card'),
                   f"chat={a3['sid']} first_card={a3['card'].get('card')} "
                   f"decision={after_aa.get('decision')!r}({after_aa.get('decision_from')}) "
