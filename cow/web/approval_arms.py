@@ -307,7 +307,18 @@ class ApprovalArms:
         # arming a tool and switching mode only takes effect for the NEXT session. Reload the page: it
         # re-handshakes, and the first chat after this is created on a session that reads approve.
         reloaded = 'unknown'
+        # self.home is set by run_all(base); a driver that calls THIS method directly (tools/permission_probe.py
+        # --permission-only) used to crash here with AttributeError and the arm then told me the product was
+        # broken. Ask the page where it is instead - it is the same URL either way, and a control that cannot
+        # navigate says so rather than inventing a defect.
+        if not getattr(self, 'home', ''):
+            try:
+                self.home = str(self.cdp.eval('(() => location.origin + location.pathname)()') or '')
+            except Exception:
+                self.home = ''
         try:
+            if not self.home:
+                raise RuntimeError('no home to navigate to')
             self.cdp.send('Page.navigate', {'url': 'about:blank'})
             time.sleep(1)
             self.cdp.send('Page.navigate', {'url': self.home})
