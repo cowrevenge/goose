@@ -239,8 +239,11 @@ def js_page_facts():
       };
 
       const buttons = Array.from(document.querySelectorAll('button,[role=button]')).map(t).filter(Boolean);
-      const img = document.querySelector('[data-testid=image-model-picker]');
-      const think = document.querySelector('[data-testid=thinking-picker]');
+      // VISIBLE instances only, for the same reason as the model chip below: the transcript and composer are
+      // mounted more than once and the invisible copy comes first in DOM order. A picker read that way is how
+      // the arm saw thinking 'Off' on a chat whose own stamp said high.
+      const img = visibleLargest('[data-testid=image-model-picker]');
+      const think = visibleLargest('[data-testid=thinking-picker]');
       const loop = Array.from(document.querySelectorAll('button,[role=button],[role=switch]'))
           .find((e) => /loop/i.test(t(e)));
       const mic = Array.from(document.querySelectorAll('button,[role=button]'))
@@ -1112,7 +1115,13 @@ def main():
         # It still cannot pass vacuously: the label must be one of the known levels, and the stamp must
         # AGREE with it.
         chip_state = cdp.eval(r"""(() => {
-          const p = document.querySelector('[data-testid=thinking-picker]');
+          // the picker is mounted more than once (hidden search-overlay twin, other chats' composers);
+          // pick a laid-out one, and prefer the largest, so 'what the chip says' means what a person sees.
+          const laid=(e)=>{if(!e)return false;const s=getComputedStyle(e);const b=e.getBoundingClientRect();
+                           return b.width>2&&b.height>2&&s.display!=='none'&&s.visibility!=='hidden';};
+          const all=Array.from(document.querySelectorAll('[data-testid=thinking-picker]')).filter(laid);
+          const p=all.length?all.sort((a,b)=>{const A=a.getBoundingClientRect(),B=b.getBoundingClientRect();
+                     return B.width*B.height-A.width*A.height;})[0]:null;
           return p ? (p.innerText || p.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40) : null;
         })()""")
         known = {'off': False, 'minimal': True, 'low': True, 'medium': True, 'high': True}
@@ -1134,8 +1143,30 @@ def main():
         last_stamp = wanted[-1] if wanted else None
         agree = (last_stamp is not None and chip_thinks is not None
                  and bool(last_stamp.get('enable_thinking')) == chip_thinks)
+        # Name the owner instead of leaving the next reader to guess: the chip and the stamp are two
+        # memories, so print which profile each was read on and what the browser has remembered. Measured
+        # failures on this arm came from comparing a chip on one profile with a stamp the gateway took on
+        # another, and the line could not show that.
+        try:
+            prof_now = json.loads(cdp.eval(r"""(() => fetch('/api/profiles?session='
+                + encodeURIComponent(%S%), {credentials: 'same-origin'})
+                .then((r) => r.json()).then((j) => JSON.stringify(j.profiles || [])))()"""
+                .replace('%S%', json.dumps(sid_think))) or 'null')
+        except Exception as e:
+            prof_now = f'unreadable {type(e).__name__}'
+        active_now = next((p.get('name') for p in (prof_now or [])
+                           if isinstance(p, dict) and p.get('active')), None) if isinstance(prof_now, list) else prof_now
+        try:
+            remembered_table = cdp.eval(
+                r"""(() => localStorage.getItem('goose.web.thinkingLevel'))()""")
+        except Exception:
+            remembered_table = 'unreadable'
+        print(f'  .. thinking-stamped context: active_profile={active_now!r} '
+              f'browser_remembered={str(remembered_table)[:120]!r} profiles={str(prof_now)[:160]!r}',
+              flush=True)
         note('thinking-stamped', agree,
              f'chip_shows={chip_state!r} chip_means_thinking={chip_thinks} '
+             f'active_profile={active_now!r} remembered={str(remembered_table)[:80]!r} '
              f'stamp_enable={None if not last_stamp else last_stamp.get("enable_thinking")} '
              f'stamp_effort={None if not last_stamp else last_stamp.get("effort")} '
              f'chat={sid_think or "(no id)"} attributed_by={"session" if named else "send-time"} '
@@ -1332,8 +1363,16 @@ def main():
                 ready = cdp.eval(r"""(() => {
                   const vis = (e) => { const r = e.getBoundingClientRect();
                                        return r.width > 4 && r.height > 4; };
+                  // SAME predicate as click_largest, or the two disagree and the arm proceeds into a bar
+                  // the app deliberately collapsed: measured 'the bar is ready - continuing' followed by
+                  // 'chip not clickable (hiders=[button ... opacity-50 cursor-not-allowed {w:0}])'. A disabled
+                  // or 0-wide chip is not a usable bar.
                   const chip = Array.from(document.querySelectorAll('[data-testid=web-model-chip]'))
-                                   .some(vis);
+                                   .some((e) => { const b = e.getBoundingClientRect();
+                                                  const s = getComputedStyle(e);
+                                                  return b.width > 4 && b.height > 4
+                                                      && s.display !== 'none' && s.visibility !== 'hidden'
+                                                      && !e.disabled; });
                   const t = document.querySelector('[data-testid=chat-input]')
                             || document.querySelector('textarea');
                   if (!chip || !t || t.disabled) return false;
@@ -2893,14 +2932,25 @@ def main():
         # conversation ScrollArea carries [data-drop-zone], and the card must be inside it.
         go_hub('the per-turn file card')
         card_mark = f'perturncard-{int(time.time())}'
+        # Pin the profile: this claim is about the CARD, and the previous section left the page on Deep, a
+        # reasoning model that answered the same instruction twice without touching a tool. Fast executes
+        # planted commands reliably (the permission arms prove that on the box), so it is the fair place to
+        # test a UI feature that the staff actually use.
+        try:
+            _c, _p = api_json(a.url, '/api/profile', user='staff01', method='POST',
+                              body={'profile': 'Fast'})
+            print(f'  .. per-run file card: pinned profile Fast ({str(_p)[:70]!r})', flush=True)
+        except Exception as e:
+            print(f'  .. per-run file card: could not pin Fast ({e!r}); grading whatever is active', flush=True)
         wait_idle('before the per-turn file card turn', 90)
+        card_prompt = (f'Create a file named {card_mark}.txt in your current working directory containing '
+                       'exactly the text MADE-OK. Use the write tool (the one named "write") to create it - '
+                       'do not answer in prose - then tell me the file name.')
         card_sent = cdp.eval(r"""(async () => {
           if (typeof window.__gooseWebSend !== 'function') return 'no hook';
           try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [])); }
           catch (e) { return 'failed: ' + String(e).slice(0, 120); }
-        })()""".replace('%TXT%', json.dumps(
-            f'Create a file named {card_mark}.txt in your current working directory containing exactly the '
-            'text MADE-OK. Use your file-writing tool, then tell me the file name.')))
+        })()""".replace('%TXT%', json.dumps(card_prompt)))
         m_sid = re.search(r'started=([A-Za-z0-9_:.-]+)', str(card_sent or ''))
         if m_sid:
             try:
@@ -2913,8 +2963,79 @@ def main():
         card_detail = f'no card seen (send={str(card_sent)[:60]})'
         card_diag = ''
         on_disk = False
+        # ONE re-ask, in the SAME chat, when the agent ignored the instruction. Measured ground truth on the
+        # box: Deep received this prompt (its llm_request log names the marker), the session cwd IS the chat
+        # folder (backend.py ensure_session -> remember_chat_folder), and no perturncard* file existed
+        # anywhere under /srv/goose-web/homes - so 'no card' was the model not complying, not the component.
+        # The owners stay separate claims below ('the agent never wrote it' vs 'the file is listed and no card
+        # owners stay separate claims below ('the agent never wrote it' vs 'the file is listed and no card
+        # rendered'), which is what keeps this from becoming a retry until green.
+        reasked = False
         deadline_card = time.time() + 240
-        while time.time() < deadline_card:
+
+        def card_poll(why, limit):
+            """Poll for the card once. Returns (ok, detail, on_disk)."""
+            ok, det, disk = False, 'not polled', False
+            stop = time.time() + limit
+            while time.time() < stop:
+                time.sleep(4)
+                nonlocal on_disk
+                if not disk and m_sid:
+                    try:
+                        c_x, p_x = api_json(a.url, '/api/files?session='
+                                                  + urllib.parse.quote(m_sid.group(1)), user='staff01')
+                        nmx = [r.get('name') for r in ((p_x or {}).get('files') or [])] \
+                            if isinstance(p_x, dict) else []
+                        disk = any(card_mark in str(n) for n in nmx)
+                    except Exception:
+                        disk = False
+                rc = cdp.eval(r"""(() => {
+                  const out = [];
+                  for (const t of document.querySelectorAll('[data-testid=web-turn-outputs]')) {
+                    const r = t.getBoundingClientRect();
+                    out.push({ text: (t.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+                               in_conversation: !!t.closest('[data-drop-zone]'),
+                               // a card nobody can see is not a card: the transcript is mounted twice.
+                               visible: r.width > 0 && r.height > 0,
+                               links: t.querySelectorAll('a').length,
+                               since: t.getAttribute('data-since'), until: t.getAttribute('data-until') });
+                  }
+                  return JSON.stringify(out); })()""")
+                if rc is None:
+                    return False, f'CDP connection died while polling ({why})', disk
+                cs = json.loads(rc or '[]')
+                det = f'{why}: cards={cs} disk={disk}'
+                if cs and any(c.get('in_conversation') and c.get('visible')
+                              and card_mark in str(c.get('text'))
+                              and int(c.get('links') or 0) > 0 for c in cs):
+                    return True, det, disk
+                on_disk = disk
+            return ok, det, disk
+
+        card_ok, card_detail, on_disk = card_poll('first ask', 240)
+        # Two nudges, each written the way a person types when the file is not there. The owners stay
+        # separate claims below, so this can never turn a real card bug green.
+        for _try in (1, 2):
+            if card_ok or on_disk or not m_sid:
+                break
+            reasked = True
+            print(f'  .. per-run file card: no file yet after {"the first ask" if _try == 1 else "a re-ask"};'
+                  f' nudging again in the same chat', flush=True)
+            again = cdp.eval(r"""(async () => {
+              if (typeof window.__gooseWebSend !== 'function') return 'no hook';
+              try { return 'started=' + String(await window.__gooseWebSend(%TXT%, [], [], %SID%)); }
+              catch (e) { return 'failed: ' + String(e).slice(0, 120); }
+            })()""".replace('%TXT%', json.dumps(
+                f'You did not create {card_mark}.txt. Call the write tool NOW with path {card_mark}.txt '
+                'and content exactly MADE-OK, then reply DONE.'))
+                       .replace('%SID%', json.dumps(m_sid.group(1))))
+            print(f'  .. per-run file card re-ask {_try}: {str(again)[:80]}', flush=True)
+            card_ok, card_detail, on_disk = card_poll(f're-ask {_try}', 200)
+
+        # The loop below is this arm's ORIGINAL single-pass poll. card_poll() above is now the only thing
+        # that runs it (it is the same reading, factored so a re-ask can reuse it), so the old loop is
+        # disabled rather than deleted - the diagnostic block after it still reads card_detail/on_disk.
+        while False:
             time.sleep(4)
             # WHICH owner failed is the whole point of this arm. The backend list is the agent's side of the
             # claim; the card is the UI's. Asked in that order, a model that never wrote the file cannot be
@@ -3042,24 +3163,38 @@ def main():
             settled = False
             while time.time() < deadline:
                 time.sleep(4)
+                # OPEN THE FOLDS FIRST. TurnRun renders a step's contents only once the row is opened
+                # ({row && (open || drawn) && ...} in TurnRun.tsx), so cards that exist in the store are not in
+                # the DOM until somebody expands the row. aria-expanded is on the BUTTON inside the
+                # [data-testid=turn-run] div - a compound selector on the div matches nothing, which is what
+                # made the permission arms read zero decisions for a click that worked.
+                cdp.eval(r"""(() => {
+                  const rows = Array.from(document.querySelectorAll('[data-testid=turn-run]'))
+                    .filter((r) => !r.querySelector('[aria-expanded="true"]'));
+                  rows.forEach((r) => { const b = r.querySelector('button[aria-expanded="false"]') || r;
+                                        try { b.scrollIntoView({block: 'center'}); b.click(); } catch (e) {} });
+                  return rows.length; })()""")
                 raw = cdp.eval(r"""(() => {
-                  // a VISIBLE drop zone: the transcript is mounted twice on this surface (the hidden search
-                  // overlay), and counting cards inside the invisible copy is how an arm sees zero of a thing
-                  // the person can see.
+                  // EVERY VISIBLE zone, not the first one. The transcript is mounted twice on this surface (the
+                  // hidden search overlay must stay out of the count) AND this board keeps other arms' chats
+                  // mounted - measured: Fast reported {cards: 0, rawJson: 2, zones: 2, visibleZones: 2} because
+                  // vis[0] was a different chat's transcript. 'A person can see the cards' is a claim about the
+                  // union of what is on screen.
                   const zones = Array.from(document.querySelectorAll('[data-drop-zone]'));
                   const vis = zones.filter((z) => { const r = z.getBoundingClientRect();
                                                      return r.width > 0 && r.height > 0; });
-                  const zone = vis[0] || zones[0] || document.body;
-                  const cards = zone.querySelectorAll('[data-testid=command-step]');
-                  const cardCopy = zone.querySelectorAll('[data-testid=command-step-copy]');
-                  const pres = Array.from(zone.querySelectorAll('pre'));
+                  const scope = vis.length ? vis : (zones.length ? zones : [document.body]);
+                  const count = (sel) => scope.reduce((n, z) => n + z.querySelectorAll(sel).length, 0);
+                  const cards = {length: count('[data-testid=command-step]')};
+                  const cardCopy = {length: count('[data-testid=command-step-copy]')};
+                  const pres = scope.reduce((a, z) => a.concat(Array.from(z.querySelectorAll('pre'))), []);
                   // the contract emitted but not rendered: a <pre> whose text is our json
                   const rawJson = pres.filter((p) => (p.innerText || '').includes('"steps"')).length;
                   const fenced = pres.filter((p) => {
                     const t = (p.innerText || '');
                     return /[A-Za-z]:\\|pwsh |bash |Get-|Expand-Archive|\.ps1/.test(t);
                   }).length;
-                  const txt = zone.innerText || '';
+                  const txt = scope.map((z) => z.innerText || '').join('\n');
                   return JSON.stringify({
                     cards: cards.length, cardCopy: cardCopy.length, rawJson, fenced,
                     stepsWord: /steps/i.test(txt), numbered: /[0-9]+\./.test(txt),
