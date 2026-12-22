@@ -48,6 +48,10 @@ To fetch it once (nodejs.org rejects `irm`, so use `curl.exe`):
 curl.exe -L -o "$env:TEMP\node24.zip" https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip; Expand-Archive "$env:TEMP\node24.zip" C:\tools -Force
 ```
 
+`.nvmrc` pins the same version (`24.22.3`). Before building, run the preflight (`.\cow\check.ps1`);
+it fails fast on UI typecheck/ESLint/i18n, Prettier formatting and `cargo fmt` drift. Add `-Full`
+to also run the UI tests and clippy. Linux has the matching `cow/linux/check.sh` (`--full`).
+
 1. `Unblock-File .\cow\cow-goose.ps1` (only needed if the script came from a download)
 2. `.\cow\cow-goose.ps1 build` compiles the backend (`goose.exe`) from this checkout and builds the
    desktop UI. Same toolchain as upstream's Windows bundle

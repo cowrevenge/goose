@@ -70,8 +70,8 @@ right, so only `test` was broken, which is how it survived this long. `d879226a1
 ## Still to do before this is called shipped
 
 - [ ] Windows: `.\cow\cow-goose.ps1 build` green, then install (he runs installs).
-- [ ] Linux: `cow/linux/cow-goose.sh` still hardcodes `cow/upgrade-1.62.0` in `sync_repo`/clone - it
-      needs a `BRANCH` variable before a 1.63.0 deb can be built.
+- [x] Linux: `cow/linux/cow-goose.sh` defaults to `cow/upgrade-1.63.0`, and `sync_repo` refuses to
+      discard dirty or unpushed work unless `COW_SYNC_FORCE=1` (2026-12-23).
 - [ ] Re-publish the `linux-build` release assets from this branch, and move the README Downloads
       block to 1.63.0.
 - [ ] `goose-binary` npm packages and the desktop `package.json` versions are upstream's 1.63.0.

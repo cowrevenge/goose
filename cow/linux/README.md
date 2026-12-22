@@ -17,6 +17,9 @@ Termux/musl note) and the [`justfile`](../justfile) (`just release-binary`, `jus
 `make-deb.sh` fails the build if it is missing, and if `Depends` loses `maim/scrot/grim`. Verified on
 the published file - `grep -a -c screen_shot.py` on the bundled `goose` returns 3.)
 
+Before building, run `cow/linux/check.sh` (add `--full` for tests and clippy): it runs the UI
+lint/i18n/Prettier checks and `cargo fmt --check` and fails fast.
+
 ## 1. Install the app on Linux
 
 Our fork already carries the Linux packaging - it is not something to invent:

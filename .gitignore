@@ -103,3 +103,12 @@ live-in-desktop-design
 # cow/web run_ctl detaches a control so a 12-minute run survives the 298 s shell cap; these are its scratch
 cow/web/run_ctl.pid
 cow/web/run_ctl.log
+
+# Local edit backups (cow/web tools write *.bakNNN / *.preNNN / *.sabNNN beside files)
+*.bak
+*.bak[0-9]*
+*.pre[0-9]*
+*.sab[0-9]*
+
+# Test/scratch output
+ui/desktop/.vitest/
