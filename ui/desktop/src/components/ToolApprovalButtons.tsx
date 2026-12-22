@@ -153,7 +153,8 @@ export default function ToolApprovalButtons({ data }: { data: ToolApprovalData }
       // translated (this card is on all three surfaces, and 'allowed' vs 'allowed once' is not a
       // difference a person notices but it is the whole difference for Allow once vs Always allow).
       <p className="text-sm text-muted-foreground mt-2"
-         data-testid="tool-approval-decision" data-decision={decision} data-tool={toolName}>
+         data-testid="tool-approval-decision" data-decision={decision} data-tool={toolName}
+         data-tool-call-id={id}>
         {toolName} - {statusMessages[decision]}
       </p>
     );
@@ -162,7 +163,7 @@ export default function ToolApprovalButtons({ data }: { data: ToolApprovalData }
   return (
     <>
       <div className="flex items-center gap-2 mt-2"
-           data-testid="tool-approval-buttons" data-tool={toolName}>
+           data-testid="tool-approval-buttons" data-tool={toolName} data-tool-call-id={id}>
         <Button
           className="rounded-full"
           variant="secondary"

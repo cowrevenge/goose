@@ -104,7 +104,17 @@ export function resolveAcpPermissionRequest(
   }
   const response = permissionResponseForAction(hit[0].request, action);
   pendingRequests.delete(key);
-  notePermission(`answered ${toolCallId} ${action}: ${list.length} copy/copies resolved`);
+  // Print WHAT WE SENT. The worker turns a permission answer into a decision by parsing the option id STRING
+  // (crates/goose/src/acp/common.rs: PermissionDecision::from_str(...).unwrap_or(Cancel)), so a response that
+  // is a cancellation - or carries an id it never offered - reads as 'no' and the approved command is skipped
+  // while every screen on our side says 'answered'. That is the one fact the arms could not see.
+  const offered = (hit[0].request.options || []).map((o) => `${o.optionId}/${o.kind}`);
+  const sentOutcome = (response as { outcome?: { outcome?: string; optionId?: string } }).outcome;
+  notePermission(
+    `answered ${toolCallId} ${action}: ${list.length} copy/copies resolved `
+    + `sent=${sentOutcome?.outcome === 'selected' ? 'selected:' + String(sentOutcome?.optionId) : 'CANCELLED'} `
+    + `offered=[${offered.join(', ')}]`
+  );
   // Everything below can throw, and the caller's `catch` only does console.error - which on the box meant a
   // press that the seam recorded as 'answered', the card that never changed, and a tool that never ran, with
   // no trace of which of the two steps failed. Record the step and the error, then rethrow so behaviour is

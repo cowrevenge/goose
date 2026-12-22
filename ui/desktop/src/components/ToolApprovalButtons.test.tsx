@@ -253,8 +253,20 @@ describe('ToolApprovalButtons', () => {
       await userEvent.click(screen.getByTestId('tool-approval-deny'));
       rerender(<ToolApprovalButtons data={data} />);
       expect(screen.queryByTestId('tool-approval-buttons')).toBeNull();
-      expect(screen.getByTestId('tool-approval-decision').getAttribute('data-decision'))
-        .toBe('deny_once');
+      const decided = screen.getByTestId('tool-approval-decision');
+      expect(decided.getAttribute('data-decision')).toBe('deny_once');
+      // The control binds a card to the permission module's own log by this id; without it, 'the agent asked
+      // twice and we answered once' and 'the second ask never got a card' are the same sentence on the box.
+      expect(decided.getAttribute('data-tool-call-id')).toBe(data.id);
+    });
+
+    it('binds an UNANSWERED card to the permission log by its call id', () => {
+      // The seam keys its rows on the tool call id; the card must carry the same one or the control cannot
+      // say which ask this card is, and the two failure stories collapse into one.
+      const data = freshData();
+      renderWithIntl(<ToolApprovalButtons data={data} />);
+      expect(screen.getByTestId('tool-approval-buttons').getAttribute('data-tool-call-id'))
+        .toBe(data.id);
     });
 
     it('a press that blew up says so instead of leaving a dead card', async () => {

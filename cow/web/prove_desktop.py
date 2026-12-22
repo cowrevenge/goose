@@ -3645,17 +3645,22 @@ def main():
         # be pressed - and a 4-minute driver that duplicates them is how a claim goes stale unnoticed.
         from approval_arms import ApprovalArms
 
-        def rpc_rows(sid):
+        def journal():
             try:
-                rpc9 = json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10))
+                return json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10)) or []
             except Exception:
                 return []
-            return [r for r in rpc9 if r.get('user') == 'staff01' and r.get('session_id') == sid]
+
+        def rpc_rows(sid):
+            return [r for r in journal() if r.get('user') == 'staff01' and r.get('session_id') == sid]
 
         ApprovalArms(cdp=cdp, note=note, start_turn=start_tool_turn,
                      open_chat=open_chat_page,
                      click=lambda sel, lbl: cdp_click(cdp, sel, lbl),
-                     wait_hook=snap_the_wait, rpc=rpc_rows).run_all(a.base)
+                     wait_hook=snap_the_wait, rpc=rpc_rows,
+                     # unfiltered: a reply the gateway could not pair carries no sessionId, and the filtered
+                     # view drops exactly the rows that would prove the page answered twice.
+                     rpc_all=lambda: [r for r in journal() if r.get('user') == 'staff01']).run_all(a.base)
         shot = cdp.send('Page.captureScreenshot', {'format': 'png'})
         with open(a.out, 'wb') as fh:
             fh.write(base64.b64decode(shot['data']))

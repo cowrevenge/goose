@@ -339,6 +339,12 @@ describe('a deny must not fall through to an allow option', () => {
     // 'cancelled' is the safe answer for a denial we cannot map; 'selected: allow_once' is the bug.
     expect(response.outcome.outcome).toBe('cancelled');
     expect((response.outcome as { optionId?: string }).optionId).not.toBe('allow_once');
+    // and the seam says so, because a cancellation is precisely the answer that skips a command while the
+    // screen still reads 'answered'.
+    const answered = acpPermissionLog('tool-d1')
+      .map((r) => r.why).find((w) => w.startsWith('answered tool-d1')) || '';
+    expect(answered).toContain('sent=CANCELLED');
+    expect(answered).toContain('offered=[allow_once/undefined, allow_always/undefined]');
   });
 
   it('still selects the reject option when the agent does offer one', async () => {
@@ -377,6 +383,12 @@ describe('a deny must not fall through to an allow option', () => {
     const why = acpPermissionLog('tool-seam-1').map((r) => r.why);
     expect(why.some((w) => w.startsWith('asked tool-seam-1'))).toBe(true);
     expect(why.some((w) => w.startsWith('answered tool-seam-1'))).toBe(true);
+    // the response we hand the worker is the whole claim: goose parses the option id STRING
+    // (PermissionDecision::from_str(...).unwrap_or(Cancel)), so a cancelled answer skips a command the person
+    // approved while every screen on our side still says 'answered'. The seam has to print what was sent.
+    const answered = why.find((w) => w.startsWith('answered tool-seam-1')) || '';
+    expect(answered).toContain('sent=selected:allow-once');
+    expect(answered).toContain('offered=[allow-once/allow_once, reject-once/reject_once]');
     expect(why.some((w) => w.startsWith('store answered tool-seam-1'))).toBe(true);
     expect(why.some((w) => w.startsWith('agent answered tool-seam-1'))).toBe(true);
     expect(why.some((w) => w.startsWith('FAILED'))).toBe(false);

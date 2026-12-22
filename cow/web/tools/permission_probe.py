@@ -139,11 +139,19 @@ def main():
         has_hook = cdp.eval(r"""(() => typeof window.__gooseWebPermissions)()""")
         note('shipped-bundle-exposes-the-permission-hook', str(has_hook) == 'object', f'typeof={has_hook}')
 
+        def journal():
+            try:
+                return json.load(urllib.request.urlopen(f'{a.gateway}/gateway/debug-rpc', timeout=10)) or []
+            except Exception:
+                return []
+
         arms = ApprovalArms(cdp=cdp, note=note, start_turn=start_turn, open_chat=open_chat_page,
                             click=lambda sel, lbl: cdp_click(cdp, sel, lbl),
-                            rpc=lambda sid: [r for r in (json.load(urllib.request.urlopen(
-                                f'{a.gateway}/gateway/debug-rpc', timeout=10)) or [])
-                                if r.get('user') == a.user and r.get('session_id') == sid])
+                            # the session-filtered view AND the whole user journal: a reply the gateway could
+                            # not pair to a request carries no sessionId, and filtering on it hides those rows.
+                            rpc=lambda sid: [r for r in journal()
+                                             if r.get('user') == a.user and r.get('session_id') == sid],
+                            rpc_all=lambda: [r for r in journal() if r.get('user') == a.user])
         if a.permission_only:
             arms.run_permission_arms()
         elif a.reload_only:

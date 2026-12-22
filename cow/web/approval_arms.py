@@ -93,10 +93,13 @@ def sweep_token(path):
 
 
 class ApprovalArms:
-    def __init__(self, cdp, note, start_turn, open_chat, click, wait_hook=None, rpc=None):
+    def __init__(self, cdp, note, start_turn, open_chat, click, wait_hook=None, rpc=None, rpc_all=None):
         """cdp: the CDP wrapper (.eval(expr)); note: label/ok/detail sink; start_turn(prompt, profile) ->
         (sid, pick_said, seam_said); open_chat(sid, why) -> bool; click(selector, label) -> str;
-        rpc(sid) -> list of gateway journal rows for that chat (optional, for the diagnosis print)."""
+        rpc(sid) -> list of gateway journal rows for that chat (optional, for the diagnosis print);
+        rpc_all() -> every journal row for this user (optional). rpc_all exists because a REPLY the gateway
+        could not pair to a request carries no sessionId, and a filter on sessionId silently drops exactly
+        those rows - which is how 'we made two decisions and one reply crossed' got reported."""
         self.cdp = cdp
         self.note = note
         self.start_turn = start_turn
@@ -104,6 +107,7 @@ class ApprovalArms:
         self.click = click
         self.wait_hook = wait_hook or (lambda: None)
         self.rpc = rpc
+        self.rpc_all = rpc_all
 
     # ---------------------------------------------------------------- the hook the bundle must expose
     def perm_call(self, js_method, args_js):
@@ -196,6 +200,12 @@ class ApprovalArms:
                   // and a decision that IS in the DOM would read as 'said nothing'.
                   filter((w) => (document.body.textContent || '').includes(w));
               return JSON.stringify({ card: !!b,
+                                      // the card must be BINDABLE to the seam's rows, which key on the tool
+                                      // call id. Without this an arm cannot tell 'the agent asked twice and we
+                                      // answered once' from 'the second ask never got a card' - two different
+                                      // owners, and the box showed exactly that ambiguity.
+                                      ids: btns.map((e) => e.getAttribute('data-tool-call-id')),
+                                      my_ids: mine.map((e) => e.getAttribute('data-tool-call-id')),
                                       card_visible: self_card_visible,
                                       tool: b ? b.getAttribute('data-tool') : null,
                                       decision: d ? d.getAttribute('data-decision') : null,
@@ -245,12 +255,114 @@ class ApprovalArms:
             rows = self.rpc(sid) or []
         except Exception as e:
             return f'rpc unreadable {type(e).__name__}'
-        out = [r for r in rows if r.get('dir') == 'out-reply']
-        asked = [r for r in rows
+        # Count the replies from the UNFILTERED journal: a reply the gateway could not pair to a request has
+        # no sessionId, and the session-filtered view (rows above) drops exactly those. Without this, a page
+        # that made two decisions reported one reply crossing and I blamed the wire.
+        try:
+            wide = (self.rpc_all() if self.rpc_all else rows) or []
+        except Exception as e:
+            wide = rows
+            print(f'  .. permission arms: unfiltered journal unreadable {type(e).__name__}', flush=True)
+        out = [r for r in wide if r.get('dir') == 'out-reply']
+        ours = [r for r in out if r.get('session_id') in (sid, None)]
+        asked = [r for r in wide
                  if r.get('dir') == 'in' and 'request_permission' in str(r.get('method'))]
-        last = out[-1] if out else None
-        return (f'asked={len(asked)} out_reply={len(out)} '
-                f'methods={sorted({str(r.get("method")) for r in out})} last={last}')
+        last = ours[-1] if ours else None
+        # The timeline is the decisive part: if the worker resumed after our answer, its own notifications
+        # (dir='in'/'in-note', usually session/update) come back AFTER the reply. A reply that crossed with
+        # nothing following it is a reply the agent did not accept - a different claim, and a different file.
+        base = min([r.get('t') or 0 for r in (asked + ours)] or [0])
+        timeline = [{'d': r.get('dir'), 'm': str(r.get('method'))[-28:],
+                     'dt': round((r.get('t') or 0) - base, 1)}
+                    for r in sorted(wide, key=lambda r: r.get('t') or 0)][-12:]
+        mine_asked = [r for r in rows
+                      if r.get('dir') == 'in' and 'request_permission' in str(r.get('method'))]
+        return (f'asked={len(mine_asked)} out_reply={len(out)} ours_or_unpaired={len(ours)} '
+                f'my_asked_ids={[r.get("id") for r in mine_asked][-4:]} '
+                f'reply_ids={[r.get("id") for r in out][-4:]} '
+                f'methods={sorted({str(r.get("method")) for r in ours})} last={last} '
+                f'timeline={timeline}')
+
+    def install_error_collector(self):
+        """Catch what the page throws, on EVERY later document.
+
+        Clicking Deny emptied the transcript: after the click the document had no tool node, no card and a
+        body of ~2,000 characters - a person would say 'the chat disappeared when I answered'. That is a JS
+        exception, and an exception the control cannot see is a defect it can only describe. Install the
+        collector before the reload so it runs on the new document (addScriptToEvaluateOnNewDocument is the
+        only way to be in front of React, not after it has already torn the tree down).
+        """
+        js = r"""(() => {
+          window.__cowErrors = [];
+          const push = (s) => { try { if (window.__cowErrors.length < 60) window.__cowErrors.push(String(s).slice(0, 320)); } catch (e) {} };
+          window.addEventListener('error', (e) => {
+            push('error: ' + String(e.message || '').slice(0, 220)
+              + ' @' + String(e.filename || '').slice(-70) + ':' + e.lineno);
+          });
+          window.addEventListener('unhandledrejection', (e) => {
+            const r = e.reason;
+            push('reject: ' + String((r && (r.stack || r.message)) || r).slice(0, 320));
+          });
+          // React does NOT let a render error reach window.onerror when an error boundary catches it - it
+          // logs via console.error and renders the fallback, which is how 'the transcript disappeared when I
+          // answered' showed up with an empty error list. Wrap console.error so the crash is visible even
+          // when the boundary swallows it.
+          const ce = console.error;
+          console.error = function () {
+            push('console.error: ' + Array.prototype.slice.call(arguments)
+              .map((x) => (x && x.stack) ? x.stack : String(x)).join(' ').slice(0, 300));
+            return ce.apply(console, arguments);
+          };
+        })()"""
+        try:
+            self.cdp.send('Page.addScriptToEvaluateOnNewDocument', {'source': js})
+            return 'installed'
+        except Exception as e:
+            return f'collector failed {type(e).__name__}'
+
+    def page_errors(self, limit=4):
+        try:
+            raw = self.cdp.eval(r"""(() => {
+              const rows = Array.isArray(window.__cowErrors) ? window.__cowErrors : [];
+              return JSON.stringify(rows.slice(-%L%));
+            })()""".replace('%L%', str(int(limit))))
+            rows = json.loads(raw or '[]')
+            return ' || '.join(str(r)[:260] for r in rows)
+        except Exception as e:
+            return f'unreadable {type(e).__name__}'
+
+    def click_all_approvals(self, testid, needle=None, rounds=6, gap=2.0):
+        """Answer EVERY approval our chat raises, the way a person does - one after another.
+
+        Measured on the box: one prompt produced TWO pending asks for the same command (two toolCallIds,
+        the same title), and the arm answered one. The agent then sat waiting on the unanswered one, so the
+        token never printed and the arm blamed the card. A card can also mount after the first answer (the
+        transcript fold renders more rows), so this re-reads the DOM each round instead of trusting one
+        snapshot. Returns the per-round answers; the arm prints them, because 'the agent asked twice and we
+        answered twice' is a different claim from 'we pressed once and nothing happened'.
+        """
+        answers = []
+        for _round in range(rounds):
+            state = self.approval_state()
+            if not state.get('card'):
+                # A second approval can arrive LATE: the model asks for the next call only after the previous
+                # one is answered, so 'no card right now' is not 'no more cards'. Give it a grace window
+                # before declaring the queue empty, or the agent sits waiting on a card we walked away from.
+                late = False
+                for _grace in range(6):
+                    time.sleep(gap)
+                    if self.approval_state().get('card'):
+                        late = True
+                        break
+                if not late:
+                    break
+                continue
+            out = self.click_approval(testid, needle)
+            answers.append(str(out))
+            if 'clicked' not in str(out):
+                break
+            time.sleep(gap)
+        return answers
 
     def permission_log(self, tool_call_id=None):
         """What the page's OWN permission module says it did with our click.
@@ -349,11 +461,51 @@ class ApprovalArms:
             time.sleep(2)
         return False
 
+    def page_structure(self):
+        """What is actually mounted after the click, by the product's own testids.
+
+        'The transcript disappeared when I answered' has three very different causes and every one of them
+        looks like decision=None in the fields above: the messages were dropped from the store, the chat
+        view unmounted while the data is intact, or the pair view silently switched to an empty chat. This
+        names which, by counting the containers the product itself puts in the DOM.
+        """
+        raw = self.cdp.eval(r"""(() => {
+          const q = (s) => { try { return document.querySelectorAll(s).length; } catch (e) { return -1; } };
+          const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 4 && r.height > 4; };
+          const anyVis = (s) => { try { return Array.from(document.querySelectorAll(s)).filter(vis).length; } catch (e) { return -1; } };
+          const text = (document.body.innerText || '').replace(/\s+/g, ' ');
+          return JSON.stringify({
+            goose_message: q('[data-testid=goose-message]'),
+            goose_message_tool: q('[data-testid=goose-message-tool]'),
+            human_message: q('[data-testid=human-message], .human-message-content'),
+            turn_run: q('[data-testid=turn-run]'),
+            loading: q('[data-testid=loading-indicator]'),
+            chat_input: q('[data-testid=chat-input], textarea'),
+            message_lists: q('[data-testid=message-list], .message-list, [data-testid=chat-messages]'),
+            root_children: (document.getElementById('root') || { childElementCount: -1 }).childElementCount,
+            body_children: document.body.childElementCount,
+            empty_state: /What should we work on|Start a new chat|No messages yet/i.test(text),
+            text_head: text.slice(0, 300),
+            hash: String(location.hash || '').slice(0, 90),
+          });
+        })()""")
+        return str(raw)
+
     def body(self):
         # textContent, not innerText: the pair view mounts chats it is not showing, and innerText hides their
         # text - so a transcript that exists could not be found, which is how 'the tool never ran' got asserted
         # about a chat the page was not even looking at.
         return self.cdp.eval(r"""(() => (document.body.textContent || '').replace(/\s+/g,' '))()""") or ''
+
+    def body_visible(self):
+        """What a PERSON can see. body() answers 'does the app hold this', this answers 'could staff read
+        it' - the two claims the transcript arms keep confusing. Measured: after a denial the whole transcript
+        had vanished from the rendered page while body() still found my prompt text in a mounted copy."""
+        return self.cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
+
+    def body_head(self, limit=340):
+        v = self.body_visible()
+        return (v[:limit] if v else '') or '(nothing rendered)'
 
     def body_has(self, token, tries=45, gap=2.0):
         for _ in range(tries):
@@ -440,6 +592,10 @@ class ApprovalArms:
         except Exception as e:
             worker_view = f'worker view unreadable {type(e).__name__}'
         opened = self.open_own_chat(sid, f'permission {marker}') if sid else False
+        # Baseline BEFORE anything is pressed: without it, 'the transcript is gone after I clicked' cannot be
+        # separated from 'the transcript was never on this view'. Three of the same arm's failures were only
+        # interpretable once I could see the mounted containers on both sides of the click.
+        print(f'  .. permission {marker} PRE-click mounted: {self.page_structure()}', flush=True)
         card = self.wait_approval() if opened else {}
         body = self.body()
         # WHO failed, in the two places it can be: the page (a tool row rendered at all?) and the gateway
@@ -477,6 +633,11 @@ class ApprovalArms:
     # ---------------------------------------------------------------------------- the whole permission set
     def run_permission_arms(self):
         stamp = int(time.time())
+        # Install before the reload below, so it runs on the document the arms actually click in - and note
+        # the answer in a line, because 'no card' caused by a crashed page is a different defect from
+        # 'no card' caused by the worker never asking.
+        collected = self.install_error_collector()
+        print(f'  .. permission arms: page error collector {collected}', flush=True)
         refused = str(self.perm_set(SHELL_TOOL, 'sometimes'))
         self.note('permission-hook-refuses-an-unknown-level', 'rejected' in refused,
                   f'set(bogus)={refused[:120]!r}')
@@ -516,63 +677,92 @@ class ApprovalArms:
                   f'reload={reloaded} (goose_mode is captured at session/new, so the page must re-dial)')
 
         a1 = self.approval_attempt(*self.token_turn('permok', stamp))
-        clicked = self.click_approval('tool-approval-allow-once') if a1['card'].get('card') else 'no card'        # 'clicked' is a SUBSTRING, never the whole sentence. click_approval answers 'clicked visible
+        clicked = self.click_all_approvals('tool-approval-allow-once') if a1['card'].get('card') else ['no card']        # 'clicked' is a SUBSTRING, never the whole sentence. click_approval answers 'clicked visible
         # tool-approval-allow-once' (and cdp_click answers '…: clicked at x,y'); the old `== 'clicked'` test
         # matched NEITHER, so a press that worked was reported as if it never happened and output_seen was
         # pinned to False. Measured on the board: card=True, click='clicked visible …', output_seen=False.
-        clicked_ok = 'clicked' in str(clicked)
+        clicked_ok = any('clicked' in str(a) for a in clicked)
         ran = self.body_has(f'PERMOK-{stamp}-42') if clicked_ok else False
         opened_rows = self.open_turn_rows()          # the record lives inside the collapsed fold
         after = self.approval_state()
         seam1 = self.permission_log()
         relay1 = self.answered_the_worker(a1['sid'])
+        errs1 = self.page_errors()
+        struct1 = self.page_structure()
         # note() truncates and this is the evidence, so print the whole thing (the reason the arm said FAIL with
         # 'decis...' cut off at the interesting field twice now).
         print(f'  .. permission ALLOW-ONCE after-click DOM: {json.dumps(after)} '
               f'opened_rows={opened_rows!r} token_in_body={ran}\n'
               f'  ..   permission seam says: {seam1}\n'
-              f'  ..   relay says: {relay1}', flush=True)
+              f'  ..   relay says: {relay1}\n'
+              f'  ..   page errors: {errs1}\n'
+              f'  ..   page mounted: {struct1}', flush=True)
+        # A person must not lose the chat for having answered. This is its own claim because the failure is
+        # invisible in every other field: the card is gone (answered) and the transcript is gone with it. The
+        # marker is our own prompt text, which survives in the chat as long as the transcript is on screen.
+        still = 'Use the shell tool exactly once' in self.body_visible()
+        self.note('answering-an-approval-keeps-the-chat-on-screen',
+                  still and 'error:' not in errs1 and 'reject:' not in errs1,
+                  f'chat={a1["sid"]} transcript_visible={still} rendered_head={self.body_head()[:200]!r} '
+                  f'body_len={after.get("len")} tool_nodes={after.get("tool_nodes")} '
+                  f'errors={errs1[:220]!r}')
         self.note('permission-card-allow-once-runs-the-tool',
                   bool(a1['card'].get('card')) and after.get('decision') == 'allow_once' and ran,
                   f"chat={a1['sid']} card={a1['card'].get('card')} tool={a1['card'].get('tool')!r} "
-                  f"click={clicked} decision={after.get('decision')!r}"
+                  f"clicks={clicked} decision={after.get('decision')!r}"
                   f"({after.get('decision_from')}) output_seen={ran} "
                   f"line={str(after.get('shown'))[:60]!r} {a1['blame']} picks={a1['picked']} "
                   f"mode_state={a1.get('mode_state','')[:150]!r} "
                   f"worker={a1.get('worker_view','')[:60]!r} seam={seam1[:240]!r}")
 
         a2 = self.approval_attempt(*self.token_turn('permdeny', stamp))
-        clicked_dn = self.click_approval('tool-approval-deny') if a2['card'].get('card') else 'no card'
+        clicked_dn = self.click_all_approvals('tool-approval-deny') if a2['card'].get('card') else ['no card']
         time.sleep(6)
         ran_dn = self.body_has(f'PERMDENY-{stamp}-64', tries=6, gap=2.0) or a2['ran_unasked']
         self.open_turn_rows()
         after_dn = self.approval_state()
         seam2 = self.permission_log()
         relay2 = self.answered_the_worker(a2['sid'])
+        errs2 = self.page_errors()
+        struct2 = self.page_structure()
         print(f'  .. permission DENY after-click DOM: {json.dumps(after_dn)} token_in_body={ran_dn}\n'
               f'  ..   permission seam says: {seam2}\n'
-              f'  ..   relay says: {relay2}', flush=True)
+              f'  ..   relay says: {relay2}\n'
+              f'  ..   page errors: {errs2}\n'
+              f'  ..   page mounted: {struct2}', flush=True)
         self.note('permission-card-deny-stops-the-tool',
                   bool(a2['card'].get('card')) and after_dn.get('decision') == 'deny_once' and not ran_dn,
-                  f"chat={a2['sid']} card={a2['card'].get('card')} click={clicked_dn} "
+                  f"chat={a2['sid']} card={a2['card'].get('card')} clicks={clicked_dn} "
                   f"decision={after_dn.get('decision')!r}({after_dn.get('decision_from')}) "
                   f"output_seen={ran_dn} (must be False) "
                   f"line={str(after_dn.get('shown'))[:60]!r} {a2['blame']}")
+        # measured HERE, on the deny path: after the second denial the document had no card, no tool node and
+        # ~2k characters of text. The transcript vanished because the person said no.
+        still_dn = 'Use the shell tool exactly once' in self.body_visible()
+        self.note('answering-a-denial-keeps-the-chat-on-screen',
+                  still_dn and 'error:' not in errs2 and 'reject:' not in errs2,
+                  f'chat={a2["sid"]} transcript_visible={still_dn} '
+                  f'rendered_head={self.body_head()[:200]!r} '
+                  f'body_len={after_dn.get("len")} tool_nodes={after_dn.get("tool_nodes")} '
+                  f'errors={errs2[:220]!r}')
 
         a3 = self.approval_attempt(*self.token_turn('permalways', stamp))
-        clicked_aa = (self.click_approval('tool-approval-always-allow')
-                      if a3['card'].get('card') else 'no card')
+        clicked_aa = (self.click_all_approvals('tool-approval-always-allow')
+                      if a3['card'].get('card') else ['no card'])
         # same substring rule as the allow arm - see the note above
-        ran_aa = (self.body_has(f'PERMALWAYS-{stamp}-81') if 'clicked' in str(clicked_aa)
+        ran_aa = (self.body_has(f'PERMALWAYS-{stamp}-81')
+                  if any('clicked' in str(a) for a in clicked_aa)
                   else a3['ran_unasked'])
         self.open_turn_rows()
         after_aa = self.approval_state()
         seam3 = self.permission_log()
         relay3 = self.answered_the_worker(a3['sid'])
+        errs3 = self.page_errors()
         print(f'  .. permission ALWAYS-ALLOW after-click DOM: {json.dumps(after_aa)} '
               f'token_in_body={ran_aa}\n'
               f'  ..   permission seam says: {seam3}\n'
-              f'  ..   relay says: {relay3}', flush=True)
+              f'  ..   relay says: {relay3}\n'
+              f'  ..   page errors: {errs3}', flush=True)
         # second turn, same chat, same tool: the asking must be GONE - that is the only difference between
         # the two allow buttons that a person can see. Its own planted token, for the same reason: a token the
         # model can compute is a token the model will produce without the tool.
