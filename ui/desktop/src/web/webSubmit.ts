@@ -80,11 +80,6 @@ export async function webSendPrompt(
   // A brand-new session is 'auto' by birth; if the person chose approve, say so BEFORE the first
   // message runs, or the first tool call of every new chat slips through unasked.
   await ensureWebSessionMode(session.id);
-  // Same rule for the thinking level, and the same reason it was missing: the continue path above tells BOTH
-  // before submitting, so only a new chat could run its first prompt on the gateway's memory of an earlier
-  // click (measured on the box, three runs: chip 'Off', stamp effort='high'). The level on screen is the
-  // level the worker must be given, or the bar lies about whether the model reasons.
-  await ensureWebSessionThinking(session.id);
   const initialMessage = { msg: text, images } as { msg: string; images: never[] };
 
   window.dispatchEvent(new CustomEvent(AppEvents.SESSION_CREATED, { detail: { session } }));

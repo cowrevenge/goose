@@ -74,26 +74,7 @@ describe('webSendPrompt', () => {
     expect(submitMessage).not.toHaveBeenCalled();
   });
 
-  it('tells a BRAND-NEW chat its thinking level before its first message runs', async () => {
-    // The CONTINUE path above pushes both settings; the new-session path pushed only the mode, so the first
-    // prompt of every new chat ran on the gateway's per-(user,profile) memory while the bar showed
-    // localStorage/profiles.yaml. Measured three runs on the box: chip 'Off', stamp effort='high'.
-    const order: string[] = [];
-    ensureThinking.mockImplementationOnce(async (sid?: string) => { order.push(`thinking:${sid}`); return 'ok'; });
-    const listener = (e: Event) => {
-      const d = (e as CustomEvent).detail as { sessionId?: string; initialMessage?: unknown };
-      if (d?.initialMessage) order.push(`send:${d.sessionId}`);
-    };
-    window.addEventListener(AppEvents.ADD_ACTIVE_SESSION, listener);
-    try {
-      await webSendPrompt('remember this');
-    } finally {
-      window.removeEventListener(AppEvents.ADD_ACTIVE_SESSION, listener);
-    }
-    expect(order).toEqual(['thinking:brandNewChat', 'send:brandNewChat']);
-  });
-
-    it('names the chat it just started IN THE ROUTE, so the router does not start a second one', async () => {
+  it('names the chat it just started IN THE ROUTE, so the router does not start a second one', async () => {
     // The box measured one __gooseWebSend producing TWO chats, each raising its own approval for the same
     // command: App.tsx's PairRoute creates a session when the route carries an initialMessage and it cannot
     // see a resumeSessionId, and it reads that name from the URL QUERY. A hash of bare '#/pair' therefore
