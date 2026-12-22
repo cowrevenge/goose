@@ -32,14 +32,14 @@ Two ways to get the artifacts:
 ```bash
 # A. CI (preferred): needs Actions enabled on github.com/cowrevenge/goose - right now the dispatch
 #    API 404s for this workflow, so the toggle is a one-time click on the repo settings.
-gh workflow run build-cli-linux.yml -R cowrevenge/goose --ref cow/upgrade-1.62.0 -f package_desktop=true
+gh workflow run build-cli-linux.yml -R cowrevenge/goose --ref cow/upgrade-1.63.0 -f package_desktop=true
 gh run watch -R cowrevenge/goose
 
 # B. locally (verified toolchain exists on this box: WSL2 Ubuntu, kernel 6.6.87.2)
 wsl -d Ubuntu
 sudo apt install -y dpkg fakeroot build-essential clang libxcb1-dev libxcb-util-dev \
     protobuf-compiler libvulkan-dev libvulkan1 glslc     # Fedora/RHEL: sudo dnf install dpkg-dev fakeroot ...
-git clone -b cow/upgrade-1.62.0 https://github.com/cowrevenge/goose && cd goose
+git clone -b cow/upgrade-1.63.0 https://github.com/cowrevenge/goose && cd goose
 GOOSE_BRANCH=cow/upgrade-1.63.0 ./cow/linux/cow-goose.sh build   # does all of the above, verified
 cd ui/desktop && npm ci && npm run package            # electron forge -> out/make/Goose_*.deb / .rpm
 ```

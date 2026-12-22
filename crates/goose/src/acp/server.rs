@@ -1433,9 +1433,9 @@ impl AcpConnection {
                         session_id,
                         &target.session_id,
                         elicitation::PendingFormElicitation {
-                        id,
+                            id,
                             message: elicitation_message,
-                        requested_schema,
+                            requested_schema,
                         },
                         message_meta_without_steer(message),
                     )

@@ -231,6 +231,9 @@ mod tests {
             execute_shell_command("sleep 1", timeout).await
         };
 
-        assert!(result.is_err(), "a slow command must time out, got: {result:?}");
+        assert!(
+            result.is_err(),
+            "a slow command must time out, got: {result:?}"
+        );
     }
 }

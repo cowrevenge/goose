@@ -1,12 +1,12 @@
 # Builds Goose Desktop with the cow patches and installs it over C:\Goose (Windows).
 #   .\cow\cow-goose.ps1 build     -> builds ui\desktop\out\Goose-win32-x64 (C:\Goose untouched)
-#   .\cow\cow-goose.ps1 build -Backend  -> also compiles the backend (goose.exe) from this checkout
+#   .\cow\cow-goose.ps1 build -ReuseBackend -> skips the backend build and copies C:\Goose\resources\bin
 #   .\cow\cow-goose.ps1 install   -> backs up C:\Goose to C:\Goose.bak-<timestamp>, then installs the build
 #   .\cow\cow-goose.ps1 test     -> runs the Rust suites with CI's feature set (goose's default features are empty)
-# By default the backend (goose.exe) is compiled from this checkout, which is what you want: the desktop
+# By default the backend (goose.exe) is compiled from this checkout, so the desktop and backend match.
 # The build needs Node 24. When the Node on PATH is another major, a portable Node 24 unpacked under
 # -NodeDir (C:\tools by default) is put first on PATH for this build only; nothing installed changes.
-# -Backend builds the x86_64-pc-windows-msvc target like upstream; needs rustup, the Visual Studio C++ build
+# Building the backend uses the x86_64-pc-windows-msvc target like upstream; needs rustup, the Visual Studio C++ build
 # tools, LLVM (libclang) and CMake. The script checks all of them before building anything.
 # Settings, providers and sessions live in %APPDATA%\Block\goose and are not touched.
 param(
@@ -29,7 +29,10 @@ if (-not $Src) {
 "using repo: $Src"
 $desktop = Join-Path $Src 'ui\desktop'
 $out = Join-Path $desktop 'out\Goose-win32-x64'
-$buildBackend = -not $ReuseBackend
+if ($Backend -and $ReuseBackend) {
+  throw '-Backend and -ReuseBackend cannot be combined: the backend is built by default; use -ReuseBackend to reuse the installed one'
+}
+$buildBackend = $Backend -or (-not $ReuseBackend)
 
 if ($Step -eq 'test') {
   # Run the Rust suites the way CI does. goose's default features are EMPTY, and several
@@ -84,7 +87,7 @@ if ($Step -eq 'build') {
            "  Expand-Archive `"`$env:TEMP\node24.zip`" $NodeDir -Force")
   }
   if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) { npm install -g pnpm@10 }
-  if (-not (Test-Path "$Goose\resources\bin")) { throw "$Goose\resources\bin not found: the build reuses your installed backend" }
+  if (-not $buildBackend -and -not (Test-Path "$Goose\resources\bin")) { throw "$Goose\resources\bin not found: -ReuseBackend copies the installed backend from there" }
 
   $target = 'x86_64-pc-windows-msvc'
   if ($buildBackend) {
@@ -134,7 +137,7 @@ if ($Step -eq 'install') {
   # dies, which is indistinguishable from a crashing build.
   foreach ($need in 'Goose.exe', 'resources\app.asar', 'resources\bin\goose.exe') {
     if (-not (Test-Path (Join-Path $out $need))) {
-      throw "the build at $out has no $need - run .\cow\cow-goose.ps1 build again (goose.exe needs -Backend)"
+      throw "the build at $out has no $need - run .\cow\cow-goose.ps1 build again (do not use -ReuseBackend when the installed backend is stale)"
     }
   }
 

@@ -140,10 +140,10 @@ pub(super) fn populate_output_token_limit_content(
         Some(OutputTokenLimit::Reasoning) => REASONING_OUTPUT_TOKEN_LIMIT_TEXT,
         Some(OutputTokenLimit::Partial) if message.content.is_empty() => {
             PARTIAL_OUTPUT_TOKEN_LIMIT_TEXT
-    }
+        }
         Some(OutputTokenLimit::Empty)
             if message
-        .content
+                .content
                 .iter()
                 .all(|content| content.as_text().is_some_and(|text| text.trim().is_empty())) =>
         {

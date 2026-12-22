@@ -1556,6 +1556,9 @@
   "imageModelPicker.noModels": {
     "defaultMessage": "No image models found"
   },
+  "imageModelPicker.off": {
+    "defaultMessage": "Off"
+  },
   "imageModelPicker.restartHint": {
     "defaultMessage": "Switching restarts the model server."
   },
@@ -2603,9 +2606,6 @@
   "navigationPanel.delete.title": {
     "defaultMessage": "Delete chat"
   },
-  "navigationPanel.renameChat": {
-    "defaultMessage": "Rename chat"
-  },
   "navigationPanel.deleteChat": {
     "defaultMessage": "Delete chat"
   },
@@ -2629,6 +2629,9 @@
   },
   "navigationPanel.noChats": {
     "defaultMessage": "No recent chats"
+  },
+  "navigationPanel.renameChat": {
+    "defaultMessage": "Rename chat"
   },
   "navigationPanel.statusError": {
     "defaultMessage": "Error"

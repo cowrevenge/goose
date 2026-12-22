@@ -23,8 +23,8 @@
 //! action types are ignored per the spec. Hook scripts receive the JSON event
 //! context on stdin and SHOULD exit 0 on success.
 
-use std::collections::HashMap;
 use crate::subprocess::configure_subprocess;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -1147,7 +1147,9 @@ async fn hook_command(command: &str, plugin_root: &Path) -> Command {
                 process.arg("-c").arg(command);
                 process
             }
-            None => crate::agents::platform_extensions::developer::shell::windows_shell_command(command),
+            None => {
+                crate::agents::platform_extensions::developer::shell::windows_shell_command(command)
+            }
         };
         process.env("PLUGIN_ROOT", plugin_root);
         process

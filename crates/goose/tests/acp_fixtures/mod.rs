@@ -695,7 +695,7 @@ pub trait Session: std::fmt::Debug {
 /// GOOSE_MODE, GOOSE_MAX_TURNS, GOOSE_SHELL, GOOSE_SERVER__* and friends. Those silently
 /// outrank the config each fixture writes, so assertions stop describing the code under test
 /// - a run on a configured desktop is not the same run as CI. Only GOOSE_PATH_ROOT survives:
-/// that is the isolation itself, set right after this.
+///   that is the isolation itself, set right after this.
 fn isolate_goose_env() {
     for (name, _) in std::env::vars() {
         if name.starts_with("GOOSE_") && name != "GOOSE_PATH_ROOT" {

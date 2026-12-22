@@ -65,7 +65,6 @@ export const useFileDrop = () => {
     [intl]
   );
 
-
   const addFiles = useCallback((files: FileList | File[]) => {
     if (files.length > 0) {
       const droppedFileObjects: DroppedFile[] = [];

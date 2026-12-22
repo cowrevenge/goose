@@ -14,8 +14,8 @@ REPO="${GOOSE_REPO:-$HOME/cowgoose}"
 TARGET=x86_64-unknown-linux-gnu
 # Which branch of our fork this builds. It used to be baked to cow/upgrade-1.62.0 in three places, so
 # upgrading the fork silently kept building the old branch (and `git reset --hard` in sync_repo would
-# undo whatever you had checked out). Override: GOOSE_BRANCH=cow/upgrade-1.63.0 ./cow-goose.sh build
-BRANCH="${GOOSE_BRANCH:-cow/upgrade-1.62.0}"
+# undo whatever you had checked out). Override for another branch: GOOSE_BRANCH=<branch> ./cow-goose.sh build
+BRANCH="${GOOSE_BRANCH:-cow/upgrade-1.63.0}"
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/cowgoose-target}"
 FEATURES='rustls-tls,code-mode,tree-sitter,live-voice,scheduler,platform-apps,chat-recall,acp-http'
 OUT_DIR="${ARTIFACT_DIR:-$HOME/cowgoose-artifacts}"
@@ -74,7 +74,23 @@ sync_repo() {
     # FETCH_HEAD, not origin/$BRANCH: on a clone that never had this branch, `git fetch origin <branch>`
     # updates FETCH_HEAD but not the remote-tracking ref, so the reset dies with "ambiguous argument"
     # and a version upgrade silently never builds (it did exactly that for cow/upgrade-1.63.0).
-    ( cd "$REPO" && git fetch origin "$BRANCH" && git reset --hard FETCH_HEAD ) || die 'update failed'
+    (
+      cd "$REPO" || exit 1
+      git fetch origin "$BRANCH" || exit 1
+      # Never throw local work away silently: a dirty checkout or commits that are not on the fetched
+      # branch is how an hour of fixes disappears. COW_SYNC_FORCE=1 restores the old reset --hard.
+      if [ "${COW_SYNC_FORCE:-}" != 1 ]; then
+        if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+          say "refusing to reset $REPO: tracked files have uncommitted changes (commit/stash them, or set COW_SYNC_FORCE=1)"
+          exit 1
+        fi
+        if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+          say "refusing to reset $REPO: local commits are not on origin/$BRANCH (push them, or set COW_SYNC_FORCE=1 to discard)"
+          exit 1
+        fi
+      fi
+      git reset --hard FETCH_HEAD
+    ) || die 'update failed'
   fi
   ( cd "$REPO" && say "HEAD $(git log -1 --oneline)" )
   export COW_SYNCED=1

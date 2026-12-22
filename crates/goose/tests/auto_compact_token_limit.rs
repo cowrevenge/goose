@@ -147,11 +147,7 @@ async fn verify_reply(
     services
         .session_manager
         .update(session_id)
-        .usage(Usage::new(
-            Some(i64::from(tokens)),
-            Some(0),
-            Some(i64::from(tokens)),
-        ))
+        .usage(Usage::new(Some(tokens), Some(0), Some(tokens)))
         .apply()
         .await?;
     let token_counter = create_token_counter().await.map_err(anyhow::Error::msg)?;

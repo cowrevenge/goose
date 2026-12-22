@@ -1073,9 +1073,9 @@ pub fn get_usage(usage: &Value) -> Usage {
         });
 
     let total_tokens = reported_total_tokens.or_else(|| match (input_tokens, output_tokens) {
-            (Some(input), Some(output)) => Some(input.saturating_add(output)),
-            _ => None,
-        });
+        (Some(input), Some(output)) => Some(input.saturating_add(output)),
+        _ => None,
+    });
 
     Usage::new(input_tokens, output_tokens, total_tokens)
         .with_cache_tokens(cache_read_input_tokens, cache_write_input_tokens)
