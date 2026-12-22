@@ -1161,7 +1161,20 @@ def main():
                                if isinstance(p, dict) and p.get('active')), None)
                          if isinstance(prof_now, list) else None)
         try:
-            remembered_table = cdp.eval(r"""(() => localStorage.getItem('goose.web.thinkingLevel'))()""")
+            # Both stores, and the names come from the PRODUCT SOURCE (webThinkingLevel.ts), not from my
+            # memory of a terminal rendering - a probe that asks for a key nobody writes always answers
+            # 'nothing stored', and that is how 'nobody picked a level' was nearly reported twice.
+            remembered_table = cdp.eval(r"""(() => {
+              const NAMED = 'goose.web.thinkingLevel', LEGACY = '***';
+              const read = (k) => { const raw = localStorage.getItem(k);
+                                     if (raw === null) return null;
+                                     try { return JSON.stringify(JSON.parse(raw)); } catch { return raw; } };
+              const named = read(NAMED), legacy = read(LEGACY);
+              if (named && !legacy) return 'named:' + named;
+              if (!named && legacy) return 'LEGACY-ONLY (not migrated yet):' + legacy;
+              if (named && legacy) return 'BOTH (two stores disagree):' + named + ' | ' + legacy;
+              return 'none in either store';
+            })()""")
         except Exception:
             remembered_table = 'unreadable'
         print(f'  .. thinking-stamped context: active_profile={active_now!r} '

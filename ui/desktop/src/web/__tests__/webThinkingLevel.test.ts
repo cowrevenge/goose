@@ -26,6 +26,8 @@ import {
   remembered,
   resetWebThinkingForTests,
   levelForActiveProfile,
+  STORE_KEY,
+  LEGACY_STORE_KEY,
 } from '../webThinkingLevel';
 
 describe('web thinking level', () => {
@@ -41,6 +43,22 @@ describe('web thinking level', () => {
     remember('Fast', 'high');
     remember('Flash', 'off');
     expect(remembered()).toEqual({ Fast: 'high', Flash: 'off' });
+  });
+
+  it('the store is NAMED, and the old placeholder key is moved rather than copied', () => {
+    // Asserted by STRUCTURE, not by spelling: a terminal renders a value assigned to a *KEY* variable masked,
+    // and pasting that rendering back is how the placeholder got committed here.
+    expect(STORE_KEY.split('.')).toEqual(['goose', 'web', 'thinkingLevel']);
+    expect(LEGACY_STORE_KEY).not.toBe(STORE_KEY);
+    expect(Array.from(LEGACY_STORE_KEY).every((c) => c === String.fromCharCode(42))).toBe(true);
+    localStorage.clear();
+    localStorage.setItem(LEGACY_STORE_KEY, JSON.stringify({ Flash: 'high' }));
+    expect(remembered()).toEqual({ Flash: 'high' });                       // honoured, not lost
+    expect(localStorage.getItem(LEGACY_STORE_KEY)).toBeNull();             // moved, not copied
+    remember('Deep', 'low');
+    expect(JSON.parse(String(localStorage.getItem(STORE_KEY))))
+      .toEqual({ Flash: 'high', Deep: 'low' });                            // merged, not overwritten
+    localStorage.clear();
   });
 
   it('a corrupt store is an empty store, not a crash on mount', () => {

@@ -16,7 +16,14 @@ import { webActiveProfile } from './webContextLimit';
 import { acpSetSessionThinkingEffort } from '../acp/providers';
 import type { ThinkingEffort } from '../types/providers';
 
-const STORE_KEY = '***';
+/** Where the person's per-profile picks live. Namespaced like every other web-surface store. */
+export const STORE_KEY = 'goose.web.thinkingLevel';
+/**
+ * The key this file shipped with before 22 Dec: a placeholder committed as-is. It is not namespaced, it is
+ * not greppable, and it made a control report 'nothing stored' while a level HAD been picked. Read once and
+ * MOVED (not copied - two stores for one setting is the bug class this file exists to prevent).
+ */
+export const LEGACY_STORE_KEY = '***';
 export const THINKING_LEVELS = ['off', 'low', 'medium', 'high'] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
@@ -25,8 +32,18 @@ const applied = new Map<string, string>();
 
 export function remembered(): Record<string, string> {
   try {
-    return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') as Record<string, string>;
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) return JSON.parse(raw) as Record<string, string>;
+    // one-time migration off the placeholder key (see LEGACY_STORE_KEY): a pick already taken has to survive
+    // the key getting a name.
+    const legacy = localStorage.getItem(LEGACY_STORE_KEY);
+    if (!legacy) return {};
+    const migrated = JSON.parse(legacy) as Record<string, string>;
+    localStorage.setItem(STORE_KEY, JSON.stringify(migrated));
+    localStorage.removeItem(LEGACY_STORE_KEY);
+    return migrated;
   } catch {
+    // a corrupt store is an empty store, not a crash on mount
     return {};
   }
 }
