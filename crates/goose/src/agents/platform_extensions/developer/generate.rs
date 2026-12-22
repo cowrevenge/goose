@@ -149,8 +149,8 @@ impl Generated {
 /// including an explicit "off" - which is how a Strata box keeps goose from ever touching the tray.
 fn strata_mode_explicit(raw: Option<&str>) -> Option<bool> {
     match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some(v) if matches!(v, "1" | "true" | "yes" | "on") => Some(true),
-        Some(v) if matches!(v, "0" | "false" | "no" | "off") => Some(false),
+        Some("1" | "true" | "yes" | "on") => Some(true),
+        Some("0" | "false" | "no" | "off") => Some(false),
         _ => None,
     }
 }
