@@ -92,17 +92,25 @@ export function WebThinkingChip({
   }, [sync]);
 
   const pick = async (next: Level) => {
-    if (busy || next === level) return;
+    // Do NOT early-return on `next === level`. The label the person sees is the browser's answer (their last
+    // pick for this profile, or profiles.yaml); the level the worker will use is the GATEWAY's answer, and the
+    // two are allowed to disagree - the gateway keeps its own per (user, profile) memory. Measured on the box:
+    // the chip read 'Off', the click was dropped as a no-op, and the prompt went out with effort=high. A click
+    // is the one event where the screen and the wire must be forced back into agreement.
+    if (busy) return;
     const previous = level;
     setBusy(true);
     setError(null);
     setLevel(next);
-    if (profile) remember(profile, next);
+    // The profile may not be known yet (sync() is async and a person can click the moment the bar paints).
+    // A click that is not remembered is a preference silently lost, so resolve it rather than skip it.
+    const who = profile || (await webActiveProfile())?.name || '';
+    if (who) remember(who, next);
     try {
       if (sessionId) {
         // go through the shared push so the dedupe map and the reported failure are the same ones the
         // pre-send path uses; revert the chip if the worker did not take it.
-        const res = await ensureWebSessionThinking(sessionId);
+        const res = await ensureWebSessionThinking(sessionId, { force: true });
         if (res.startsWith('thinking push failed')) throw new Error(res.slice(0, 120));
       }
     } catch (e) {

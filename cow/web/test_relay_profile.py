@@ -35,6 +35,8 @@ for _s in (sys.stdout, sys.stderr):
 
 import gateway as G  # noqa: E402
 
+PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gateway.py')
+
 checks = []
 
 
@@ -155,6 +157,50 @@ def main():
                  binds and binds[-1][1] == 'Fast', f'bound={binds[-1] if binds else None}')
         finally:
             G.chat_new_session = saved_new
+
+        # ---- 7: the journal must still hold a row a control asks for a minute later. It used to keep 80 and
+        # SERVE 40, and the staff tab's own extension polling appends a row per request - so 'the page never
+        # asked' was sometimes 'the gateway forgot' (measured: thinking-reaches-the-worker last=None while
+        # journald had the line). The two windows were also different constants, which is how a fix to one
+        # leaves the other blind.
+        filler = G._ws_encode(json.dumps(
+            {'jsonrpc': '2.0', 'id': 2, 'method': '_goose/unstable/config/extensions/list',
+             'params': {}}).encode(), 0x1)
+        marker_frame = G._ws_encode(json.dumps(
+            {'jsonrpc': '2.0', 'id': 1, 'method': 'session/new', 'params': {'cwd': '/tmp'}}).encode(), 0x1)
+
+        def journal_holds_the_click(minutes_of_housekeeping=90):
+            with G.LOCK:
+                G.RPC_STAMPS.clear()
+            G.ws_stamp_stream(user, 'Flash', marker_frame)      # the row an arm must find again
+            for _ in range(minutes_of_housekeeping):            # a poll every ~2s for three minutes
+                G.ws_stamp_stream(user, 'Flash', filler)
+            with G.LOCK:
+                return list(G.RPC_STAMPS)
+
+        kept = journal_holds_the_click()
+        note('the journal is bounded (no unbounded growth in a process that rarely restarts)',
+             0 < len(kept) <= G.RPC_STAMPS_KEEP, f'kept={len(kept)} cap={G.RPC_STAMPS_KEEP}')
+        note('a click survives minutes of the tabs own housekeeping',
+             any(str(r.get('method', '')).endswith('session/new') for r in kept),
+             f'rows={len(kept)}')
+        # The endpoint must serve the window the gateway KEEPS. Asserted on the LINES that mention the list,
+        # not on the whole file: CHAT_LOG has its own deliberate 40 and a blanket 'no [-40:] anywhere' is an arm
+        # that fails for a reason it does not understand.
+        rpc_lines = [ln.strip() for ln in open(PATH, encoding='utf-8').read().splitlines()
+                     if 'RPC_STAMPS[' in ln]
+        note('the endpoint serves the window the gateway KEEPS (one constant, not two)',
+             bool(rpc_lines) and all('RPC_STAMPS_KEEP' in ln for ln in rpc_lines),
+             f'lines={rpc_lines}')
+        saved_keep = G.RPC_STAMPS_KEEP
+        try:
+            G.RPC_STAMPS_KEEP = 40                              # HEAD's served window
+            evicted = journal_holds_the_click()
+            note('SABOTAGE: at the old 40-row window the click is already gone (this arm can fail)',
+                 not any(str(r.get('method', '')).endswith('session/new') for r in evicted),
+                 f'rows={len(evicted)}')
+        finally:
+            G.RPC_STAMPS_KEEP = saved_keep
 
         # ---- the two-sided half: put the OLD behaviour back and prove the arms above turn RED. Without this
         # an arm that passes because it never looked is indistinguishable from an arm that passes because the

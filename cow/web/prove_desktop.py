@@ -1274,16 +1274,44 @@ def main():
             chatState !== Idle, which is the same fact the composer's hiding rule uses. The prose test stays as
             a second signal because Desktop's wording is different and both surfaces run through here."""
             end = time.time() + timeout
+            busy = None
             while time.time() < end:
                 busy = cdp.eval(r"""(() => {
-                  if (document.querySelector('[data-testid=loading-indicator]')) return 'spinner';
+                  // A spinner inside the hidden search-overlay twin is not a turn in progress: the transcript
+                  // is mounted twice on this surface, so count only a VISIBLE one.
+                  const vis = (e) => { const r = e.getBoundingClientRect();
+                                       return r.width > 0 && r.height > 0; };
+                  for (const n of document.querySelectorAll('[data-testid=loading-indicator]')) {
+                    if (vis(n)) return 'spinner';
+                  }
                   return /is working on it|Thinking\.\.\.|goose is thinking|Running a command/i.test(
                       (document.body.innerText || '')) ? 'prose' : false;
                 })()""")
                 if busy is False:
                     return True
+                # ...and the fact an arm actually needs is not 'nothing is thinking anywhere' - it is 'the bar
+                # I am about to use is usable'. Measured after tightening the test above: six arms sat on the
+                # full timeout because webOpenTurns legitimately paints 'still working' for a turn running in
+                # ANOTHER chat, which is the feature, not a blockage. So if the composer is demonstrably ready
+                # (laid-out chip, enabled textarea, enabled send), proceed - and SAY that we did.
+                ready = cdp.eval(r"""(() => {
+                  const vis = (e) => { const r = e.getBoundingClientRect();
+                                       return r.width > 4 && r.height > 4; };
+                  const chip = Array.from(document.querySelectorAll('[data-testid=web-model-chip]'))
+                                   .some(vis);
+                  const t = document.querySelector('[data-testid=chat-input]')
+                            || document.querySelector('textarea');
+                  if (!chip || !t || t.disabled) return false;
+                  const form = t.closest('form');
+                  const send = form ? form.querySelector('button[type=submit]') : null;
+                  return !(send && send.disabled);
+                })()""")
+                if ready is True:
+                    print(f'  .. {label}: a turn is open elsewhere ({busy}) but the bar is ready - '
+                          f'continuing', flush=True)
+                    return True
                 time.sleep(2)
-            print(f'  .. {label}: still busy after {timeout}s', flush=True)
+            print(f'  .. {label}: still busy after {timeout}s (last={busy!r})', flush=True)
             return False
 
         PROFILE_LABEL = {}

@@ -59,7 +59,14 @@ STRIP_ALWAYS = {'cookie', 'x-auth-request-user', 'x-forwarded-user', 'x-remote-u
 WORKERS = {}                  # user -> dict(proc, port, key, home, started)
 LAST_FORWARD = []              # what we actually sent to a worker - see /gateway/debug-forwarded
 THINK_STAMPS = []              # the last enable_thinking decisions - see /gateway/debug-thinking
+# How much of the journal to keep, and serve. It has to be bigger than 'the last few requests': the
+# controls ask for ONE row (the click that proves a switch or a thinking pick crossed the boundary) and
+# they ask up to a minute later, while the staff tab's own extension polling appends a row per request.
+# At 40 served / 80 kept those rows were evicted before the arm looked, which read as 'the page never
+# asked' (measured 22 Dec: 'thinking-reaches-the-worker last=None' with the journal line present in
+# journald). 400 rows of small dicts is nothing; losing the proof is the expensive failure.
 RPC_STAMPS = []                # the last ACP methods the browser asked the worker for - /gateway/debug-rpc
+RPC_STAMPS_KEEP = 400
 MEMORY_STAMPS = []             # the last memory blocks written for a chat - /gateway/debug-memories
 SESSION_EFFORT = {}            # (user, sessionId) -> thinking_effort the human picked by hand
 STATE_EFFORT = {}              # profile -> the level profiles.yaml says to start on (thinking-derived)
@@ -1269,7 +1276,7 @@ def note_inbound(user, profile, obj):
                                'method': str(method), 'dir': direction,
                                'session_id': (obj.get('params') or {}).get('sessionId')
                                if isinstance(obj.get('params'), dict) else None})
-            del RPC_STAMPS[:-80]
+            del RPC_STAMPS[:-RPC_STAMPS_KEEP]
     except Exception:
         return
 
@@ -1721,6 +1728,7 @@ def ws_stamp_stream(user, profile, buf):
                                            'session_id': params.get('sessionId'),
                                            'config_id': params.get('configId'),
                                            'value': _brief(params.get('value'))})
+                        del RPC_STAMPS[:-RPC_STAMPS_KEEP]
                     log(f'rpc seen user={user} profile={prof_said}({prof_src}) method={method} '
                         f'config={params.get("configId")} value={_brief(params.get("value"))}')
                 # A thinking level the staff member chose BY HAND outranks the profile default: it is the
@@ -1988,7 +1996,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/gateway/debug-rpc':
             # What the browser actually asked the worker for (thinking_effort, an extension switch, a
             # loop). The control asserts on this instead of trusting that a rendered button works.
-            return self._send(200, json.dumps(RPC_STAMPS[-40:], indent=2))
+            # serve the window we keep, not a fourth of it - the endpoint exists to be asked about a
+            # specific click, and an arm that cannot see it draws the wrong conclusion about the product
+            return self._send(200, json.dumps(RPC_STAMPS[-RPC_STAMPS_KEEP:], indent=2))
         if path == '/gateway/debug-chats':
             # What the harness gave each chat, and which of those bindings it could prove.
             return self._send(200, json.dumps({'on': chat_folders_on(),

@@ -55,16 +55,26 @@ export async function levelForActiveProfile(): Promise<ThinkingLevel> {
  * Tell the worker the level the screen is showing, before this turn runs. webSubmit calls it; the chip calls
  * it too when a session appears. Returns a short string so a control (or a console) can see what happened
  * instead of trusting that it worked.
+ *
+ * `force` exists because a CLICK is not a re-render. The dedupe below is there to stop a component that mounts
+ * twenty times from spamming set_config_option; it must not also silence the one moment a person actually
+ * chose. Measured on the board (prove_desktop, thinking-stamped, 22 Dec): the chip read 'Off' and the gateway
+ * forwarded effort=high, because the person's click on 'Off' was swallowed by `next === level` in the chip and
+ * the gateway still remembered a High pick taken earlier for that profile. Showing one level and sending another
+ * is the switcher bug all over again, in the one control staff use to decide whether the model reasons.
  */
-export async function ensureWebSessionThinking(sessionId?: string): Promise<string> {
+export async function ensureWebSessionThinking(
+  sessionId?: string,
+  opts?: { force?: boolean },
+): Promise<string> {
   const sid = String(sessionId ?? '');
   if (!sid) return 'skipped: no session yet';
   const want = await levelForActiveProfile();
-  if (applied.get(sid) === want) return `already ${want}`;
+  if (!opts?.force && applied.get(sid) === want) return `already ${want}`;
   try {
     await acpSetSessionThinkingEffort(sid, want as ThinkingEffort);
     applied.set(sid, want);
-    return `session thinking=${want}`;
+    return `session thinking=${want}${opts?.force ? ' (forced)' : ''}`;
   } catch (e) {
     // Reported, not swallowed: the chip must not be the only place that believes this level is in force.
     return `thinking push failed: ${String(e).slice(0, 140)}`;

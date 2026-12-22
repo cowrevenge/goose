@@ -82,6 +82,21 @@ describe('web thinking level', () => {
     expect(again).toContain('already high');
   });
 
+  it('a FORCED push re-tells a session it already told (the chip clicks through the dedupe)', async () => {
+    await ensureWebSessionThinking('sess-force');
+    const out = await ensureWebSessionThinking('sess-force', { force: true });
+    expect(setEffort).toHaveBeenCalledTimes(2);
+    expect(setEffort).toHaveBeenLastCalledWith('sess-force', 'high');
+    expect(out).toContain('(forced)');
+  });
+
+  it('and force does not invent a level: it sends what the screen shows', async () => {
+    remember('Fast', 'off');                     // the person chose Off; the profile default is high
+    const out = await ensureWebSessionThinking('sess-force2', { force: true });
+    expect(setEffort).toHaveBeenCalledWith('sess-force2', 'off');
+    expect(out).toContain('session thinking=off');
+  });
+
   it('a FAILED push is REPORTED, not swallowed (the bug that let the chip lie)', async () => {
     setEffort.mockRejectedValue(new Error('provider has no effort option'));
     const out = await ensureWebSessionThinking('sess-bad');
