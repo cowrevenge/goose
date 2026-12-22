@@ -136,8 +136,8 @@ export function WebMemoriesPanel({ sessionId }: { sessionId?: string }) {
       }
       setSavedAt((s) => ({ ...s, [scope]: Date.now() }));
       void load();
-    } catch {
-      setErrors((e) => ({ ...e, [scope]: String(e).slice(0, 140) }));
+    } catch (err) {
+      setErrors((prev) => ({ ...prev, [scope]: String(err).slice(0, 140) }));
     } finally {
       setBusy(null);
     }
