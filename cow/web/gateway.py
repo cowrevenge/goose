@@ -1643,6 +1643,45 @@ def chat_scan_sse(user, chunk, tail):
 
 
 
+def relay_profile(user, profile, sid):
+    """Which profile a RELAYED frame belongs to, and where that answer came from.
+
+    The websocket handshake names a profile once (?profile= on the upgrade URL), and
+    profile_of() returns None for an empty one. That is fine for routing (the worker was already chosen) but
+    it made every stamp for the DEFAULT profile read 'profile=None', and it silently applied the default
+    profile's thinking setting to a chat bound to another one. So fall back to the chat's own binding -
+    chat_profile() reads it from disk, so it survives a restart - and say which of the two answered, because
+    'the URL said it' and 'we inferred it from the chat' are different facts to debug with.
+
+    Fail-closed: no URL profile, no chat binding and no configured default returns (None, 'none'). The
+    alternative - guessing - is what turns a missing binding into a wrong model that looks right.
+
+    The last arm is an inference, not a fact from the wire, so it is LABELED: worker_for_profile(user, None)
+    hands the connection the plain worker_for(user), the one started from the gateway process environment
+    (deployment: the default profile). Recording STATE['profiles_default'] with src='default' says what we
+    used AND how we know, which is the difference an arm can debug with. /gateway/debug-rpc carries
+    profile_src for exactly this reason.
+    """
+    if profile:
+        return profile, 'url'
+    said = None
+    if sid:
+        try:
+            said = chat_profile(user, sid)
+        except Exception as e:                      # a broken read must not kill the relay
+            log(f'relay_profile failed user={user} sid={sid}: {e!r}')
+            said = None
+    if said:
+        return said, 'chat'
+    try:
+        default = STATE.get('profiles_default')
+    except Exception:
+        default = None
+    if default:
+        return default, 'default'
+    return None, 'none'
+
+
 def ws_stamp_stream(user, profile, buf):
     """Rewrite session/prompt frames as they leave the browser. Returns (bytes_to_send, leftover)."""
     refresh_profiles()          # thinking on/off is the panel's to decide; do not serve a stale copy
@@ -1657,6 +1696,11 @@ def ws_stamp_stream(user, profile, buf):
             msg = json.loads(payload)
             method = str(msg.get('method', '')) if isinstance(msg, dict) else ''
             params = msg.get('params') if isinstance(msg, dict) else None
+            # Resolve the profile for THIS frame before anything reads it. Everything below (the rpc stamp,
+            # the thinking precedence, the user's chosen effort) is about a chat, and a chat knows its own
+            # profile even when the socket it arrived on did not.
+            prof_said, prof_src = relay_profile(user, profile,
+                                                params.get('sessionId') if isinstance(params, dict) else None)
             # Record what the browser actually asked the worker for. This is how the control proves the
             # thinking chip, the Loop toggle and an Extensions switch really crossed the boundary - not
             # that they rendered. Names only plus the two fields we act on; never the prompt text.
@@ -1671,12 +1715,13 @@ def ws_stamp_stream(user, profile, buf):
                     new = json.dumps(msg).encode()
                 if interesting:
                     with LOCK:
-                        RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
+                        RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': prof_said,
+                                           'profile_src': prof_src,
                                            'method': method,
                                            'session_id': params.get('sessionId'),
                                            'config_id': params.get('configId'),
                                            'value': _brief(params.get('value'))})
-                    log(f'rpc seen user={user} profile={profile} method={method} '
+                    log(f'rpc seen user={user} profile={prof_said}({prof_src}) method={method} '
                         f'config={params.get("configId")} value={_brief(params.get("value"))}')
                 # A thinking level the staff member chose BY HAND outranks the profile default: it is the
                 # same control Desktop has, and 'thinking: off' on a profile must not silently win after
@@ -1699,7 +1744,7 @@ def ws_stamp_stream(user, profile, buf):
                             # on for Flash, whose whole point is a quick no-reasoning answer. That
                             # mismatch is what Shane caught in a screenshot ('the hint says thinking off
                             # but the button is not off').
-                            USER_EFFORT[(user, profile)] = level
+                            USER_EFFORT[(user, prof_said)] = level
                             if sid:
                                 SESSION_EFFORT[(user, sid)] = level
             if method.endswith('session/prompt') and isinstance(params, dict):
@@ -1714,15 +1759,16 @@ def ws_stamp_stream(user, profile, buf):
                 if 'enable_thinking' not in kwargs:
                     with LOCK:
                         chosen = (SESSION_EFFORT.get((user, params.get('sessionId')))
-                                  or USER_EFFORT.get((user, profile))
-                                  or STATE_EFFORT.get(profile or ''))
+                                  or USER_EFFORT.get((user, prof_said))
+                                  or STATE_EFFORT.get(prof_said or ''))
                     kwargs['enable_thinking'] = (chosen != 'off') if chosen \
-                        else bool(STATE['thinking'].get(profile, True))
+                        else bool(STATE['thinking'].get(prof_said, True))
                 with LOCK:
                     eff_now = (SESSION_EFFORT.get((user, params.get('sessionId')))
-                               or USER_EFFORT.get((user, profile))
-                               or STATE_EFFORT.get(profile or ''))
-                    THINK_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
+                               or USER_EFFORT.get((user, prof_said))
+                               or STATE_EFFORT.get(prof_said or ''))
+                    THINK_STAMPS.append({'t': time.time(), 'user': user, 'profile': prof_said,
+                                         'profile_src': prof_src,
                                          'enable_thinking': kwargs['enable_thinking'],
                                          'effort': eff_now,
                                          # Name the chat. Without this the control can only ask 'what did
@@ -1732,7 +1778,7 @@ def ws_stamp_stream(user, profile, buf):
                                          # to think.
                                          'session_id': params.get('sessionId'),
                                          'via': 'websocket', 'prompt_id': msg.get('id')})
-                log(f'thinking stamped (ws) user={user} profile={profile} '
+                log(f'thinking stamped (ws) user={user} profile={prof_said}({prof_src}) '
                     f'enable_thinking={kwargs["enable_thinking"]}')
                 new = json.dumps(msg).encode()
         except Exception:

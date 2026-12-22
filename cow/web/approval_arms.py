@@ -225,7 +225,12 @@ class ApprovalArms:
 
         a1 = self.approval_attempt(f'echo PERMOK-{stamp}-$((6*7))', f'PERMOK-{stamp}-42')
         clicked = self.click_approval('tool-approval-allow-once') if a1['card'].get('card') else 'no card'
-        ran = self.body_has(f'PERMOK-{stamp}-42') if clicked == 'clicked' else False
+        # 'clicked' is a SUBSTRING, never the whole sentence. click_approval answers 'clicked visible
+        # tool-approval-allow-once' (and cdp_click answers '…: clicked at x,y'); the old `== 'clicked'` test
+        # matched NEITHER, so a press that worked was reported as if it never happened and output_seen was
+        # pinned to False. Measured on the board: card=True, click='clicked visible …', output_seen=False.
+        clicked_ok = 'clicked' in str(clicked)
+        ran = self.body_has(f'PERMOK-{stamp}-42') if clicked_ok else False
         after = self.approval_state()
         self.note('permission-card-allow-once-runs-the-tool',
                   bool(a1['card'].get('card')) and after.get('decision') == 'allow_once' and ran,
@@ -249,7 +254,9 @@ class ApprovalArms:
         a3 = self.approval_attempt(f'echo PERMALWAYS-{stamp}-$((9*9))', f'PERMALWAYS-{stamp}-81')
         clicked_aa = (self.click_approval('tool-approval-always-allow')
                       if a3['card'].get('card') else 'no card')
-        ran_aa = self.body_has(f'PERMALWAYS-{stamp}-81') if clicked_aa == 'clicked' else a3['ran_unasked']
+        # same substring rule as the allow arm - see the note above
+        ran_aa = (self.body_has(f'PERMALWAYS-{stamp}-81') if 'clicked' in str(clicked_aa)
+                  else a3['ran_unasked'])
         after_aa = self.approval_state()
         # second turn, same chat, same tool: the asking must be GONE - that is the only difference between
         # the two allow buttons that a person can see

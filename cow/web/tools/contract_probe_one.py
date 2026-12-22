@@ -1,4 +1,4 @@
-"""One profile, one prompt, one verdict - the command contract, without waiting through the whole desktop run.
+r"""One profile, one prompt, one verdict - the command contract, without waiting through the whole desktop run.
 
 Why this exists: contract_probe lives NESTED inside prove_desktop.main() (closures over the page and the
 argparse namespace), so re-grading Fast after a renderer change means running the entire control. The full run
@@ -76,7 +76,12 @@ CHECK = r"""(() => {
     // the tag matters as much as the body: the renderer only turns a fence into cards when the language
     // matches AND the body parses, and I keep having to guess which of the two failed.
     stuckLangs: [...document.querySelectorAll('pre')].filter((n) => (n.innerText || '').includes('"steps"'))
-      .map((n) => (n.querySelector('code')?.className || n.className || 'none').slice(0, 60))
+      .map((n) => (n.querySelector('code')?.className || n.className || 'none').slice(0, 60)),
+    // THE artifact, not my inference about it. 'rawJson: false' with no text to look at is how I end up
+    // guessing at the model's shape for three runs; print the end of the answer (that is where the block is
+    // asked to be) and every code block's head, so a parser fix is written against bytes and not folklore.
+    tail: body.slice(-1800),
+    presAll: pres.map((p) => p.slice(0, 260)).slice(0, 8)
   });
 })()"""
 
@@ -151,6 +156,14 @@ def main():
 
         deadline = time.time() + SECONDS
         seen = None
+        # THE INSTRUMENT LIE THIS FIX REMOVES (measured 22 Dec): breaking on chars>900 stopped the poll on the
+        # FIRST partial answer, and the contract is asked for AT THE END of the reply, so the run printed
+        # 'MODEL DID NOT PRODUCE THE BLOCK' for a model that was still writing it. Prove the answer is FINISHED
+        # before blaming the model: the page text must stop growing across STABLE polls, and only then is
+        # 'no json on the page' an observation about the model rather than about my loop.
+        STABLE = 3
+        last_chars = -1
+        stable = 0
         while time.time() < deadline:
             time.sleep(5)
             if sid:
@@ -162,13 +175,24 @@ def main():
                 seen = json.loads(raw) if isinstance(raw, str) else None
             except Exception:
                 seen = None
-            if seen and (seen.get('cards') or seen.get('rawJson') or seen.get('fenced')
-                         or (seen.get('chars') or 0) > 900):
-                break
+            if not seen:
+                continue
+            if seen.get('cards'):
+                break                       # the thing we are grading happened; stop looking
+            ch = int(seen.get('chars') or 0)
+            if ch and ch == last_chars:
+                stable += 1
+            else:
+                stable = 0
+                last_chars = ch
+            if ch > 200 and stable >= STABLE:
+                break                       # settled: whatever is on the page is the whole answer
         print(f'  page says: {seen}', flush=True)
         print(f'  stuckLangs: {seen.get("stuckLangs") if seen else None}', flush=True)
+        print(f'  presAll: {json.dumps(seen.get("presAll"))[:1200] if seen else None}', flush=True)
         print('  stuckHead>>>', (seen or {}).get('stuckHead', '')[:1400], flush=True)
         print('  aroundRaw>>>', (seen or {}).get('aroundRaw', '')[:1600], flush=True)
+        print('  ANSWER TAIL>>>', (seen or {}).get('tail', '')[:1700], flush=True)
         s = seen or {}
         if s.get('cards') and s.get('cardCopy'):
             ok = True

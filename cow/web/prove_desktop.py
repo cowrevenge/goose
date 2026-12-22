@@ -356,16 +356,35 @@ def _brief_reply(probe):
 def cdp_click(cdp, selector, label):
     """Click by real pointer events: Radix tabs/menus answer pointer events, not element.click().
     Scrolls into view first and retries, because a control in the composer can be below the fold or not
-    yet laid out, and 'no element' vs 'wrong coordinates' are different bugs worth printing."""
+    yet laid out, and 'no element' vs 'wrong coordinates' are different bugs worth printing.
+
+    THE HIDDEN-TWIN RULE (measured 21 Dec, and it cost every permission-card arm on the board): the web surface
+    renders the transcript TWICE - once in the chat and once inside a search overlay whose ancestor chain
+    contains `div.absolute.inset-0.hidden` (display:none). document.querySelector returns that invisible twin
+    FIRST, so a click aimed by coordinates lands on a 0x0 box and the arm reports 'never clickable' about a
+    button a person can see and press. So: prefer the first VISIBLE match, and when there is none, say so with
+    the counts - 'found 2, visible 0' is an instrument complaint, 'found 2, visible 1' points at the product.
+    The same filter approval_arms.py already uses for [data-testid=tool-approval-buttons]."""
     for attempt in range(3):
         box = cdp.eval(f"""(() => {{
-          const e = document.querySelector({json.dumps(selector)});
-          if (!e) return JSON.stringify({{why: 'not in DOM'}});
+          const all = Array.from(document.querySelectorAll({json.dumps(selector)}));
+          if (!all.length) return JSON.stringify({{why: 'not in DOM', found: 0, visible: 0}});
+          const vis = all.filter((e) => {{
+            try {{
+              const b = e.getBoundingClientRect();
+              const s = getComputedStyle(e);
+              return b.width > 0 && b.height > 0 && e.getClientRects().length > 0
+                     && s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0';
+            }} catch (err) {{ return false; }}
+          }});
+          const e = vis[0] || null;
+          if (!e) return JSON.stringify({{why: 'hidden twin only', found: all.length, visible: 0}});
           try {{ e.scrollIntoView({{block: 'center', inline: 'center'}}); }} catch (err) {{}}
           const b = e.getBoundingClientRect();
           return JSON.stringify({{x: b.x + b.width / 2, y: b.y + b.height / 2,
                                   w: b.width, h: b.height,
-                                  vw: innerWidth, vh: innerHeight}});
+                                  vw: innerWidth, vh: innerHeight,
+                                  found: all.length, visible: vis.length}});
         }})()""")
         pt = json.loads(box) if box else None
         if pt and pt.get('w') and pt.get('h') and 0 <= pt['x'] < pt.get('vw', 0) and 0 <= pt['y'] < pt.get('vh', 0):
@@ -374,7 +393,8 @@ def cdp_click(cdp, selector, label):
                                                       'button': 'left', 'clickCount': 1})
             if attempt:
                 print(f'  .. {label}: clicked on attempt {attempt + 1} at {pt}', flush=True)
-            return f'{label}: clicked at {int(pt["x"])},{int(pt["y"])}'
+            return (f'{label}: clicked at {int(pt["x"])},{int(pt["y"])} '
+                    f'(visible {pt.get("visible")} of {pt.get("found")})')
         print(f'  .. {label}: attempt {attempt + 1} no good box: {pt}', flush=True)
         time.sleep(1.0)
     return f'{label}: never clickable ({pt})'
@@ -1244,11 +1264,22 @@ def main():
 
         def wait_idle(label, timeout=150):
             """Desktop hides the composer's left cluster while a turn runs ('goose is working on it'),
-            so facts or a click taken then describe a half-built bar. Wait for the quiet moment."""
+            so facts or a click taken then describe a half-built bar. Wait for the quiet moment.
+
+            Measured cause of 'chip not clickable (no laid-out match for web-model-chip, total 8)': this test
+            was PROSE and the prose it looked for never appears on the web surface, which says
+            'goose is thinking.' - not 'Thinking...'. So wait_idle returned immediately, mid-turn, and the arm
+            clicked a bar the app had deliberately collapsed (every one of the 8 mounted chips 0x0). Ask the
+            product's OWN instrument instead: BaseChat mounts [data-testid=loading-indicator] exactly when
+            chatState !== Idle, which is the same fact the composer's hiding rule uses. The prose test stays as
+            a second signal because Desktop's wording is different and both surfaces run through here."""
             end = time.time() + timeout
             while time.time() < end:
-                busy = cdp.eval(r"""(() => /is working on it|Thinking\.\.\.|Running a command/i.test(
-                              (document.body.innerText || '')))()""")
+                busy = cdp.eval(r"""(() => {
+                  if (document.querySelector('[data-testid=loading-indicator]')) return 'spinner';
+                  return /is working on it|Thinking\.\.\.|goose is thinking|Running a command/i.test(
+                      (document.body.innerText || '')) ? 'prose' : false;
+                })()""")
                 if busy is False:
                     return True
                 time.sleep(2)
@@ -2815,15 +2846,21 @@ def main():
                 pass
         card_ok = False
         card_detail = f'no card seen (send={str(card_sent)[:60]})'
+        card_diag = ''
         deadline_card = time.time() + 240
         while time.time() < deadline_card:
             time.sleep(4)
             raw_cards = cdp.eval(r"""(() => {
               const out = [];
               for (const t of document.querySelectorAll('[data-testid=web-turn-outputs]')) {
+                const r = t.getBoundingClientRect();
                 out.push({ text: (t.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120),
                            in_conversation: !!t.closest('[data-drop-zone]'),
-                           links: t.querySelectorAll('a').length });
+                           // VISIBLE instances only: this transcript is mounted twice (the hidden search
+                           // overlay), and an invisible copy of a card is not something a person can click.
+                           visible: r.width > 0 && r.height > 0,
+                           links: t.querySelectorAll('a').length,
+                           since: t.getAttribute('data-since'), until: t.getAttribute('data-until') });
               }
               return JSON.stringify(out); })()""")
             if raw_cards is None:
@@ -2833,12 +2870,35 @@ def main():
                 break
             cards = json.loads(raw_cards or '[]')
             if cards:
-                card_ok = any(c.get('in_conversation') and card_mark in str(c.get('text'))
+                card_ok = any(c.get('in_conversation') and c.get('visible')
+                              and card_mark in str(c.get('text'))
                               and int(c.get('links') or 0) > 0 for c in cards)
                 card_detail = f'cards={cards}'
                 if card_ok:
                     break
-        note('per-run-file-card-lives-in-the-transcript', card_ok, card_detail)
+        if not card_ok:
+            # 'no card seen' is one word for three bugs: the agent never wrote the file, the backend does not
+            # list it for this chat, or the component hid it (WEB.filePanel off, or producedBetween dropped it
+            # on a clock disagreement). Ask each owner before the next run, unsilenced, because note() truncates
+            # and the answer is what got cut. The FILES arm passes on this surface, so a listing that is empty
+            # HERE is about the chat folder, not about the endpoint.
+            files_rows = None
+            if m_sid:
+                try:
+                    c_f, p_f = api_json(a.url, '/api/files?session=' + urllib.parse.quote(m_sid.group(1)),
+                                        user='staff01')
+                    files_rows = (p_f or {}).get('files') if isinstance(p_f, dict) else p_f
+                except Exception as e:
+                    files_rows = f'unreadable {type(e).__name__}'
+            panel = cdp.eval(r"""(() => ({
+              filePanel: !!document.querySelector('[data-testid=web-files-toggle]'),
+              strip: !!document.querySelector('[data-testid=web-file-strip]'),
+              outputsHead: (document.body.innerText || '').includes('This run produced'),
+            }))()""")
+            card_diag = (f' | backend_files={str(files_rows)[:260]} mounted={panel} '
+                         f'chat={m_sid.group(1) if m_sid else "(no sid)"}')
+            print(f'  .. per-run file card DIAGNOSTIC: {card_diag}', flush=True)
+        note('per-run-file-card-lives-in-the-transcript', card_ok, (card_detail + card_diag)[:400])
 
         # ---- the contract version of the reference behaviour (20 Dec) --------------------------------
         # 'Commands the user runs arrive as fenced blocks with a copy button' was an ALL requirement, and it
@@ -2886,10 +2946,28 @@ def main():
                     pass
             seen = {}
             deadline = time.time() + seconds
+            # ONE fact decided after four failed rounds: the contract is asked for AT THE END of the reply, so
+            # grading the moment a `"steps"` string appears grades HALF AN ANSWER. Measured on Fast: the board
+            # snapshotted at {'cards': 0, 'rawJson': 1, 'fenced': 1} and blamed the RENDERER, while the same
+            # chat a few seconds later - the same model, the same prompt - showed 6 cards with 6 copy buttons
+            # (tools/contract_probe_one.py, 'VERDICT CONTRACT FAST OK'). Fast also narrates its plan in the
+            # open, so 'the json is on the page' is true while the fence is still being written. So: accept an
+            # early success (cards>0 is the claim), but require the page text to STOP GROWING before grading a
+            # non-card answer, and say which of the two happened in the detail.
+            STABLE = 3
+            last_chars = -1
+            stable = 0
+            settled = False
             while time.time() < deadline:
                 time.sleep(4)
                 raw = cdp.eval(r"""(() => {
-                  const zone = document.querySelector('[data-drop-zone]') || document.body;
+                  // a VISIBLE drop zone: the transcript is mounted twice on this surface (the hidden search
+                  // overlay), and counting cards inside the invisible copy is how an arm sees zero of a thing
+                  // the person can see.
+                  const zones = Array.from(document.querySelectorAll('[data-drop-zone]'));
+                  const vis = zones.filter((z) => { const r = z.getBoundingClientRect();
+                                                     return r.width > 0 && r.height > 0; });
+                  const zone = vis[0] || zones[0] || document.body;
                   const cards = zone.querySelectorAll('[data-testid=command-step]');
                   const cardCopy = zone.querySelectorAll('[data-testid=command-step-copy]');
                   const pres = Array.from(zone.querySelectorAll('pre'));
@@ -2906,13 +2984,24 @@ def main():
                     // attribution only: a card title that mentions the apply condition proves the model
                     // used the shape we asked for rather than a lucky json blob
                     applyLine: (txt.split('\n').find((l) => /dry run/i.test(l)) || '').slice(0, 80),
+                    chars: txt.length,
+                    zones: zones.length, visibleZones: vis.length,
                   }); })()""")
                 if raw is None:
                     seen = {'why': 'CDP connection died while polling'}
                     break
                 seen = json.loads(raw or '{}')
-                if int(seen.get('cards') or 0) > 0 or int(seen.get('rawJson') or 0) > 0 \
-                        or int(seen.get('fenced') or 0) > 0:
+                if int(seen.get('cards') or 0) > 0:
+                    settled = True
+                    break                                   # the claim is satisfied; stop looking
+                ch = int(seen.get('chars') or 0)
+                if ch and ch == last_chars:
+                    stable += 1
+                else:
+                    stable = 0
+                    last_chars = ch
+                if ch > 200 and stable >= STABLE:
+                    settled = True                          # the answer is finished; grade what is there
                     break
             profile_said = '?'
             if sid:
@@ -2929,6 +3018,10 @@ def main():
             ok = cards >= 1 and card_copy >= cards
             if ok:
                 blame = 'CARDS RENDERED'
+            elif not settled:
+                # say it plainly: this is not a verdict about the model or the renderer, it is the arm running
+                # out of time while the page was still writing.
+                blame = 'ARM NEVER GOT A SETTLED ANSWER (still growing at the deadline)'
             elif int(seen.get('rawJson') or 0) > 0:
                 blame = 'UI DID NOT RENDER THE CONTRACT (the json is on the page as a code block)'
             elif int(seen.get('fenced') or 0) > 0:
@@ -2938,9 +3031,18 @@ def main():
             else:
                 blame = f'NO ANSWER YET {seen}'
             out = {'profile': profile, 'served_by': profile_said, 'ok': ok, 'blame': blame, 'seen': seen,
-                   'chat': sid}
-            print(f'  .. command-steps contract [{profile}] served_by={profile_said} ok={ok} :: {blame} '
-                  f'{str(seen)[:170]}', flush=True)
+                   'settled': settled, 'chat': sid}
+            print(f'  .. command-steps contract [{profile}] served_by={profile_said} ok={ok} '
+                  f'settled={settled} :: {blame} '
+                  f'{str({k: v for k, v in seen.items() if k != "applyLine"})[:200]}', flush=True)
+            if not ok and int(seen.get('rawJson') or 0) > 0:
+                # the artifact, so a parser fix is written against bytes and not against my guess of them
+                dump = cdp.eval(r"""(() => {
+                  const pres = [...document.querySelectorAll('pre')];
+                  const hit = pres.filter((p) => (p.innerText || '').includes('"steps"'))
+                                  .map((p) => (p.innerText || '').slice(0, 900));
+                  return JSON.stringify(hit.slice(0, 2)); })()""")
+                print(f'  .. command-steps RAW BLOCK [{profile}]: {str(dump)[:1400]}', flush=True)
             return out
 
         fast_contract = contract_probe('Fast', 240)
@@ -3174,37 +3276,67 @@ def main():
             return (next((r.get('name') for r in rows if r.get('active')), None),
                     [r.get('name') for r in rows])
 
-        def click_largest(sel, why):
+        def click_largest(sel, why, settle=24):
             """Click the LARGEST laid-out node matching a selector. The chat view mounts several composers
             (measured: 'of 3 mounted composer(s)'), and the hidden duplicates report 0x0 - a click that
             aims at one of those is the arm's failure, not the product's (this exact trap already bit the
-            delete arm and the Team-button measurement)."""
-            box = cdp.eval(r"""(() => {
-              const want = %S%;
-              const all = Array.from(document.querySelectorAll(want));
-              let best = null, bestArea = -1, seen = [];
-              for (const e of all) {
-                const b = e.getBoundingClientRect();
-                const style = getComputedStyle(e);
-                const laid = b.width > 4 && b.height > 4 && style.display !== 'none'
-                             && style.visibility !== 'hidden' && !e.disabled;
-                seen.push({w: Math.round(b.width), h: Math.round(b.height), laid});
-                if (!laid) continue;
-                const area = b.width * b.height;
-                if (area > bestArea) { bestArea = area; best = b; }
-              }
-              if (!best) return JSON.stringify({why: 'none laid out', total: all.length, seen});
-              return JSON.stringify({x: best.x + best.width / 2, y: best.y + best.height / 2,
-                                     total: all.length, seen});
-            })()""".replace('%S%', json.dumps(sel)))
-            p = json.loads(box or '{}')
-            if p.get('x') is None:
-                return f'no laid-out match for {sel} ({str(p)[:150]})'
+            delete arm and the Team-button measurement).
+
+            Two things this used to get wrong, both measured on the board: it took ONE reading, so a control
+            that mounts a moment late (a chat still re-attaching after a switch) was graded 'not clickable';
+            and when nothing was laid out it printed 8 identical {w:0,h:0} without saying WHO hides them, which
+            left the next reader guessing between the search-overlay twin and a collapsed composer. So: retry
+            for `settle` seconds, and on failure return the ancestor chain that carries the display:none."""
+            last = None
+            end = time.time() + settle
+            while True:
+                box = cdp.eval(r"""(() => {
+                  const want = %S%;
+                  const all = Array.from(document.querySelectorAll(want));
+                  let best = null, bestArea = -1, seen = [];
+                  for (const e of all) {
+                    const b = e.getBoundingClientRect();
+                    const style = getComputedStyle(e);
+                    const laid = b.width > 4 && b.height > 4 && style.display !== 'none'
+                                 && style.visibility !== 'hidden' && !e.disabled;
+                    seen.push({w: Math.round(b.width), h: Math.round(b.height), laid});
+                    if (!laid) continue;
+                    const area = b.width * b.height;
+                    if (area > bestArea) { bestArea = area; best = b; }
+                  }
+                  if (!best) {
+                    // name the hider: walk up from the first match and report the ancestors that are not
+                    // rendered. 'div.absolute.inset-0.hidden' is the search-overlay twin; anything else is a
+                    // product answer (a collapsed composer, a closed panel) worth reading in the log.
+                    const hiders = [];
+                    let n = all[0];
+                    for (let d = 0; n && d < 12; d++, n = n.parentElement) {
+                      const s = getComputedStyle(n);
+                      const b = n.getBoundingClientRect();
+                      if (s.display === 'none' || s.visibility === 'hidden' || b.width === 0 || b.height === 0) {
+                        hiders.push(n.tagName.toLowerCase() + '.' +
+                                    String(n.className || '').split(/\\s+/).slice(0, 5).join('.') +
+                                    ' {display:' + s.display + ',w:' + Math.round(b.width) + '}');
+                      }
+                    }
+                    return JSON.stringify({why: 'none laid out', total: all.length, seen, hiders});
+                  }
+                  return JSON.stringify({x: best.x + best.width / 2, y: best.y + best.height / 2,
+                                         total: all.length, seen});
+                })()""".replace('%S%', json.dumps(sel)))
+                p = json.loads(box or '{}')
+                last = p
+                if p.get('x') is not None or time.time() >= end:
+                    break
+                time.sleep(2)
+            if last.get('x') is None:
+                return (f'no laid-out match for {sel} '
+                        f'(total={last.get("total")} hiders={str(last.get("hiders"))[:170]})')
             for mtype in ('mousePressed', 'mouseReleased'):
                 cdp.send('Input.dispatchMouseEvent',
-                         {'type': mtype, 'x': p['x'], 'y': p['y'], 'button': 'left',
+                         {'type': mtype, 'x': last['x'], 'y': last['y'], 'button': 'left',
                           'clickCount': 1})
-            return f'clicked at {int(p["x"])},{int(p["y"])} of {p.get("total")} match(es)'
+            return f'clicked at {int(last["x"])},{int(last["y"])} of {last.get("total")} match(es)'
 
         def profile_in_this_chat(name):
             """Click the chip WITHOUT leaving the chat and prove the bar moved. Deliberately does not go_hub:
