@@ -17,6 +17,7 @@ import { currentLocale, currentMessageLocale, loadMessages } from '../i18n';
 import { installElectronShim } from './preloadShim';
 import { installWebChatScope } from './webChatScope';
 import { installWebOpenTurns } from './webOpenTurns';
+import WebTurnWatch from './WebTurnWatch';
 import { installWebSubmit } from './webSubmit';
 import { installWebPermissions } from './webPermissions';
 
@@ -89,6 +90,8 @@ const App = lazy(() => import('../App'));
           <ConfigProvider>
             <ErrorBoundary>
               <App />
+              {/* A turn the gateway denies must say so instead of spinning (see webOpenTurns.ts). */}
+              <WebTurnWatch />
             </ErrorBoundary>
           </ConfigProvider>
         </Suspense>
