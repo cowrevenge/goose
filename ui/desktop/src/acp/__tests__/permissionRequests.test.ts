@@ -4,6 +4,7 @@ import type {
 } from '@agentclientprotocol/sdk/unstable';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  acpPermissionLog,
   cancelAcpPermissionRequestsForSession,
   permissionGenerationId,
   requestAcpPermission,
@@ -363,5 +364,40 @@ describe('a deny must not fall through to an allow option', () => {
     expect(resolveAcpPermissionRequest('session-d3', 'tool-d3', gen, 'allow_once')).toBe(true);
     const response = await p;
     expect(response.outcome.outcome).toBe('selected');
+  });
+  // The seam the box control reads (window.__goosePermissionLog). It is the only thing that tells a press
+  // that was refused from a press that was answered and then died on the way out - and on 10.0.0.93 that is
+  // literally the difference between three suspected owners of the same symptom. These two arms keep it from
+  // rotting into a log that says nothing.
+  it('the seam records the two steps a clean answer takes', async () => {
+    const p = requestAcpPermission(permissionRequest('seam-1', 'tool-seam-1'));
+    const gen = appliedGeneration();
+    expect(resolveAcpPermissionRequest('seam-1', 'tool-seam-1', gen, 'allow_once')).toBe(true);
+    await p;
+    const why = acpPermissionLog('tool-seam-1').map((r) => r.why);
+    expect(why.some((w) => w.startsWith('asked tool-seam-1'))).toBe(true);
+    expect(why.some((w) => w.startsWith('answered tool-seam-1'))).toBe(true);
+    expect(why.some((w) => w.startsWith('store answered tool-seam-1'))).toBe(true);
+    expect(why.some((w) => w.startsWith('agent answered tool-seam-1'))).toBe(true);
+    expect(why.some((w) => w.startsWith('FAILED'))).toBe(false);
+  });
+
+  it('the seam names the step that threw, so an answered press is not mistaken for a delivered one', async () => {
+    // The exact shape measured on the box: 'answered' appeared in the log, the card never changed and the
+    // tool never ran, because the store call threw into the caller's console.error. Without a named step
+    // that log line is worse than no log - it says the click worked.
+    vi.mocked(acpChatSessionActions.resolveUserInputRequest).mockImplementationOnce(() => {
+      throw new Error('store exploded');
+    });
+    const p = requestAcpPermission(permissionRequest('seam-2', 'tool-seam-2'));
+    const gen = appliedGeneration();
+    expect(() => resolveAcpPermissionRequest('seam-2', 'tool-seam-2', gen, 'allow_once')).toThrow(
+      'store exploded'
+    );
+    const why = acpPermissionLog('tool-seam-2').map((r) => r.why);
+    expect(why.some((w) => w.startsWith('FAILED store answered tool-seam-2'))).toBe(true);
+    expect(why.some((w) => w.startsWith('agent answered tool-seam-2'))).toBe(false);
+    // and the promise is still pending: the agent was never told, which is why the tool never ran.
+    await expectStillPending(p);
   });
 });

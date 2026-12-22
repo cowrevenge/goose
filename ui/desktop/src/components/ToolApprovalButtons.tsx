@@ -37,6 +37,10 @@ const i18n = defineMessages({
     id: 'toolApprovalButtons.cancelled',
     defaultMessage: 'Cancelled',
   },
+  approvalFailed: {
+    id: 'toolApprovalButtons.approvalFailed',
+    defaultMessage: 'Your answer did not reach the agent. Try again.',
+  },
   staleApprovalRequest: {
     id: 'toolApprovalButtons.staleApprovalRequest',
     defaultMessage: 'This approval request is no longer active.',
@@ -111,12 +115,27 @@ export default function ToolApprovalButtons({ data }: { data: ToolApprovalData }
   const handleAction = async (action: Permission) => {
     try {
       if (resolveAcpPermissionRequest(sessionId, id, generation, action)) {
+        // Write the receipt BEFORE React is asked to re-render, synchronously, here. resolveAcpPermissionRequest
+        // tells the session store first, and that notification can unmount THIS card in the same tick - and an
+        // unmounted component never runs the effect that used to write this record. That is exactly what the
+        // box showed: the seam logged 'agent answered', the card kept offering the buttons, and no decision
+        // line existed anywhere in the document (decisions_found=0). A person who pressed Allow and then sees
+        // the buttons again does not believe they answered, and neither can the control.
+        globalApprovalState.set(generation || id, { decision: action, isClicked: true });
+        if (id) globalApprovalState.set(id, { decision: action, isClicked: true });
+        if (generation) globalApprovalState.set(generation, { decision: action, isClicked: true });
         setResolvedDecision(action);
       } else {
         setApprovalError(intl.formatMessage(i18n.staleApprovalRequest));
       }
     } catch (err) {
       console.error('Error confirming tool action:', err);
+      // A press that blew up must SAY so on the card. Before this the only trace was a console.error nobody
+      // using the team UI can open, and the person was left with a card that looks untouched after they
+      // clicked it - which reads as 'the button is broken' and is the exact eternal-spinner class we agreed
+      // a person must never be left in.
+      const detail = err instanceof Error ? err.message : String(err);
+      setApprovalError(`${intl.formatMessage(i18n.approvalFailed)} ${detail}`.slice(0, 240));
     }
   };
 

@@ -16,6 +16,34 @@ interface PendingPermissionRequest {
 const pendingRequests = new Map<string, PendingPermissionRequest[]>();
 
 /**
+ * Why a click was refused, in the process that decides it. Every `return false` below is a different failure
+ * with a different owner (the store, the card, the agent), and on the box all three looked identical: the arm
+ * pressed the button, nothing ran, and nothing anywhere said why. Records the ask and each refusal, never the
+ * prompt text. Read it from the page with window.__goosePermissionLog().
+ */
+const PERMISSION_LOG_LIMIT = 80;
+const permissionLog: { t: number; why: string }[] = [];
+
+function notePermission(why: string): void {
+  try {
+    permissionLog.push({ t: Date.now(), why });
+    if (permissionLog.length > PERMISSION_LOG_LIMIT) permissionLog.splice(0, permissionLog.length - PERMISSION_LOG_LIMIT);
+  } catch {
+    /* a logging seam must never break the approval path */
+  }
+}
+
+export function acpPermissionLog(toolCallId?: string): { t: number; why: string }[] {
+  const rows = permissionLog.slice(-PERMISSION_LOG_LIMIT);
+  if (!toolCallId) return rows;
+  return rows.filter((r) => String(r.why).includes(toolCallId));
+}
+
+if (typeof window !== 'undefined') {
+  (window as unknown as { __goosePermissionLog?: unknown }).__goosePermissionLog = acpPermissionLog;
+}
+
+/**
  * A unique id for one permission request. It must NOT be `crypto.randomUUID()` directly: that API exists only
  * in a secure context, and the team web UI is served over plain http://10.0.0.93 - where it threw before the
  * card could render, which is what made the agent's session/request_permission fail with -32603 and left the
@@ -40,6 +68,10 @@ export async function requestAcpPermission(
     const list = pendingRequests.get(key) ?? [];
     list.push({ ...permissionRequest, resolve });
     pendingRequests.set(key, list);
+    notePermission(
+      `asked ${request.toolCall.toolCallId} [${String(request.toolCall.title || '').slice(0, 70)}] `
+      + `gen=${String(generation).slice(0, 8)} copies=${list.length}`
+    );
     acpChatSessionActions.applyPermissionRequest(permissionRequest);
   });
 }
@@ -53,6 +85,7 @@ export function resolveAcpPermissionRequest(
   const key = permissionRequestKey(sessionId, toolCallId);
   const list = pendingRequests.get(key);
   if (!list || !list.length) {
+    notePermission(`refused ${toolCallId}: nothing pending for that call (clicked gen=${String(generation).slice(0, 8)})`);
     return false;
   }
   // The card that was clicked names ONE generation. Because the same call can be pending more than once (the
@@ -61,20 +94,39 @@ export function resolveAcpPermissionRequest(
   // A card must say WHICH request it is answering; an untagged click is a stale render and is refused (an
   // earlier arm pins this, and it is what stops an old card resolving a newer question).
   if (!generation) {
+    notePermission(`refused ${toolCallId}: the card carried no generation (pending: ${list.map((p) => String(p.generation).slice(0, 8)).join(',')})`);
     return false;
   }
   const hit = list.filter((pending) => pending.generation === generation);
   if (!hit.length) {
+    notePermission(`refused ${toolCallId}: clicked gen=${String(generation).slice(0, 8)} not pending (pending: ${list.map((p) => String(p.generation).slice(0, 8)).join(',')})`);
     return false;
   }
   const response = permissionResponseForAction(hit[0].request, action);
   pendingRequests.delete(key);
-  acpChatSessionActions.resolveUserInputRequest(
-    sessionId,
-    acpPermissionUserInputRequestId(toolCallId)
-  );
-  for (const pending of list) {
-    pending.resolve(response);
+  notePermission(`answered ${toolCallId} ${action}: ${list.length} copy/copies resolved`);
+  // Everything below can throw, and the caller's `catch` only does console.error - which on the box meant a
+  // press that the seam recorded as 'answered', the card that never changed, and a tool that never ran, with
+  // no trace of which of the two steps failed. Record the step and the error, then rethrow so behaviour is
+  // unchanged: the receipt still has to come from the component, and an exception still has to propagate.
+  try {
+    acpChatSessionActions.resolveUserInputRequest(
+      sessionId,
+      acpPermissionUserInputRequestId(toolCallId)
+    );
+    notePermission(`store answered ${toolCallId}: the chat is back to streaming`);
+  } catch (err) {
+    notePermission(`FAILED store answered ${toolCallId}: ${String(err).slice(0, 160)}`);
+    throw err;
+  }
+  try {
+    for (const pending of list) {
+      pending.resolve(response);
+    }
+    notePermission(`agent answered ${toolCallId}: the worker has the decision`);
+  } catch (err) {
+    notePermission(`FAILED agent answered ${toolCallId}: ${String(err).slice(0, 160)}`);
+    throw err;
   }
   return true;
 }

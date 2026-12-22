@@ -174,7 +174,9 @@ class ApprovalArms:
               const btns = Array.from(document.querySelectorAll('[data-testid=tool-approval-buttons]'));
               const decs = Array.from(document.querySelectorAll('[data-testid=tool-approval-decision]'));
               const mine = btns.filter((e) => !NEEDLE || (e.getAttribute('data-tool') || '').includes(NEEDLE));
-              const b = mine.filter(vis)[0] || mine[0] || null;
+              const mineVis = mine.filter(vis);
+              const b = mineVis[0] || mine[0] || null;
+              const self_card_visible = mineVis.length > 0;
               let d = null;
               if (b) {
                 const scope = b.parentElement || b;
@@ -194,6 +196,7 @@ class ApprovalArms:
                   // and a decision that IS in the DOM would read as 'said nothing'.
                   filter((w) => (document.body.textContent || '').includes(w));
               return JSON.stringify({ card: !!b,
+                                      card_visible: self_card_visible,
                                       tool: b ? b.getAttribute('data-tool') : null,
                                       decision: d ? d.getAttribute('data-decision') : null,
                                       shown: d ? (d.innerText || '').slice(0, 80) : null,
@@ -230,6 +233,47 @@ class ApprovalArms:
         time.sleep(1.0)
         return out
 
+    def answered_the_worker(self, sid):
+        """Did our decision actually LEAVE the browser and go to the worker?
+
+        A permission decision is a JSON-RPC REPLY: an id and a result, and no method - so the gateway journal
+        had no shape to put it in until pass 284 stamped 'out-reply' against the request it pairs with. This is
+        the edge that separates 'our page kept the decision' from 'the worker got it and did nothing', and on
+        the box those two look identical from the browser.
+        """
+        try:
+            rows = self.rpc(sid) or []
+        except Exception as e:
+            return f'rpc unreadable {type(e).__name__}'
+        out = [r for r in rows if r.get('dir') == 'out-reply']
+        asked = [r for r in rows
+                 if r.get('dir') == 'in' and 'request_permission' in str(r.get('method'))]
+        last = out[-1] if out else None
+        return (f'asked={len(asked)} out_reply={len(out)} '
+                f'methods={sorted({str(r.get("method")) for r in out})} last={last}')
+
+    def permission_log(self, tool_call_id=None):
+        """What the page's OWN permission module says it did with our click.
+
+        resolveAcpPermissionRequest has four `return false` paths with three different owners (the store,
+        the card, the agent), and on the box every one of them printed the same sentence: pressed, nothing
+        ran, no receipt. ui/desktop/src/acp/permissionRequests.ts now records the ask and each refusal in
+        the process that decides it, so the arm names WHICH gate held it instead of guessing at one.
+
+        No needle here on purpose: the log keys on the tool CALL id, not on the command path our card is
+        matched by, and filtering by a string that is not in the rows would report 'nothing happened' for a
+        page that logged six lines.
+        """
+        out = self.cdp.eval(r"""(() => {
+          const f = window.__goosePermissionLog;
+          if (typeof f !== 'function') return 'SEAM NOT IN THE DEPLOYED BUNDLE';
+          const WANT = %W%;
+          const rows = (WANT ? f(WANT) : f()) || [];
+          return JSON.stringify({count: rows.length,
+                                 tail: rows.slice(-6).map((r) => String(r.why).slice(0, 150))});
+        })()""".replace('%W%', json.dumps(tool_call_id or None)))
+        return str(out)
+
     def wait_approval(self, seconds=150):
         deadline = time.time() + seconds
         last = {}
@@ -251,25 +295,65 @@ class ApprovalArms:
           const NEEDLE = %N%;
           const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
           const all = Array.from(document.querySelectorAll('[data-testid=%T%]'));
+          // The three buttons live INSIDE the [data-testid=tool-approval-buttons] node, which is the one that
+          // carries data-tool - so 'scope.querySelector(...)' could never find it (querySelector searches
+          // descendants, not the scope itself) and every card looked like somebody else's. Walk UP instead.
+          const cardOf = (e) => {
+            let n = e;
+            for (let i = 0; n && i < 6; i++, n = n.parentElement) {
+              if (n.hasAttribute && n.hasAttribute('data-tool')) return n;
+            }
+            return null;
+          };
           const belongs = (e) => {
             if (!NEEDLE) return true;
-            const scope = (e.closest && e.closest('[data-testid=goose-message-tool]')) || e.parentElement;
-            if (!scope) return false;
-            const b = scope.querySelector('[data-testid=tool-approval-buttons]');
-            return !!b && (b.getAttribute('data-tool') || '').includes(NEEDLE);
+            const c = cardOf(e);
+            return !!c && (c.getAttribute('data-tool') || '').includes(NEEDLE);
           };
-          const el = all.find((e) => vis(e) && belongs(e)) || all.find((e) => vis(e)) || null;
+          // Prefer a VISIBLE instance of our card (that is what a person presses). If ours is mounted but the
+          // pair view is showing a different chat, still press OURS and SAY it was hidden: 'allow runs the tool'
+          // is a claim about the decision reaching the agent, and 'a person can see the card' is a separate
+          // claim the arms carry in card_visible (and tools/deep_long_turn.py asserts on its own).
+          const el = all.find((e) => vis(e) && belongs(e))
+                     || all.find((e) => belongs(e))
+                     || (NEEDLE ? null : (all.find((e) => vis(e)) || null));
           if (!el) return 'none visible (found ' + all.length + ', needle ' + String(NEEDLE).slice(0, 24) + ')';
+          const was_visible = vis(el);
           el.scrollIntoView({ block: 'center' });
           el.click();
-          return 'clicked visible ' + %T%;
+          return 'clicked ' + %T% + ' on our card (' + (was_visible ? 'visible' : 'HIDDEN twin') + ')';
         })()""".replace('%T%', json.dumps(testid)).replace('%N%', json.dumps(needle or None)))
         if 'clicked' in str(out):
             return out
+        if needle:
+            return out                      # no blind click on somebody else's card; the arm says 'none visible'
         return self.click(f'[data-testid={testid}]', testid)
 
+    def open_own_chat(self, sid, why):
+        """Open OUR chat and PROVE the page is on it before anything is pressed or read.
+
+        Measured: the arm graded chat 20261222_5 while location.hash was still #/pair?resumeSessionId=20261222_6
+        - the pair view keeps chats mounted, so 'the card on screen' and 'the transcript I am searching' were
+        somebody else's. A click pressed on the wrong chat can only ever produce a wrong verdict.
+        """
+        if not sid:
+            return False
+        for _try in range(4):
+            ok = self.open_chat(sid, why)
+            time.sleep(2.5)
+            here = self.cdp.eval(r"""(() => String(location.hash || ''))()""") or ''
+            if sid in str(here):
+                return True
+            print(f'  .. permission arm: page is at {str(here)[:70]!r}, not our chat {sid} (try {_try + 1})',
+                  flush=True)
+            time.sleep(2)
+        return False
+
     def body(self):
-        return self.cdp.eval(r"""(() => (document.body.innerText || '').replace(/\s+/g,' '))()""") or ''
+        # textContent, not innerText: the pair view mounts chats it is not showing, and innerText hides their
+        # text - so a transcript that exists could not be found, which is how 'the tool never ran' got asserted
+        # about a chat the page was not even looking at.
+        return self.cdp.eval(r"""(() => (document.body.textContent || '').replace(/\s+/g,' '))()""") or ''
 
     def body_has(self, token, tries=45, gap=2.0):
         for _ in range(tries):
@@ -355,7 +439,7 @@ class ApprovalArms:
                       f'sid={sid} {worker_view} raw={raw[:120]}')
         except Exception as e:
             worker_view = f'worker view unreadable {type(e).__name__}'
-        opened = bool(self.open_chat(sid, f'permission {marker}')) if sid else False
+        opened = self.open_own_chat(sid, f'permission {marker}') if sid else False
         card = self.wait_approval() if opened else {}
         body = self.body()
         # WHO failed, in the two places it can be: the page (a tool row rendered at all?) and the gateway
@@ -381,7 +465,8 @@ class ApprovalArms:
         blame = ('CARD UP (awaiting a decision)' if card.get('card')
                  else 'RAN UNASKED - the worker auto-allowed, no approval happened' if ran_unasked
                  else 'NO CARD AND NO OUTPUT - the model never called the tool, or the ask was swallowed')
-        print(f'  .. permission {marker}: chat={sid} card={card.get("card")} tool={card.get("tool")!r} '
+        print(f'  .. permission {marker}: chat={sid} card={card.get("card")} card_visible={card.get("card_visible")} '
+              f'tool={card.get("tool")!r} '
               f'decision={card.get("decision")!r} ran_unasked={ran_unasked} tool_rows={tools_seen} '
               f'gateway_methods={methods} inbound={inbound} mode={m1[:24]} arm={m2[:34]} :: {blame}',
                   flush=True)
@@ -439,10 +524,14 @@ class ApprovalArms:
         ran = self.body_has(f'PERMOK-{stamp}-42') if clicked_ok else False
         opened_rows = self.open_turn_rows()          # the record lives inside the collapsed fold
         after = self.approval_state()
+        seam1 = self.permission_log()
+        relay1 = self.answered_the_worker(a1['sid'])
         # note() truncates and this is the evidence, so print the whole thing (the reason the arm said FAIL with
         # 'decis...' cut off at the interesting field twice now).
         print(f'  .. permission ALLOW-ONCE after-click DOM: {json.dumps(after)} '
-              f'opened_rows={opened_rows!r} token_in_body={ran}', flush=True)
+              f'opened_rows={opened_rows!r} token_in_body={ran}\n'
+              f'  ..   permission seam says: {seam1}\n'
+              f'  ..   relay says: {relay1}', flush=True)
         self.note('permission-card-allow-once-runs-the-tool',
                   bool(a1['card'].get('card')) and after.get('decision') == 'allow_once' and ran,
                   f"chat={a1['sid']} card={a1['card'].get('card')} tool={a1['card'].get('tool')!r} "
@@ -450,7 +539,7 @@ class ApprovalArms:
                   f"({after.get('decision_from')}) output_seen={ran} "
                   f"line={str(after.get('shown'))[:60]!r} {a1['blame']} picks={a1['picked']} "
                   f"mode_state={a1.get('mode_state','')[:150]!r} "
-                  f"worker={a1.get('worker_view','')[:60]!r}")
+                  f"worker={a1.get('worker_view','')[:60]!r} seam={seam1[:240]!r}")
 
         a2 = self.approval_attempt(*self.token_turn('permdeny', stamp))
         clicked_dn = self.click_approval('tool-approval-deny') if a2['card'].get('card') else 'no card'
@@ -458,8 +547,11 @@ class ApprovalArms:
         ran_dn = self.body_has(f'PERMDENY-{stamp}-64', tries=6, gap=2.0) or a2['ran_unasked']
         self.open_turn_rows()
         after_dn = self.approval_state()
-        print(f'  .. permission DENY after-click DOM: {json.dumps(after_dn)} token_in_body={ran_dn}',
-              flush=True)
+        seam2 = self.permission_log()
+        relay2 = self.answered_the_worker(a2['sid'])
+        print(f'  .. permission DENY after-click DOM: {json.dumps(after_dn)} token_in_body={ran_dn}\n'
+              f'  ..   permission seam says: {seam2}\n'
+              f'  ..   relay says: {relay2}', flush=True)
         self.note('permission-card-deny-stops-the-tool',
                   bool(a2['card'].get('card')) and after_dn.get('decision') == 'deny_once' and not ran_dn,
                   f"chat={a2['sid']} card={a2['card'].get('card')} click={clicked_dn} "
@@ -475,8 +567,12 @@ class ApprovalArms:
                   else a3['ran_unasked'])
         self.open_turn_rows()
         after_aa = self.approval_state()
+        seam3 = self.permission_log()
+        relay3 = self.answered_the_worker(a3['sid'])
         print(f'  .. permission ALWAYS-ALLOW after-click DOM: {json.dumps(after_aa)} '
-              f'token_in_body={ran_aa}', flush=True)
+              f'token_in_body={ran_aa}\n'
+              f'  ..   permission seam says: {seam3}\n'
+              f'  ..   relay says: {relay3}', flush=True)
         # second turn, same chat, same tool: the asking must be GONE - that is the only difference between
         # the two allow buttons that a person can see. Its own planted token, for the same reason: a token the
         # model can compute is a token the model will produce without the tool.
@@ -503,6 +599,15 @@ class ApprovalArms:
                   f"first_ran={ran_aa} second_ran={ran_second} "
                   f"second_card={card_second.get('card')} (False is the claim) send2={str(second)[:60]} "
                   f"{a3['blame']}")
+
+        # a separate claim, kept separate: the decision works even when the pair view is showing another chat,
+        # but a PERSON can only press a card they can see. Do not fold the two into one PASS.
+        seen_visible = any((a.get('card') or {}).get('card_visible') for a in (a1, a2, a3))
+        self.note('permission-card-was-visible-to-a-person', seen_visible,
+                  'at least one of the three approvals was rendered in the chat the page was actually showing '
+                  f'(a1={bool((a1.get("card") or {}).get("card_visible"))} '
+                  f'a2={bool((a2.get("card") or {}).get("card_visible"))} '
+                  f'a3={bool((a3.get("card") or {}).get("card_visible"))})')
 
         left = str(self.arm_shell('ask_before'))      # both spellings: leaving 'shell' armed always_allow is
         mode_back = str(self.perm_mode('auto'))       # how the next run reports 'RAN UNASKED'

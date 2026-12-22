@@ -256,5 +256,38 @@ describe('ToolApprovalButtons', () => {
       expect(screen.getByTestId('tool-approval-decision').getAttribute('data-decision'))
         .toBe('deny_once');
     });
+
+    it('a press that blew up says so instead of leaving a dead card', async () => {
+      // The box measured exactly this: the seam recorded 'answered', the card never changed, the tool never
+      // ran, and the only trace was a console.error. A person pressing Allow once and seeing nothing happens
+      // concludes the button is broken; the screen has to disagree with them in one line.
+      resolveAcpPermissionRequestMock.mockImplementationOnce(() => {
+        throw new Error('store exploded');
+      });
+      renderWithIntl(<ToolApprovalButtons data={freshData()} />);
+      await userEvent.click(screen.getByTestId('tool-approval-allow-once'));
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('Your answer did not reach the agent');
+      expect(alert).toHaveTextContent('store exploded');
+      expect(screen.queryByTestId('tool-approval-decision')).toBeNull();
+    });
+
+    it('keeps the receipt when answering unmounts the card (the store is told first)', async () => {
+      // resolveAcpPermissionRequest notifies the session store, and that notification can unmount this card in
+      // the same tick - before the effect that used to write the record ever runs. Measured on the box: the
+      // seam logged the decision going out, and no [data-testid=tool-approval-decision] existed anywhere in
+      // the document. So the write happens in the click handler, not in an effect.
+      const data = freshData();
+      const card = renderWithIntl(<ToolApprovalButtons data={data} />);
+      resolveAcpPermissionRequestMock.mockImplementationOnce(() => {
+        card.unmount();                 // what the store notification does to this instance
+        return true;
+      });
+      await userEvent.click(screen.getByTestId('tool-approval-allow-once'));
+      renderWithIntl(<ToolApprovalButtons data={data} />);
+      const receipt = screen.getByTestId('tool-approval-decision');
+      expect(receipt.getAttribute('data-decision')).toBe('allow_once');
+      expect(receipt).toHaveTextContent('developer__shell - Allowed once');
+    });
   });
 });

@@ -66,6 +66,10 @@ THINK_STAMPS = []              # the last enable_thinking decisions - see /gatew
 # asked' (measured 22 Dec: 'thinking-reaches-the-worker last=None' with the journal line present in
 # journald). 400 rows of small dicts is nothing; losing the proof is the expensive failure.
 RPC_STAMPS = []                # the last ACP methods the browser asked the worker for - /gateway/debug-rpc
+# (user, id) -> (method, session_id) for a worker->browser REQUEST we still owe an answer to, so a reply
+# can be stamped with what it answered. Bounded; evidence, never behaviour.
+PENDING_INBOUND = {}
+PENDING_INBOUND_KEEP = 400
 RPC_STAMPS_KEEP = 400
 MEMORY_STAMPS = []             # the last memory blocks written for a chat - /gateway/debug-memories
 SESSION_EFFORT = {}            # (user, sessionId) -> thinking_effort the human picked by hand
@@ -1271,6 +1275,17 @@ def note_inbound(user, profile, obj):
         # session/update through this same parse site, so if the notifications are missing the stamp is
         # blind and 'no permission request' would mean nothing.
         direction = 'in' if 'id' in obj else 'in-note'
+        if direction == 'in':
+            # Remember what we were asked, keyed by the id the browser must answer. Without this the reply
+            # is unpairable: it carries an id and a result but no method and no sessionId, so an arm cannot
+            # tell 'the answer went back' from 'the page kept the decision to itself'.
+            with LOCK:
+                PENDING_INBOUND[(user, obj.get('id'))] = (
+                    str(method),
+                    (obj.get('params') or {}).get('sessionId')
+                    if isinstance(obj.get('params'), dict) else None)
+                while len(PENDING_INBOUND) > PENDING_INBOUND_KEEP:
+                    PENDING_INBOUND.pop(next(iter(PENDING_INBOUND)), None)
         with LOCK:
             RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
                                'method': str(method), 'dir': direction,
@@ -1708,6 +1723,24 @@ def ws_stamp_stream(user, profile, buf):
             # profile even when the socket it arrived on did not.
             prof_said, prof_src = relay_profile(user, profile,
                                                 params.get('sessionId') if isinstance(params, dict) else None)
+            # A REPLY has no method: it is the browser answering the worker, which is exactly what a
+            # permission decision is. Pair it back to the request it answers and record that it crossed.
+            if not method and isinstance(msg, dict) and ('result' in msg or 'error' in msg):
+                asked = None
+                with LOCK:
+                    asked = PENDING_INBOUND.pop((user, msg.get('id')), None)
+                with LOCK:
+                    RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': prof_said,
+                                       'profile_src': prof_src,
+                                       'method': asked[0] if asked else 'unknown',
+                                       'dir': 'out-reply',
+                                       'id': msg.get('id'),
+                                       'session_id': asked[1] if asked else None,
+                                       'errored': 'error' in msg})
+                    del RPC_STAMPS[:-RPC_STAMPS_KEEP]
+                log('rpc reply out user=%s id=%s answers=%s session=%s errored=%s'
+                    % (user, msg.get('id'), asked[0] if asked else '?',
+                       asked[1] if asked else '?', 'error' in msg))
             # Record what the browser actually asked the worker for. This is how the control proves the
             # thinking chip, the Loop toggle and an Extensions switch really crossed the boundary - not
             # that they rendered. Names only plus the two fields we act on; never the prompt text.
