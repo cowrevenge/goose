@@ -90,7 +90,7 @@ Worth knowing before they ask: a trivial prompt through this stack cost **119,24
 
 - **Linux**: the packaging story is real in-tree (`build-cli-linux.yml` matrix, DEB/RPM in the install
   docs, `forge.deb.desktop` / `forge.rpm.desktop`, ghcr multi-arch Dockerfile), but **our** branch has
-  never been built there. Dispatch that workflow on `cow/upgrade-1.62.0` before saying "yes on Linux".
+  never been built there. Dispatch that workflow on `cow/upgrade-1.63.0` before saying "yes on Linux".
 - **Bug to file**: my hand-rolled page reproduced `session/new` going permanently unanswered (4
   requests, no reply) while the identical bytes from a python client got answers; the server log stayed
   clean. ACP UI has not been click-through tested yet. Needs a targeted repro before we call it a

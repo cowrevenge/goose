@@ -4,6 +4,10 @@ Audit of everything we ship or rely on, checked rather than assumed. `[x]` = ver
 this repo/box with the evidence named; `[~]` = expected to work, not yet verified here; `[ ]` = does
 not exist for that OS (and what we do about it).
 
+> Status note (2026-12-23): rows 1, 2, 4, 7 and the web-app notes were measured on the 1.62.0
+> branch and are kept as the historical evidence record. The current fork branch is
+> `cow/upgrade-1.63.0` (upstream v1.63.0); see row 17, `UPGRADE_1.63.0.md` and `README.md`.
+
 | # | tool / system | what it is | Windows | Linux | evidence / what it takes |
 |---|---|---|---|---|---|
 | 1 | **goose Desktop** (our fork) | Electron app with our patches (turn UI, edit-in-place, LoopToggle, image picker) | `[x]` | `[x]` | Win: installed `C:\Goose` = 1.62.0, `app.asar`+`goose.exe` sha256-match the packaged build. Linux: built here in WSL2 Ubuntu 24.04 from this branch - `out/Goose-linux-x64/Goose` (224 MB Electron binary) packaged into **`goose-cow_1.62.0_amd64.deb` (125 MB)** + a portable **tarball (174 MB)** - and the deb now actually contains the backend at `opt/Goose/resources/bin/goose` (162 MB); the first published one did not, because forge only bundles `src/bin` and our script never made upstream's `copy-binary` copy, so a Linux user would have had to install `goose` separately with no error to say so. `cow/linux/make-deb.sh` now fails the build if that file is absent or if `Depends` lost `maim/scrot/grim`, published at <https://github.com/cowrevenge/goose/releases/tag/linux-build>. Used upstream's own path: `just release-binary` (justfile) + the distro deps from `BUILDING_LINUX.md`. Gap: `.rpm` needs `rpmbuild` (forge's maker-rpm aborts the whole make without it), so we added `cow/linux/make-deb.sh` as the fallback |

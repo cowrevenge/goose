@@ -99,3 +99,12 @@ gooseselftest/
 /crates/oi-kit-bindings/examples/uniffi/kotlin/build/
 
 live-in-desktop-design
+
+# Local edit backups (cow/web tools write *.bakNNN / *.preNNN / *.sabNNN beside files)
+*.bak
+*.bak[0-9]*
+*.pre[0-9]*
+*.sab[0-9]*
+
+# Test/scratch output
+ui/desktop/.vitest/
