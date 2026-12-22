@@ -1257,6 +1257,19 @@ def chat_new_session(user, profile, msg, params):
     return True
 
 
+def with_lock_for(fn):
+    """Run fn while holding LOCK, for a caller that is NOT already holding it.
+
+    Separate from effective_effort because that helper must stay callable from inside a `with LOCK:` block:
+    gateway.LOCK is a plain threading.Lock, and re-entering it from the same thread parks the turn forever.
+    """
+    try:
+        with LOCK:
+            return fn()
+    except Exception:
+        return None
+
+
 def effective_effort(user, profile, session_id=None):
     """THE thinking precedence, in one place, for everybody who has to agree about it.
 
@@ -1271,11 +1284,16 @@ def effective_effort(user, profile, session_id=None):
     Returns None when it has nothing to say, so a caller can fall back to its own honest answer instead of
     inventing 'off'.
     """
+    # NO LOCK HERE, on purpose. gateway.LOCK is threading.Lock() - NOT reentrant - and the stamping paths
+    # call this from inside `with LOCK:`; a second acquire on the same thread never returns, and the thread
+    # that forwards a prompt parks forever (measured: the first chat of a run painted its own message and the
+    # agent never answered, so agent-replies and tools-ran went red while later sections, on fresh threads,
+    # stayed green). Reading these dicts is atomic under the GIL. A caller that is NOT already holding the
+    # lock (backend.py's /api/profiles) wraps the call itself.
     try:
-        with LOCK:
-            return ((SESSION_EFFORT.get((user, session_id)) if session_id else None)
-                    or USER_EFFORT.get((user, profile))
-                    or STATE_EFFORT.get(profile or ''))
+        return ((SESSION_EFFORT.get((user, session_id)) if session_id else None)
+                or USER_EFFORT.get((user, profile))
+                or STATE_EFFORT.get(profile or ''))
     except Exception:
         # Evidence must never break the turn it is describing.
         return None

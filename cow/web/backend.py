@@ -2503,8 +2503,10 @@ class Handler(BaseHTTPRequestHandler):
                             # precedence the stamping paths use, so the Thinking chip cannot display a level
                             # the model was not given. Falls back to the profiles.yaml answer when the
                             # gateway has no memory to contribute (and for a call without ?session=).
-                            'effort': (gateway.effective_effort(user, p['name'], want_sid)
-                                       or normalised_effort(p)),
+                            # the caller holds no lock, so it takes the one the helper deliberately
+                            # does not take (see gateway.effective_effort)
+                            'effort': (gateway.with_lock_for(lambda: gateway.effective_effort(
+                                user, p['name'], want_sid)) or normalised_effort(p)),
                             # what the composer chip shows. Server-composed from the model we chose, so
                             # staff see 'sg.gs/qwen4-35b-a3b' and NOT a box or a port; the key is 'label'
                             # on purpose - the leak arm forbids 'host'/'model' reaching the browser.
