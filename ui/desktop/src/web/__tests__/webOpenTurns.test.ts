@@ -14,10 +14,6 @@ const setChatState = vi.fn();
 const getSnapshot = vi.fn();
 const subscribe = vi.fn();
 const claimListeners: Array<(snap: unknown) => void> = [];
-// declared with the others, BEFORE vi.mock: the factory first runs while '../webOpenTurns' is being
-// imported, and a const declared below the imports would not exist yet.
-const clearActivePromptAttempt = vi.fn();
-const stateLog = vi.fn();
 
 vi.mock('../../acp/chatSessionStore', () => ({
   acpChatSessionStore: {
@@ -37,20 +33,13 @@ vi.mock('../../acp/chatSessionStore', () => ({
   // setChatState is on the ACTIONS (chatSessionStore.ts:592) - tsc caught me reaching for it on the store.
   acpChatSessionActions: {
     setChatState: (sid: string, st: unknown) => setChatState(sid, st),
-    clearActivePromptAttempt: (sid: string) => clearActivePromptAttempt(sid),
   },
-  // The reconciler needs the store's OWN history to prove silence. If the mock omits this export the
-  // module's try/catch turns 'no arms' into 'all arms pass', the failure this file has been burned by before.
-  acpChatStateLog: (sid: string) => stateLog(sid),
 }));
 
 import { ChatState } from '../../types/chatState';
 import {
-  dismissStalledTurn,
   fetchOpenTurns,
-  reconcileStalledTurn,
   resetWebOpenTurnsForTests,
-  stalledTurnFor,
   syncWebOpenTurns,
 } from '../webOpenTurns';
 
@@ -84,11 +73,6 @@ describe('web open turns (the F5 mid-turn state)', () => {
     getSnapshot.mockReturnValue({ chatState: ChatState.Idle, messages: [] });
     subscribe.mockReset();
     claimListeners.length = 0;
-    clearActivePromptAttempt.mockReset();
-    stateLog.mockReset();
-    // default: a chat whose state moved a moment ago, so an arm must be DELIBERATE about silence
-    stateLog.mockReturnValue([{ at: Date.now(), state: 'Idle', why: 'test' }]);
-    getSnapshot.mockReturnValue({ chatState: ChatState.Idle, messages: [] });
     resetWebOpenTurnsForTests();
   });
 
@@ -304,165 +288,4 @@ describe('web open turns (the F5 mid-turn state)', () => {
     const again = await syncWebOpenTurns('chatA');
     expect(again).toContain('marked streaming');
   });
-
-
-  // ---- the reconciler (pass 285). The bug it kills was measured on the staff box while he was looking at
-  // it: a chat said 'no answer yet (467m 11s) - still waiting on the model' for EIGHT HOURS while the
-  // gateway had no open turn for it at all. Every guard must be shown to KEEP the spinner; only one
-  // combination may clear it, and an unreachable gateway must never count as a denial.
-  const QUIET = 5 * 60 * 1000;   // longer than STALL_GRACE_MS
-
-  function atWorkWithLiveAttempt(quietMs = QUIET) {
-    getSnapshot.mockImplementation((sid: string) => (
-      sid === 'chatA'
-        ? { chatState: ChatState.Streaming, messages: [], activePromptAttemptId: 'attempt-1' }
-        : { chatState: ChatState.Idle, messages: [] }
-    ));
-    stateLog.mockReturnValue([{ at: Date.now() - quietMs, state: 'Streaming', why: 'test' }]);
-  }
-
-  it('clears a turn the gateway denies, and says why', async () => {
-    atWorkWithLiveAttempt();
-    route({ openTurns: [] });
-    const out = await reconcileStalledTurn('chatA');
-    expect(out).toMatch(/cleared a turn the gateway denied/);
-    expect(clearActivePromptAttempt).toHaveBeenCalledWith('chatA');
-    expect(setChatState).toHaveBeenCalledWith('chatA', ChatState.Idle);
-    expect(stalledTurnFor('chatA')?.why).toMatch(/stopped answering/);
-  });
-
-  it('keeps the spinner while the gateway still owes the answer', async () => {
-    atWorkWithLiveAttempt();
-    route({ openTurns: [['staff01', 'chatA', 30]] });
-    const out = await reconcileStalledTurn('chatA');
-    expect(out).toMatch(/gateway still owes it/);
-    expect(clearActivePromptAttempt).not.toHaveBeenCalled();
-    expect(stalledTurnFor('chatA')).toBeUndefined();
-  });
-
-  it('keeps the spinner when the chat is not at work', async () => {
-    getSnapshot.mockReturnValue({ chatState: ChatState.Idle, messages: [], activePromptAttemptId: 'attempt-1' });
-    stateLog.mockReturnValue([{ at: Date.now() - QUIET, state: 'Idle', why: 'test' }]);
-    route({ openTurns: [] });
-    const out = await reconcileStalledTurn('chatA');
-    expect(out).toMatch(/not at work/);
-    expect(clearActivePromptAttempt).not.toHaveBeenCalled();
-  });
-
-  it('keeps the spinner when no live attempt of ours owns the wait', async () => {
-    getSnapshot.mockReturnValue({ chatState: ChatState.Streaming, messages: [] });   // no attempt id
-    stateLog.mockReturnValue([{ at: Date.now() - QUIET, state: 'Streaming', why: 'test' }]);
-    route({ openTurns: [] });
-    const out = await reconcileStalledTurn('chatA');
-    expect(out).toMatch(/no live attempt/);
-    expect(clearActivePromptAttempt).not.toHaveBeenCalled();
-  });
-
-  it('requires SILENCE: a chat whose state moved a second ago is never cleared', async () => {
-    atWorkWithLiveAttempt(1000);
-    route({ openTurns: [] });
-    const out = await reconcileStalledTurn('chatA');
-    expect(out).toMatch(/quiet 1s < grace/);
-    expect(clearActivePromptAttempt).not.toHaveBeenCalled();
-  });
-
-  it('requires a HISTORY: no chatState log is not the same as a quiet chat', async () => {
-    atWorkWithLiveAttempt();
-    stateLog.mockReturnValue([]);
-    route({ openTurns: [] });
-    const out = await reconcileStalledTurn('chatA');
-    expect(out).toMatch(/quiet 0s < grace/);
-    expect(clearActivePromptAttempt).not.toHaveBeenCalled();
-  });
-
-  it('does not treat an UNREACHABLE gateway as a denial', async () => {
-    atWorkWithLiveAttempt();
-    route({ openTurns: [], failOpen: true });
-    const out = await reconcileStalledTurn('chatA');
-    expect(out).toMatch(/kept the spinner, lookup failed/);
-    expect(clearActivePromptAttempt).not.toHaveBeenCalled();
-    expect(stalledTurnFor('chatA')).toBeUndefined();
-  });
-
-  it('leaves a claim WE made to its own budget instead of fighting it', async () => {
-    route({ openTurns: [['staff01', 'chatA', 5]] });
-    await syncWebOpenTurns('chatA');            // our claim: Idle -> Thinking
-    getSnapshot.mockReturnValue({ chatState: ChatState.Thinking, messages: [], activePromptAttemptId: 'a' });
-    stateLog.mockReturnValue([{ at: Date.now() - QUIET, state: 'Thinking', why: 'test' }]);
-    route({ openTurns: [] });
-    const out = await reconcileStalledTurn('chatA');
-    expect(out).toMatch(/our own claim is watching it/);
-    expect(clearActivePromptAttempt).not.toHaveBeenCalled();
-  });
-
-  it('dismisses the banner without re-claiming anything', async () => {
-    atWorkWithLiveAttempt();
-    route({ openTurns: [] });
-    await reconcileStalledTurn('chatA');
-    expect(stalledTurnFor('chatA')).toBeDefined();
-    dismissStalledTurn('chatA');
-    expect(stalledTurnFor('chatA')).toBeUndefined();
-  });
-
-  it('an empty session id is a no-op, not a crash', async () => {
-    route({ openTurns: [] });
-    expect(await reconcileStalledTurn('')).toMatch(/no session/);
-    expect(clearActivePromptAttempt).not.toHaveBeenCalled();
-  });
-
-  it('a torn snapshot is not a reason to clear somebody-s turn', async () => {
-    // stateOf() has its own try/catch, so a store that throws outright reads as 'not at work' and is already
-    // covered by that arm. The branch named here is the one that needs the state to read fine and the
-    // ATTEMPT read to blow up - a snapshot getter that throws while the reconciler asks for its attempt id.
-    getSnapshot.mockReturnValue({
-      chatState: ChatState.Streaming,
-      messages: [],
-      get activePromptAttemptId() {
-        throw new Error('torn snapshot');
-      },
-    });
-    stateLog.mockReturnValue([{ at: Date.now() - QUIET, state: 'Streaming', why: 'test' }]);
-    route({ openTurns: [] });
-    const out = await reconcileStalledTurn('chatA');
-    expect(out).toMatch(/store unreadable, kept the spinner/);
-    expect(clearActivePromptAttempt).not.toHaveBeenCalled();
-  });
-
-  it('a store that throws outright is not at work, so nothing is cleared either', async () => {
-    getSnapshot.mockImplementation(() => {
-      throw new Error('store gone');
-    });
-    route({ openTurns: [] });
-    const out = await reconcileStalledTurn('chatA');
-    expect(out).toMatch(/not at work/);
-    expect(clearActivePromptAttempt).not.toHaveBeenCalled();
-  });
-
-  it('a denied turn does not clear twice when the gateway changes its mind', async () => {
-    atWorkWithLiveAttempt();
-    route({ openTurns: [] });
-    await reconcileStalledTurn('chatA');
-    // the gateway re-claims the turn (a late frame heartbeated it back): nothing new may be cleared, and
-    // the banner we raised is the person-s to dismiss.
-    route({ openTurns: [['staff01', 'chatA', 2]] });
-    const out = await reconcileStalledTurn('chatA');
-    expect(out).toMatch(/gateway still owes it/);
-    expect(clearActivePromptAttempt).toHaveBeenCalledTimes(1);
-  });
-
-
-
-  it("a person who sends again is not left under the old 'stopped answering' banner", async () => {
-    atWorkWithLiveAttempt();
-    route({ openTurns: [] });
-    await reconcileStalledTurn('chatA');
-    expect(stalledTurnFor('chatA')).toBeDefined();
-    // they send: the store is at work again and the gateway owes the turn (a new prompt crossed)
-    getSnapshot.mockReturnValue({ chatState: ChatState.Streaming, messages: [], activePromptAttemptId: 'a2' });
-    route({ openTurns: [['staff01', 'chatA', 1]] });
-    const out = await syncWebOpenTurns('chatA');
-    expect(out).toMatch(/already running/);
-    expect(stalledTurnFor('chatA')).toBeUndefined();
-  });
-
 });

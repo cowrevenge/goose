@@ -21,7 +21,7 @@
  *    and retried: by timer, and immediately when the store reports Idle while the gateway still says the
  *    turn is open.
  */
-import { acpChatSessionStore, acpChatSessionActions, acpChatStateLog } from '../acp/chatSessionStore';
+import { acpChatSessionStore, acpChatSessionActions } from '../acp/chatSessionStore';
 import { ChatState } from '../types/chatState';
 
 const WATCH_MS = 3000;
@@ -179,136 +179,12 @@ function keepAlive(sid: string): void {
 }
 
 /**
- * A turn the PAGE thinks is running but the GATEWAY denies. See the module header: this is the case that
- * left a spinner up for eight hours on a box whose worker had been restarted under the tab.
- */
-const STALL_GRACE_MS = 120000;      // this long with NO chatState change before we believe the denial
-const RECONCILE_MS = 20000;         // how often we ask, for chats we care about
-const CARE_EXPIRY_MS = 30 * 60000;  // stop caring about a chat nobody looked at
-const AT_WORK_STATES: ChatState[] = [ChatState.Thinking, ChatState.Streaming, ChatState.Compacting];
-const cared = new Map<string, number>();        // sid -> we last showed/claimed this chat
-const stalled = new Map<string, { at: number; why: string }>();
-const stallListeners = new Set<() => void>();
-
-/** Called by the router/composer when a chat becomes the one on screen, so the watchdog knows to ask. */
-export function noteWebActiveSession(sessionId?: string): void {
-  const sid = String(sessionId ?? '');
-  if (!sid) return;
-  cared.set(sid, Date.now());
-}
-
-function notifyStallListeners(): void {
-  for (const fn of Array.from(stallListeners)) {
-    try {
-      fn();
-    } catch {
-      /* a banner that throws must not strand a chat */
-    }
-  }
-}
-
-/** The banner reads this; it is also the seam a control asserts on instead of inferring from the DOM. */
-export function stalledTurnFor(sessionId: string): { at: number; why: string } | undefined {
-  return stalled.get(String(sessionId ?? ''));
-}
-
-export function subscribeStalledTurns(listener: () => void): () => void {
-  stallListeners.add(listener);
-  return () => stallListeners.delete(listener);
-}
-
-export function dismissStalledTurn(sessionId: string): void {
-  if (stalled.delete(String(sessionId ?? ''))) notifyStallListeners();
-}
-
-/** Seconds since the store last CHANGED this chat's state - the silence the reconciler requires. */
-function lastStateChangeAge(sid: string): number {
-  try {
-    const log = acpChatStateLog(sid);
-    if (!log.length) return 0;                     // no history: treat as active, never clear
-    return Date.now() - log[log.length - 1].at;
-  } catch {
-    return 0;                                      // fail closed: an unknown history is not silence
-  }
-}
-
-/**
- * Clear a turn the gateway denies. Returns a short string for the control / diagnostic log.
- * Every guard fails CLOSED (keeps the spinner): this can only ever remove a lie the page is telling, and
- * must never delete a wait that is real.
- */
-export async function reconcileStalledTurn(sessionId?: string): Promise<string> {
-  const sid = String(sessionId ?? '');
-  if (!sid) return remember('', 'reconcile skipped: no session');
-  if (running.has(sid)) return remember(sid, 'our own claim is watching it');
-  const state = stateOf(sid);
-  if (state === undefined || AT_WORK_STATES.indexOf(state) < 0) return remember(sid, `not at work (${String(state)})`);
-  let attempt: unknown = null;
-  try {
-    attempt = (acpChatSessionStore.getSnapshot(sid) as { activePromptAttemptId?: unknown } | undefined)
-      ?.activePromptAttemptId;
-  } catch {
-    return remember(sid, 'store unreadable, kept the spinner');
-  }
-  if (!attempt) return remember(sid, 'no live attempt here, nothing of ours to clear');
-  const quiet = lastStateChangeAge(sid);
-  if (quiet < STALL_GRACE_MS) return remember(sid, `quiet ${Math.round(quiet / 1000)}s < grace`);
-  let mine: Array<[string, string, number]> = [];
-  try {
-    mine = (await fetchOpenTurns(sid)).filter(([, s]) => s === sid);
-  } catch (e) {
-    // A gateway we cannot reach is NOT a gateway that says the turn is over.
-    return remember(sid, `kept the spinner, lookup failed: ${String(e).slice(0, 90)}`);
-  }
-  if (mine.length) return remember(sid, `gateway still owes it (age ${mine[0][2]}s)`);
-  const why = 'goose stopped answering this turn - the worker was restarted or gave up. '
-    + 'Nothing was lost: press send again.';
-  try {
-    acpChatSessionActions.clearActivePromptAttempt(sid);
-    acpChatSessionActions.setChatState(sid, ChatState.Idle);
-  } catch {
-    /* the store owns its own state; the banner still tells the truth */
-  }
-  stalled.set(sid, { at: Date.now(), why });
-  notifyStallListeners();
-  return remember(sid, 'cleared a turn the gateway denied');
-}
-
-let reconcileTimer: ReturnType<typeof setInterval> | null = null;
-
-/** The watchdog: asks about every chat we care about, on a slow tick. Idempotent. */
-export function startStalledTurnWatch(): void {
-  if (typeof setInterval !== 'function') return;
-  if (reconcileTimer !== null) return;
-  reconcileTimer = setInterval(() => {
-    const now = Date.now();
-    for (const [sid, seen] of Array.from(cared.entries())) {
-      if (now - seen > CARE_EXPIRY_MS) {
-        cared.delete(sid);
-        stalled.delete(sid);
-        continue;
-      }
-      void reconcileStalledTurn(sid);
-    }
-    notifyStallListeners();
-  }, RECONCILE_MS);
-  // A browser that was asleep does not owe us a stale banner.
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('online', () => {
-      for (const sid of Array.from(cared.keys())) void reconcileStalledTurn(sid);
-    });
-  }
-}
-
-/**
  * Re-paint the waiting state for one chat if (and only if) the gateway says its turn is still running.
  * Returns a short string so a control can print what the page decided instead of guessing from the DOM.
  */
 export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
   const sid = String(sessionId ?? '');
   if (!sid) return remember('', 'skipped: no session');
-  // The watchdog asks about the chats the page already asks about - one list, no second listener to forget.
-  cared.set(sid, Date.now());
   try {
     const open = await fetchOpenTurns(sid);
     const mine = open.filter(([, s]) => s === sid);
@@ -363,10 +239,6 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
       return remember(sid, `no open turn for ${sid}`);
     }
     if (state !== undefined && state !== ChatState.Idle) {
-      // They sent again (or the stream restarted): the chat is visibly at work, so the old 'it stopped
-      // answering' notice is stale. Clearing it here is what keeps the banner from hanging over a turn that
-      // is actually going - the person already moved on, and a red bar under a live stream is a lie too.
-      if (stalled.delete(sid)) notifyStallListeners();
       // REFUSED, not answered. While the conversation replays the store is LoadingConversation, and a chat
       // opened in that window would otherwise never be asked again - the exact hole the log showed.
       const first = !pending.has(sid);
@@ -377,9 +249,6 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
     }
     running.set(sid, Date.now());
     pending.delete(sid);
-    cared.set(sid, Date.now());
-    stalled.delete(sid);
-    notifyStallListeners();
     // Listen BEFORE the set so the first notification after it cannot be the last one we see.
     watch(sid);
     // the state a live turn uses, which is what makes BaseChat draw LoadingGoose
@@ -398,7 +267,6 @@ export async function syncWebOpenTurns(sessionId?: string): Promise<string> {
  * ask the page WHAT IT DECIDED about the waiting state instead of inferring it from the DOM.
  */
 export function installWebOpenTurns(): void {
-  startStalledTurnWatch();
   try {
     (globalThis as Record<string, any>).__gooseWebOpenTurns = (sessionId?: string) =>
       syncWebOpenTurns(sessionId);
@@ -414,11 +282,6 @@ export function installWebOpenTurns(): void {
 export function resetWebOpenTurnsForTests(): void {
   running.clear();
   pending.clear();
-  if (reconcileTimer !== null && typeof clearInterval === 'function') clearInterval(reconcileTimer);
-  reconcileTimer = null;
-  cared.clear();
-  stalled.clear();
-  stallListeners.clear();
   for (const off of unwatch.values()) {
     try {
       off();

@@ -1326,15 +1326,6 @@ def note_inbound(user, profile, obj, via='ws'):
                     if isinstance(obj.get('params'), dict) else None)
                 while len(PENDING_INBOUND) > PENDING_INBOUND_KEEP:
                     PENDING_INBOUND.pop(next(iter(PENDING_INBOUND)), None)
-        # The heartbeat the browser's stalled-turn reconciler trusts. An entry is stamped when the PROMPT
-        # crosses, and TURN_OPEN_TTL is 600s - without this a real twelve-minute turn stops being claimed
-        # while the worker is demonstrably still streaming frames for it, and the page is left with a spinner
-        # the server no longer backs. Refresh ONLY an entry that already exists: this table means 'the server
-        # owes this chat an answer', so a notification must never create one.
-        if direction == 'in-note':
-            note_sid = (obj.get('params') or {}).get('sessionId') if isinstance(obj.get('params'), dict) else None
-            if note_sid and (user, str(note_sid)[:80]) in TURN_OPEN:
-                TURN_OPEN[(user, str(note_sid)[:80])] = time.time()
         with LOCK:
             RPC_STAMPS.append({'t': time.time(), 'user': user, 'profile': profile,
                                'method': str(method), 'dir': direction, 'via': via,
