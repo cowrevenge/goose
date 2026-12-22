@@ -298,6 +298,8 @@ class ApprovalArms:
                       if r.get('dir') == 'in' and 'request_permission' in str(r.get('method'))][-4:]
         paired = [(r.get('session_id'), r.get('id')) for r in ours][-4:]
         return (f'asked={len(mine_asked)} out_reply={len(out)} ours_or_unpaired={len(ours)} '
+                f'ASK_VIA={[r.get("via") for r in mine_asked][-3:]} '
+                f'REPLY_VIA={[r.get("via") for r in ours][-3:]} '
                 f'my_asked_ids={[r.get("id") for r in mine_asked][-4:]} '
                 f'wide_asked={wide_asked} paired={paired} '
                 f'reply_ids={[r.get("id") for r in out][-4:]} '
@@ -413,6 +415,11 @@ class ApprovalArms:
         """
         answers = []
         for _round in range(rounds):
+            # Open the folds FIRST. TurnRun renders a step's contents only once its row is opened, so a second
+            # approval the agent raised can exist in the store and be entirely absent from the DOM until
+            # somebody expands it - which is exactly what left one request unanswered, the agent blocked on
+            # it, and the arm blaming the card. A person would open the row; so does the control.
+            self.open_turn_rows()
             state = self.approval_state()
             if not state.get('card'):
                 # A second approval can arrive LATE: the model asks for the next call only after the previous
@@ -461,6 +468,9 @@ class ApprovalArms:
         last = {}
         while time.time() < deadline:
             self.wait_hook()
+            # same reason as click_all_approvals: a card inside a collapsed turn row is not in the DOM until
+            # the row is opened, and 'no card' would then be an artefact of the fold, not of the product.
+            self.open_turn_rows()
             last = self.approval_state()
             if last.get('card') or last.get('decision'):
                 return last
