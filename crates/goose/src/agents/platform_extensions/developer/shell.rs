@@ -685,10 +685,10 @@ async fn sleep_until_deadline(deadline: Option<tokio::time::Instant>) {
 /// measured 23 Dec). But when the user's default terminal is Windows Terminal, a
 /// grandchild console app handed to WindowsTerminal.exe gets its own window anyway - a
 /// PseudoConsoleWindow that ignores the inherited show-state (proof_headless.log caught it
-/// painting). The one lever that works is Start-Process's own -WindowStyle: Hidden suppresses
-/// the handoff window. We shadow the cmdlet with an alias (aliases bind before cmdlets) that
-/// injects the parameter unless the caller already chose a style, and call the module-
-/// qualified real cmdlet; everything the caller passed is splatted through untouched.
+/// painting). The one lever that works is Start-Process -NoNewWindow: the grandchild then
+/// attaches to OUR windowless console instead of asking Windows for a new one. We
+/// shadow the cmdlet with an alias (aliases bind before cmdlets) that injects it - and
+/// -WindowStyle Hidden unless the caller chose either, then calls the module-qualified
 #[cfg(windows)]
 pub(crate) fn windows_hidden_start_process_shim() -> String {
     "# goose no-windows policy: Start-Process without an explicit -WindowStyle starts hidden".to_owned() +
@@ -696,7 +696,7 @@ pub(crate) fn windows_hidden_start_process_shim() -> String {
     "if (-not (Get-Alias -Name 'Start-Process' -ErrorAction SilentlyContinue)) { " +
     "$Global:__gooseSpWrapper = { param([Parameter(ValueFromRemainingArguments=$true)][object[]]$Rest); " +
     "if ($null -eq $Rest) { $Rest = @() }; " +
-    "if (-not (($Rest | ForEach-Object { $_.ToString() }) -imatch '^-WindowStyle$')) { $Rest += '-WindowStyle'; $Rest += 'Hidden' }; " +
+    "if (-not (($Rest | ForEach-Object { $_.ToString() }) -imatch '^-NoNewWindow$')) { $Rest += '-NoNewWindow' }; " +
     "Microsoft.PowerShell.Management\\Start-Process @Rest }; " +
     "Set-Alias -Name 'Start-Process' -Value $Global:__gooseSpWrapper -Scope Global -Force }"
 }
@@ -716,6 +716,7 @@ mod hidden_start_process_tests {
         assert!(line.starts_with("# goose no-windows policy"), "{line}");
         assert!(line.ends_with("Start-Process notepad"), "{line}");
         assert!(line.contains("Set-Alias -Name 'Start-Process'"), "{line}");
+        assert!(line.contains("-NoNewWindow"), "{line}",);
         assert!(
             line.contains("Microsoft.PowerShell.Management\\Start-Process @Rest"),
             "{line}"
