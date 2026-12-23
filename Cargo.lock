@@ -4303,6 +4303,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "umya-spreadsheet",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -6652,6 +6653,7 @@ dependencies = [
  "uuid",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "windows 0.62.2",
  "wiremock",
 ]
 
