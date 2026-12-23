@@ -1102,7 +1102,9 @@ fn windows_posix_shell() -> Option<String> {
 
     for candidate in ["bash", "sh"] {
         if let Ok(paths) = which::which_all(candidate) {
-            for path in paths.filter(|p| usable(p.as_path())) {
+            // The FIRST usable shell wins, so this is a find rather than a loop that could only ever run
+            // once (clippy::never_loop caught the for/return).
+            if let Some(path) = paths.into_iter().find(|p| usable(p.as_path())) {
                 return Some(path.to_string_lossy().into_owned());
             }
         }
@@ -1237,6 +1239,9 @@ mod tests {
             .await
     }
 
+    // Only the oversized-stdin test below uses these, and that test is a unix one (it relies on a real
+    // /dev/stdin and printf); ungated they were dead code on Windows.
+    #[cfg(unix)]
     fn oversized_context(event: HookEvent) -> HookContext {
         let filler = "x".repeat(1024 * 1024);
         HookContext::new(event, "s").with_tool(
@@ -1245,6 +1250,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     async fn run_chain_with(
         event: HookEvent,
         actions: Vec<Value>,

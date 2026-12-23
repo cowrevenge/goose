@@ -1,4 +1,9 @@
-use goose::config::permission::{PermissionConfig, PermissionLevel, PermissionManager};
+use goose::config::permission::{PermissionLevel, PermissionManager};
+// PermissionConfig / HashMap are only used by the #[cfg(unix)] permission-file test below, so they are
+// gated with it - ungated they were 'unused import' errors under clippy on Windows.
+#[cfg(unix)]
+use goose::config::permission::PermissionConfig;
+#[cfg(unix)]
 use std::collections::HashMap;
 
 #[test]
