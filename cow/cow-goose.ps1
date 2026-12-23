@@ -128,6 +128,22 @@ if ($Step -eq 'build') {
     "Backend: goose.exe built from this checkout (matches this UI)"
   }
 
+  # Stamp the bundled backend's Windows version resource (FileVersion = package.json version, Comments
+  # carries this commit + build time) and read it back. Copying a fresh target\...\goose.exe over the
+  # packaged one otherwise leaves an unversioned backend and Properties/Settings show no build info.
+  $pkgVersion = (Get-Content (Join-Path $desktop 'package.json') -Raw | ConvertFrom-Json).version
+  $stampScript = Join-Path $desktop 'scripts\stampBackendVersion.mjs'
+  $commit = ''
+  Push-Location $Src
+  try { $commit = (& git rev-parse --short HEAD 2>$null | Select-Object -First 1) } finally { Pop-Location }
+  if (-not $commit) { $commit = 'unknown' }
+  $builtAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+  $stampOut = (& node $stampScript --exe "$out\resources\bin\goose.exe" --version $pkgVersion --commit $commit --built $builtAt 2>&1 | Out-String)
+  if ($LASTEXITCODE -ne 0 -or $stampOut -notmatch 'VERDICT STAMP OK') { throw "backend version stamp failed: $stampOut" }
+  $stampCheck = (& node $stampScript --exe "$out\resources\bin\goose.exe" --check 2>&1 | Out-String)
+  if ($stampCheck -notmatch 'VERDICT CHECK: present') { throw "backend version stamp did not read back: $stampCheck" }
+  "Backend version: v$pkgVersion commit $commit built $builtAt (stamped + verified)"
+
   "BUILD OK: $out"
   "Next: .\cow\cow-goose.ps1 install"
 }
