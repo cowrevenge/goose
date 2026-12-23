@@ -23,10 +23,25 @@ export PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/' | paste -sd:)
 for tool in node pnpm cargo; do
   command -v "$tool" >/dev/null 2>&1 || { echo "ERROR: $tool not found on PATH"; exit 1; }
 done
+# Same portable-Node rule as cow/check.ps1: when PATH has another major, put a node-v24*-linux-x64
+# unpacked under ~/tools first for this run (the conda cow env here ships Node 22.x). Nothing installed changes.
+case "$(node -v 2>/dev/null || echo none)" in
+  v24.*) ;;
+  *)
+    portable_node=$(ls -d "$HOME"/tools/node-v24*-linux-x64 2>/dev/null | sort | tail -1)
+    if [ -n "${portable_node:-}" ] && [ -x "$portable_node/bin/node" ]; then
+      export PATH="$portable_node/bin:$PATH"
+      echo "Using the portable Node at $portable_node ($(node -v))"
+    fi
+    ;;
+esac
 NODE_VERSION=$(node -v 2>/dev/null || echo none)
 case "$NODE_VERSION" in
   v24.*) ;;
-  *) echo "NOTE: .nvmrc pins Node 24.22.3 (ui/desktop engines ^24.22.3); found $NODE_VERSION." ;;
+  *)
+    echo "NOTE: .nvmrc pins Node 24.22.3 (ui/desktop engines ^24.22.3); found $NODE_VERSION. Unpack one under ~/tools:"
+    echo '  curl -fsSL -o /tmp/node24.tar.xz https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz; tar -xf /tmp/node24.tar.xz -C ~/tools'
+    ;;
 esac
 
 run_check() {

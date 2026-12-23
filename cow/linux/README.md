@@ -18,7 +18,15 @@ Termux/musl note) and the [`justfile`](../justfile) (`just release-binary`, `jus
 the published file - `grep -a -c screen_shot.py` on the bundled `goose` returns 3.)
 
 Before building, run `cow/linux/check.sh` (add `--full` for tests and clippy): it runs the UI
-lint/i18n/Prettier checks and `cargo fmt --check` and fails fast.
+lint/i18n/Prettier checks and `cargo fmt --check` and fails fast. `.nvmrc` pins Node 24.22.3, which the
+conda `cow` env does not carry - both `check.sh` and `cow-goose.sh` put a portable Node 24 first on PATH
+when one is unpacked under `~/tools`, so the build runs on the pinned version without touching the env:
+
+```bash
+mkdir -p ~/tools && cd ~/tools
+curl -fsSL -o /tmp/node24.tar.xz https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz
+tar -xf /tmp/node24.tar.xz -C ~/tools    # -> ~/tools/node-v24.22.3-linux-x64
+```
 
 ## 1. Install the app on Linux
 
