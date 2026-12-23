@@ -197,8 +197,8 @@ describe('ACP permission requests', () => {
  * crypto.randomUUID is a SECURE-CONTEXT-only API. The team web UI is served over plain http://10.0.0.93, so on
  * the staff surface that line threw before the card could render: the agent's session/request_permission came
  * back as a JSON-RPC internal error, so no card appeared AND the tool call waited forever on an approval that
- * could never arrive. That was both open items (permission card, stalled 'still waiting on the model') from one
- * call. Node's jsdom test world HAS randomUUID, so the old suite could never see this - each arm below removes
+ * could never arrive. One call, two symptoms: no card AND a tool call waiting on an approval that could never
+ * arrive. Node's jsdom test world HAS randomUUID, so the old suite could never see this - each arm below removes
  * the API the browser would be missing.
  */
 describe('permissionGenerationId in an insecure context (plain http team webui)', () => {

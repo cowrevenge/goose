@@ -796,7 +796,7 @@ and the journal lines are the attribution ('acp-info session=... served profile=
 'chat profile moved', 'chat folder bound'). It deliberately failed before the chip fix
 (`['the-bars-source-answers-per-chat']`) so the arm is known to be able to say no.
 
-## Edit in place stops the run; the spinner counts (20 Dec)
+## Edit in place stops the run; the spinner counts (20 Dec; the stall counter reverted 23 Dec)
 
 `ui/desktop/src/acp/chatSessionController.ts` refused an edit while a turn was running with 'stop the reply
 and try again' — a command the person has to remember, with Send sitting next to the mouse. Any live prompt
@@ -805,12 +805,14 @@ retry bound nothing is destroyed: the cancellation is rolled back, nothing is tr
 says 'Your edit is still here'. When the chat is not idle and has no prompt of ours to stop (a load in
 flight), it still refuses, and says so.
 
-`ui/desktop/src/components/LoadingGoose.tsx` now admits when it has been waiting: after 45s in
-Thinking/Streaming with nothing to show, the same line reads 'no answer yet (2m 03s) - still waiting on the
+`ui/desktop/src/components/LoadingGoose.tsx` briefly admitted when it had been waiting: after 45s in
+Thinking/Streaming with nothing to show, the same line read 'no answer yet (2m 03s) - still waiting on the
 model. Press Stop to end this turn and send it again.' Deep answers with `reasoning_content` and no
-`content`, so staff were staring at an animation with no way to tell thinking from dead. It never speaks
-while a progress message exists, never blames the model for an approval prompt, and it is one line - the
-stall is asserted with `data-stalled` / `data-elapsed-seconds` rather than by scraping prose.
+`content`, so staff were staring at an animation with no way to tell thinking from dead. REVERTED 23 Dec:
+`data-stalled` / `data-elapsed-seconds` were our attributes bolted onto an upstream component, so the arms
+were testing our own instrumentation rather than what a person sees. `prove_desktop.py` and
+`approval_arms.py` now snapshot that wait line by its TEXT and assert only that the shipped bundle mounts
+`[data-testid=loading-indicator]` while a turn is in flight.
 
 Both are shared components, so Desktop (Windows/Linux) and the web bundle carry them.
 
