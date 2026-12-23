@@ -24,7 +24,6 @@ RES = os.path.join(DESKTOP, 'out', 'Goose-win32-x64', 'resources')
 STAMP_SCRIPT = os.path.join(DESKTOP, 'scripts', 'stampBackendVersion.mjs')
 NEEDLES = [
     (b'build-version-info', 'the Settings build stamp line (version + commit + built time)'),
-    (b'no answer yet', 'the stalled-wait sentence'),
     (b'edit is still here', 'edit-in-place gives up without destroying the turn'),
     (b'cowweb:chat-changed', 'the per-chat re-read signal'),
     (b'command-steps', 'the json command cards (contract renderer)'),

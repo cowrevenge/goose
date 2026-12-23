@@ -1035,8 +1035,11 @@ class ApprovalArms:
             ind = self.cdp.eval(r"""(() => {
                   const n = document.querySelector('[data-testid=loading-indicator]');
                   if (!n) return null;
-                  return JSON.stringify({ stalled: n.getAttribute('data-stalled'),
-                                          elapsed: Number(n.getAttribute('data-elapsed-seconds')) });
+                  // Presence IS the claim ('the page says it is waiting'); the text is what a person reads.
+                  // The old read also asked for data-stalled / data-elapsed-seconds, which were MY addition to
+                  // goose desktop and have been taken back out - a null printed beside a PASS is a lie that
+                  // outlives the feature.
+                  return JSON.stringify({ text: (n.innerText || '').slice(0, 140) });
                 })()""")
             if ind:
                 waiting = True

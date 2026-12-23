@@ -103,7 +103,6 @@ EXT_OFF_MARK = 'EXTOFF'            # used with the developer extension switched 
 # asserted separately below as has_add_custom / has_browse being false.
 HIDDEN = ['Recipes', 'Skills', 'Apps', 'Scheduler']
 
-
 JS_EXTENSIONS = r"""(() => {
   const norm = (e) => (e.innerText || '').trim();
   // the card whose heading is exactly this extension's name, then the switch nearest it
@@ -118,7 +117,6 @@ JS_EXTENSIONS = r"""(() => {
   return JSON.stringify({ ok: true, checked: sw.getAttribute('aria-checked'),
                           x: b.x + b.width / 2, y: b.y + b.height / 2 });
 })()"""
-
 
 def mount_one_composer(cdp, base, sid='', timeout=45):
     """Reload, then (optionally) open ONE chat, and wait until the page has exactly one composer.
@@ -145,7 +143,6 @@ def mount_one_composer(cdp, base, sid='', timeout=45):
             return n
         time.sleep(1.0)
     return n
-
 
 def attach_chip_state(cdp, fname, timeout=20):
     """What the page says about THIS file's chip - including whether the product refused it.
@@ -180,7 +177,6 @@ def attach_chip_state(cdp, fname, timeout=20):
         time.sleep(1.5)
     return out
 
-
 def api_files_for(base, user, session=''):
     """The backend's own view of the disk - the authority for 'did the file land on the box'."""
     q = ('?session=' + urllib.parse.quote(session)) if session else ''
@@ -189,7 +185,6 @@ def api_files_for(base, user, session=''):
     except Exception as e:
         return 0, [], repr(e)[:120]
     return code, ((payload or {}).get('files') or []), ''
-
 
 def wait_for_upload(base, user, stem, session='', tries=30, gap=1.5):
     """Poll until the server lists a file whose name contains `stem`. Returns the row or {}."""
@@ -292,9 +287,7 @@ def js_page_facts():
       });
     })()"""
 
-
 SSO_COOKIE = ''          # set by main() after a real Keycloak login; see cow/web/prove_sso.py
-
 
 def auth_headers(user=None, extra=None):
     """Headers for asking our backend something as a person.
@@ -312,7 +305,6 @@ def auth_headers(user=None, extra=None):
     h.update(extra or {})
     return h
 
-
 def http_login(base, user, pw):
     """Log in over plain HTTP and return our session cookie (see prove_sso.login_cookie).
 
@@ -324,7 +316,6 @@ def http_login(base, user, pw):
     except Exception as e:
         print('http login failed:', repr(e)[:160], flush=True)
         return ''
-
 
 def browser_login(cdp, base, user, pw):
     """Fill Keycloak's form IN THE CONTROL'S OWN TAB and return what the app did with it.
@@ -340,7 +331,6 @@ def browser_login(cdp, base, user, pw):
     except Exception as e:
         print('browser login failed:', repr(e)[:160], flush=True)
         return {'error': repr(e)[:160]}
-
 
 def api_json(base, path, user=None, method='GET', body=None, timeout=25):
     """Ask our BACKEND directly (not the page) so a settings arm proves the write landed server-side.
@@ -359,7 +349,6 @@ def api_json(base, path, user=None, method='GET', body=None, timeout=25):
             return e.code, {'raw': raw[:200]}
     except Exception as e:
         return 0, {'error': repr(e)[:160]}
-
 
 def _brief_reply(probe):
     """Condense a /gateway/debug-extensions-live answer into {extension: enabled}, as the WORKER reported
@@ -385,7 +374,6 @@ def _brief_reply(probe):
             got = {'no extensions in reply': str(r.get('reply'))[:80]}
         brief[f"{tag}({r.get('waited_s')}s)"] = got
     return brief
-
 
 def cdp_click(cdp, selector, label):
     """Click by real pointer events: Radix tabs/menus answer pointer events, not element.click().
@@ -433,7 +421,6 @@ def cdp_click(cdp, selector, label):
         time.sleep(1.0)
     return f'{label}: never clickable ({pt})'
 
-
 def cdp_set_input(cdp, selector, value):
     """Set a controlled React input the way the app itself does: native setter + input event."""
     return cdp.eval("""(() => {
@@ -447,7 +434,6 @@ def cdp_set_input(cdp, selector, value):
         el.dispatchEvent(new Event('change', {bubbles: true}));
         return el.value;
     })()""".replace('%SEL%', json.dumps(selector)).replace('%VAL%', json.dumps(str(value))))
-
 
 JS_SETTINGS = r"""(() => {
   const t = (e) => (e.innerText || '').trim();
@@ -479,7 +465,6 @@ JS_SETTINGS = r"""(() => {
 })()"""
 
 
-
 def open_chat(cdp, sid):
     """Navigate the tab to one chat. Module level because three arms need it and one of them used to run
     before the def - a nested helper defined below its first caller is an UnboundLocalError in waiting.
@@ -492,7 +477,6 @@ def open_chat(cdp, sid):
                           return window.location.hash; })()"""
              .replace('%S%', json.dumps(sid)))
     time.sleep(2.5)
-
 
 def open_all_panels(cdp, wanted='', cap=12):
     """Click EVERY chat header's files toggle and read every panel that opened.
@@ -528,14 +512,12 @@ def open_all_panels(cdp, wanted='', cap=12):
             break
     return panels
 
-
 def chrome_exe():
     for c in (r'C:\Program Files\Google\Chrome\Application\chrome.exe',
               r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe'):
         if os.path.isfile(c):
             return c
     return shutil.which('chrome') or shutil.which('msedge')
-
 
 class Cdp:
     def __init__(self, ws_url):
@@ -643,7 +625,6 @@ class Cdp:
               flush=True)
         return None
 
-
 JS_STATE = r"""(() => {
   const t = (e) => (e.innerText || e.value || '').trim();
   const inComposer = (e) => !!e.closest('form');
@@ -684,7 +665,6 @@ JS_STATE = r"""(() => {
   });
 })()""".replace('%TOKEN%', json.dumps(REPLY_TOKEN)).replace('%CMD%', json.dumps(CMD_MARK))
 
-
 def _cookie_for(base, user):
     """A session cookie for a named person, earned the way the page earns it.
 
@@ -719,14 +699,12 @@ def _cookie_for(base, user):
         print(f'  .. cleanup login failed for {user}: {e!r}', flush=True)
         return ''
 
-
 def _drawer_chats(base, user, admin_cookie):
     """Exactly what the Team drawer would show for this person - the claim cleanup has to satisfy."""
     d = _get_json(base, '/api/admin/sessions?user=' + urllib.parse.quote(user), admin_cookie)
     rows = (d or {}).get('sessions') or (d or {}).get('chats') or []
     return [str(r.get('id') or r.get('session_id') or r.get('session'))
             for r in rows if (r.get('id') or r.get('session_id') or r.get('session'))]
-
 
 def _delete_chat(base, path, cookie):
     """One DELETE as a named person, with that person's own cookie (not a module global)."""
@@ -741,7 +719,6 @@ def _delete_chat(base, path, cookie):
     except Exception as e:
         return 0, repr(e)[:160]
 
-
 def _get_json(base, path, cookie):
     rq = urllib.request.Request(base.rstrip('/') + path,
                                 headers={'Cookie': f'cowweb_session={cookie}',
@@ -751,7 +728,6 @@ def _get_json(base, path, cookie):
             return json.loads(r.read().decode('utf-8', 'replace') or '{}')
     except Exception:
         return {}
-
 
 def cleanup_control_chats(base, gateway, user):
     """Delete what the controls created. He, 18 Dec, on the Team drawer showing 479 chats for staff01:
@@ -815,7 +791,6 @@ def cleanup_control_chats(base, gateway, user):
     print(f'  .. control chats removed: {gone} of {total} (delete answers {codes})'
           + (f' STILL IN THE DRAWER={remaining[:6]}' if remaining else ''), flush=True)
     return gone, total
-
 
 def main():
     ap = argparse.ArgumentParser()
@@ -3382,10 +3357,10 @@ def main():
             return f'chip never became {want_label} (it says {seen!r})'
 
         switch_rows = {}
-        # Snapshots of the wait line, taken while a turn is in flight. The stall SENTENCE is proven by
-        # src/components/LoadingGoose.test.tsx with fake timers (deterministic); what only the box can
-        # prove is that the SHIPPED bundle carries the instrument at all - a bundle built before the change
-        # has no data-stalled attribute, and an arm that reads prose would not notice.
+        # Snapshots of the wait line while a turn is in flight: the shipped bundle must actually mount
+        # goose-s own wait line ([data-testid=loading-indicator]) during a turn, which only a real browser
+        # against a real worker can show. (The stalled sentence this once asserted was MY addition to goose
+        # desktop and has been reverted - do not re-add an arm for it.)
         ind_snaps = []
         for want in ('Deep', 'Flash', 'Fast'):
             marker = f'SWITCH-{want.upper()}-{int(time.time())}'
@@ -3448,9 +3423,7 @@ def main():
                     snap = cdp.eval(r"""(() => {
                       const n = document.querySelector('[data-testid=loading-indicator]');
                       if (!n) return null;
-                      return JSON.stringify({ stalled: n.getAttribute('data-stalled'),
-                                              elapsed: Number(n.getAttribute('data-elapsed-seconds')),
-                                              text: (n.innerText || '').slice(0, 140) });
+                      return JSON.stringify({ text: (n.innerText || '').slice(0, 140) });
                     })()""")
                     if snap:
                         ind_snaps.append(json.loads(snap))
@@ -3624,17 +3597,13 @@ def main():
                 return False
 
         def snap_the_wait():
-            """Record the wait line while a turn is IN FLIGHT. The stall SENTENCE is proven by
-            LoadingGoose.test.tsx with fake timers (deterministic); what only the box can prove is that the
-            shipped bundle carries the instrument at all - a bundle built before the change has no
-            data-stalled attribute, and an arm that reads prose would not notice."""
+            """Record the wait line while a turn is IN FLIGHT (the shipped bundle must mount goose-s
+            own loading-indicator during a turn; see the note above about the reverted stall sentence)."""
             try:
                 snap = cdp.eval(r"""(() => {
                   const n = document.querySelector('[data-testid=loading-indicator]');
                   if (!n) return null;
-                  return JSON.stringify({ stalled: n.getAttribute('data-stalled'),
-                                          elapsed: Number(n.getAttribute('data-elapsed-seconds')),
-                                          text: (n.innerText || '').slice(0, 140) });
+                  return JSON.stringify({ text: (n.innerText || '').slice(0, 140) });
                 })()""")
                 if snap:
                     ind_snaps.append(json.loads(snap))
@@ -3820,14 +3789,6 @@ def main():
              f'gateway forwarded profile={served_a2!r} for the chat our prompt reached '
              f'({sid_a2 or sid_a}); rows {rows_a2} (were {rows_before}); asked {marker_a2} '
              f'send={str(send_a2)[:60]} composer={usable!r}')
-        note('loading-indicator-instruments-the-wait',
-             bool(ind_snaps) and all(s.get('stalled') in ('true', 'false') for s in ind_snaps)
-             and all(isinstance(s.get('elapsed'), int) for s in ind_snaps),
-             f'snaps={len(ind_snaps)} '
-             f'stalled_true_seen={sum(1 for s in ind_snaps if s.get("stalled") == "true")} '
-             f'max_elapsed={max([int(s.get("elapsed") or 0) for s in ind_snaps] or [0])}s '
-             f'last={ind_snaps[-1] if ind_snaps else None} '
-             f'(the sentence itself is asserted in src/components/LoadingGoose.test.tsx with fake timers)')
 
         # ---- the permission card, pressed against a REAL model ------------------------------------
         # ToolApprovalButtons.test.tsx proves the component's three decisions. What only the box can prove is
@@ -3859,7 +3820,6 @@ def main():
                     break
                 time.sleep(4)
             return sid, picked, str(seam)[:120]
-
 
         # One implementation, two drivers (prove_desktop and tools/permission_probe.py). The arms live in
         # approval_arms.py because they are the slow ones - a real model must call a tool and a decision must
@@ -3907,7 +3867,6 @@ def main():
     print('=' * 46)
     print('VERDICT DESKTOP OK' if not bad else f'VERDICT DESKTOP BROKEN ({len(bad)} failed)')
     sys.exit(0 if not bad else 1)
-
 
 if __name__ == '__main__':
     main()
