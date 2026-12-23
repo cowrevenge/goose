@@ -679,6 +679,50 @@ async fn sleep_until_deadline(deadline: Option<tokio::time::Instant>) {
     }
 }
 
+/// Layer 1.5: a global `Start-Process` shim for the powershell command block.
+///
+/// Layer 1 hides the DIRECT child (STARTF_USESHOWWINDOW + SW_HIDE reaches classic conhost,
+/// measured 23 Dec). But when the user's default terminal is Windows Terminal, a
+/// grandchild console app handed to WindowsTerminal.exe gets its own window anyway - a
+/// PseudoConsoleWindow that ignores the inherited show-state (proof_headless.log caught it
+/// painting). The one lever that works is Start-Process's own -WindowStyle: Hidden suppresses
+/// the handoff window. We shadow the cmdlet with an alias (aliases bind before cmdlets) that
+/// injects the parameter unless the caller already chose a style, and call the module-
+/// qualified real cmdlet; everything the caller passed is splatted through untouched.
+#[cfg(windows)]
+pub(crate) fn windows_hidden_start_process_shim() -> String {
+    "# goose no-windows policy: Start-Process without an explicit -WindowStyle starts hidden".to_owned() +
+    " (the default-terminal handoff paints otherwise; Layer 1.5 in shell.rs).\n" +
+    "if (-not (Get-Alias -Name 'Start-Process' -ErrorAction SilentlyContinue)) { " +
+    "$Global:__gooseSpWrapper = { param([Parameter(ValueFromRemainingArguments=$true)][object[]]$Rest); " +
+    "if ($null -eq $Rest) { $Rest = @() }; " +
+    "if (-not (($Rest | ForEach-Object { $_.ToString() }) -imatch '^-WindowStyle$')) { $Rest += '-WindowStyle'; $Rest += 'Hidden' }; " +
+    "Microsoft.PowerShell.Management\\Start-Process @Rest }; " +
+    "Set-Alias -Name 'Start-Process' -Value $Global:__gooseSpWrapper -Scope Global -Force }"
+}
+
+#[cfg(windows)]
+fn windows_powershell_command_line(command_line: &str) -> String {
+    windows_hidden_start_process_shim() + "\r\n" + command_line
+}
+
+#[cfg(all(test, windows))]
+mod hidden_start_process_tests {
+    use super::*;
+
+    #[test]
+    fn powershell_block_leads_with_the_hidden_start_process_shim() {
+        let line = windows_powershell_command_line("Start-Process notepad");
+        assert!(line.starts_with("# goose no-windows policy"), "{line}");
+        assert!(line.ends_with("Start-Process notepad"), "{line}");
+        assert!(line.contains("Set-Alias -Name 'Start-Process'"), "{line}");
+        assert!(
+            line.contains("Microsoft.PowerShell.Management\\Start-Process @Rest"),
+            "{line}"
+        );
+    }
+}
+
 /// Build the `Command` that executes a single command line via the configured shell.
 ///
 /// The invocation flags are selected automatically from the shell executable
@@ -703,7 +747,11 @@ async fn build_shell_command(
         let mut command = tokio::process::Command::new(&shell);
         match shell_stem.as_str() {
             "pwsh" | "powershell" => {
-                command.args(["-NoProfile", "-NonInteractive", "-Command", command_line]);
+                // Layer 1.5: the block starts with the Start-Process shim so a grandchild
+                // console the model launches is hidden before it can be handed off to the
+                // default terminal (Windows Terminal repaints STARTUPINFO).
+                let hidden = windows_powershell_command_line(command_line);
+                command.args(["-NoProfile", "-NonInteractive", "-Command", &hidden]);
             }
             "cmd" => {
                 command.arg("/C").raw_arg(command_line);
