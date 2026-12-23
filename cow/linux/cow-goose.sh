@@ -26,6 +26,14 @@ die() { say "FAIL: $*"; exit 1; }
 use_toolchain() {
   [ -d "$HOME/miniforge3" ] && { source "$HOME/miniforge3/etc/profile.d/conda.sh"; conda activate cow 2>/dev/null || true; }
   [ -d "$HOME/.cargo/bin" ] && export PATH="$HOME/.cargo/bin:$PATH"
+  # The desktop build pins Node 24 (ui/desktop/package.json engines, .nvmrc). conda's cow env ships 22.x,
+  # so prefer a portable node-v24*-linux-x64 unpacked under ~/tools - the same rule cow-goose.ps1 applies
+  # to C:\tools on Windows. Nothing installed changes; PATH moves for this run only.
+  portable_node=$(ls -d "$HOME"/tools/node-v24*-linux-x64 2>/dev/null | sort | tail -1)
+  if [ -n "$portable_node" ] && [ -x "$portable_node/bin/node" ]; then
+    export PATH="$portable_node/bin:$PATH"
+    say "portable Node: $portable_node ($(node -v))"
+  fi
   export CARGO_TARGET_DIR CC="${CC:-x86_64-conda-linux-gnu-gcc}" CXX="${CXX:-x86_64-conda-linux-gnu-g++}"
   # conda ships a prefixed gcc, and cargo asks for a linker literally named `cc`. Tell cargo which
   # one to use (and point C/C++ at the same compiler) or every build script dies with "linker cc not found".
