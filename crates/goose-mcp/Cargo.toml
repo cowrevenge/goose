@@ -22,6 +22,9 @@ memory-server = []
 tutorial-server = ["dep:include_dir"]
 bundled-mcp = ["autovisualiser", "computer-controller", "document-tools", "memory-server", "tutorial-server"]
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+
 [dependencies]
 rmcp = { workspace = true, features = ["server", "client", "transport-io", "macros"] }
 anyhow = { workspace = true }

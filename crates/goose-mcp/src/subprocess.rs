@@ -4,9 +4,25 @@ use tokio::process::Command;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW_FLAG: u32 = 0x08000000;
+/// `STARTUPINFO.wShowWindow` value meaning "paint nothing", from WinUser.h.
+/// Kept as a literal (not the windows crate constant) so the tests can pin it:
+/// if someone "fixes" this to 1 (SW_SHOWNORMAL) the assert fires.
+#[cfg(all(windows, any(has_show_window, test)))]
+const SW_HIDE: u16 = 0;
+
+/// STARTUPINFO `dwFlags` bit that makes Windows honour `wShowWindow`.
+#[cfg(all(windows, test))]
+const STARTF_USESHOWWINDOW_FLAG: u32 = 0x0000_0001;
 
 pub trait SubprocessExt {
     fn set_no_window(&mut self) -> &mut Self;
+
+    /// Make this child - and any console window Windows paints for its own children -
+    /// invisible. Use this for anything goose spawns that could put a window on the
+    /// user's screen; `set_no_window` alone only covers the direct child (measured:
+    /// a grandchild that allocates its own console still paints unless STARTUPINFO says
+    /// SW_HIDE).
+    fn set_headless(&mut self) -> &mut Self;
 }
 
 impl SubprocessExt for Command {
@@ -14,6 +30,25 @@ impl SubprocessExt for Command {
         #[cfg(windows)]
         {
             self.creation_flags(CREATE_NO_WINDOW_FLAG);
+        }
+        self
+    }
+
+    fn set_headless(&mut self) -> &mut Self {
+        self.set_no_window();
+        #[cfg(all(windows, has_show_window))]
+        {
+            use std::os::windows::process::CommandExt;
+            // STARTF_USESHOWWINDOW + wShowWindow, written by std show_window(): the value
+            // Windows consults before painting a console, including one this child
+            // allocates for its own grandchild. show_window is stable only from rustc
+            // 1.100; build.rs probes the compiler and advertises cfg(has_show_window),
+            // so on the pinned 1.99.0 (and the MSRV/WSL toolchains) this degrades to
+            // CREATE_NO_WINDOW alone - never a build failure. Round-tripping through
+            // std Command is how tokio exposes std-only CommandExt knobs.
+            let mut std_cmd = std::mem::replace(self, Self::new("")).into_std();
+            std_cmd.show_window(SW_HIDE);
+            *self = Self::from(std_cmd);
         }
         self
     }
@@ -25,6 +60,16 @@ impl SubprocessExt for std::process::Command {
         {
             use std::os::windows::process::CommandExt;
             self.creation_flags(CREATE_NO_WINDOW_FLAG);
+        }
+        self
+    }
+
+    fn set_headless(&mut self) -> &mut Self {
+        self.set_no_window();
+        #[cfg(all(windows, has_show_window))]
+        {
+            use std::os::windows::process::CommandExt;
+            self.show_window(SW_HIDE);
         }
         self
     }
@@ -117,4 +162,39 @@ pub fn merged_path() -> Option<String> {
         }
     }
     Some(merged.join(":"))
+}
+
+#[cfg(all(test, windows))]
+mod headless_tests {
+    use super::*;
+    use windows::Win32::System::Threading::{
+        CREATE_NO_WINDOW as OS_CREATE_NO_WINDOW, STARTF_USESHOWWINDOW,
+    };
+
+    fn headless_request() -> (u32, u16) {
+        (CREATE_NO_WINDOW_FLAG, SW_HIDE)
+    }
+
+    #[test]
+    fn headless_request_literals_match_the_os_constants() {
+        let (creation_flags, show) = headless_request();
+        assert_eq!(creation_flags, OS_CREATE_NO_WINDOW.0);
+        assert_eq!(show, 0, "SW_HIDE");
+        assert_ne!(show, 1, "SW_SHOWNORMAL must not sneak in");
+        assert_eq!(STARTF_USESHOWWINDOW_FLAG, STARTF_USESHOWWINDOW.0);
+    }
+
+    #[test]
+    fn trait_offers_set_headless_on_both_command_types() {
+        fn assert_ext<T: SubprocessExt>() {}
+        assert_ext::<Command>();
+        assert_ext::<std::process::Command>();
+
+        let mut tokio_cmd = Command::new("cmd.exe");
+        let headless: *mut _ = tokio_cmd.set_headless();
+        assert!(std::ptr::eq(headless, &mut tokio_cmd as *mut _));
+        let mut std_cmd = std::process::Command::new("cmd.exe");
+        let headless: *mut _ = std_cmd.set_headless();
+        assert!(std::ptr::eq(headless, &mut std_cmd as *mut _));
+    }
 }

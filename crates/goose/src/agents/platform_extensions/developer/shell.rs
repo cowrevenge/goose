@@ -738,7 +738,11 @@ async fn build_shell_command(
 
     #[cfg(windows)]
     apply_session_environment(&mut command, session_id);
-    command.set_no_window();
+    // Layer 1: the command built above must be invisible, not just no-window:
+    // SubprocessExt::set_headless adds STARTF_USESHOWWINDOW/SW_HIDE on top of
+    // CREATE_NO_WINDOW so grandchildren that allocate their own console do not
+    // paint over the user (the shell tool half of the no-visible-windows policy).
+    command.set_headless();
     command
 }
 

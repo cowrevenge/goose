@@ -80,3 +80,6 @@ libc = "0.2.189"
 name = "mcp_extension"
 # The test binary also serves as the stdio MCP server it starts.
 harness = false
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
