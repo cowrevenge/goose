@@ -98,7 +98,11 @@ impl ProviderDef for CodexAcpProvider {
 
 #[cfg(test)]
 mod tests {
+    // Every test here is a unix one (they build a marker executable and symlinked config dirs), so the
+    // imports they need are gated with them; ungated, these two were 'unused import' under clippy on Windows.
+    #[cfg(unix)]
     use super::*;
+    #[cfg(unix)]
     use crate::config::ConfigError;
     #[cfg(unix)]
     use std::fs;

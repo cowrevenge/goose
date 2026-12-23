@@ -373,6 +373,8 @@ impl PlatformExtension for DeveloperClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Only first_text() below (a #[cfg(not(windows))] helper) pattern-matches a ContentBlock.
+    #[cfg(not(windows))]
     use rmcp::model::ContentBlock;
     use rmcp::object;
     use std::fs;
@@ -423,6 +425,8 @@ mod tests {
         );
     }
 
+    // Its three callers are the #[cfg(not(windows))] shell-tool tests below; ungated it was dead code here.
+    #[cfg(not(windows))]
     fn first_text(result: &CallToolResult) -> &str {
         match &result.content[0] {
             ContentBlock::Text(text) => &text.text,

@@ -1122,6 +1122,9 @@ mod tests {
         }
     }
 
+    // Every caller is a #[cfg(not(windows))] test (they assert on a POSIX shell's stdout/stderr split),
+    // so the helper is gated the same way or it is dead code on Windows.
+    #[cfg(not(windows))]
     fn extract_shell_output(result: &CallToolResult) -> ShellOutput {
         let value = result
             .structured_content
